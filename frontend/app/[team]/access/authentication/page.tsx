@@ -8,7 +8,7 @@ import { useContext, useRef } from 'react'
 import { Button } from '@/components/common/Button'
 import { FaTrashAlt } from 'react-icons/fa'
 import { relativeTimeFromDates } from '@/utils/time'
-import { pinnedDeviceDetail, pinnedDeviceLabel } from '@/utils/tokens'
+import { PinnedDevice } from '@/components/webauth/PinnedDevice'
 
 import clsx from 'clsx'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -50,10 +50,7 @@ export default function UserTokens() {
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     }) || []
 
-  const DeleteConfirmDialog = (props: {
-    token: UserTokenType
-    onDelete: Function
-  }) => {
+  const DeleteConfirmDialog = (props: { token: UserTokenType; onDelete: Function }) => {
     const { token, onDelete } = props
 
     const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
@@ -90,10 +87,7 @@ export default function UserTokens() {
     )
   }
 
-  const CreatedToken = (props: {
-    token: UserTokenType
-    deleteHandler: Function
-  }) => {
+  const CreatedToken = (props: { token: UserTokenType; deleteHandler: Function }) => {
     const { token, deleteHandler } = props
 
     const isExpired = token.expiresAt === null ? false : new Date(token.expiresAt) < new Date()
@@ -110,11 +104,7 @@ export default function UserTokens() {
                   {isExpired ? 'Expired' : 'Expires'}{' '}
                   {token.expiresAt ? relativeTimeFromDates(new Date(token.expiresAt)) : 'never'}
                 </div>
-                {token.device && (
-                  <div title={pinnedDeviceDetail(token.device)}>
-                    {pinnedDeviceLabel(token.device)}
-                  </div>
-                )}
+                {token.device && <PinnedDevice device={token.device} />}
               </div>
             </div>
           </div>

@@ -2,7 +2,7 @@ import { ServiceAccountTokenType, ServiceAccountType } from '@/apollo/graphql'
 import { Avatar } from '@/components/common/Avatar'
 import CopyButton from '@/components/common/CopyButton'
 import { relativeTimeFromDates } from '@/utils/time'
-import { pinnedDeviceDetail, pinnedDeviceLabel } from '@/utils/tokens'
+import { PinnedDevice } from '@/components/webauth/PinnedDevice'
 import clsx from 'clsx'
 import { FaBan, FaKey, FaPlus } from 'react-icons/fa6'
 import { DeletedActor } from '@/components/common/DeletedActor'
@@ -53,7 +53,9 @@ export const ServiceAccountTokens = ({
     <div className="py-4">
       <div>
         <div className="text-base font-medium">Access Tokens</div>
-        <div className="text-neutral-500 text-sm">Manage access tokens for this Service Account</div>
+        <div className="text-neutral-500 text-sm">
+          Manage access tokens for this Service Account
+        </div>
       </div>
 
       <CreateServiceAccountTokenDialog
@@ -168,14 +170,7 @@ export const ServiceAccountTokens = ({
                       </span>
                     </div>
 
-                    {token!.device && (
-                      <div
-                        className="text-xs text-neutral-500"
-                        title={pinnedDeviceDetail(token!.device)}
-                      >
-                        {pinnedDeviceLabel(token!.device)}
-                      </div>
-                    )}
+                    {token!.device && <PinnedDevice device={token!.device} />}
                   </div>
 
                   {/* Delete Button*/}
