@@ -12,6 +12,7 @@ import {
   buildWebAuthPayload,
   canPinToken,
   chooseWebAuthExpiry,
+  defaultWebAuthOrganisation,
   describeLifetime,
   describeWebAuthExpiry,
   initialTokenKind,
@@ -320,15 +321,52 @@ describe('organisationSignInBlock', () => {
 
 describe('sign in as', () => {
   test('offers the three kinds with the agreed copy', () => {
+    // In the order shown: Agent, service account, personal access token
     expect(WEBAUTH_TOKEN_KINDS).toEqual([
-      { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
+      { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
       {
         value: 'service_account',
         title: 'Service account',
         line: 'Scoped access for scripts and servers',
       },
-      { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
+      { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
     ])
+  })
+
+  describe('the organisation the page opens on', () => {
+    const org = (id: string, role: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      role: { name: role },
+      ...extra,
+    })
+    const user = { authMethod: 'password', authSsoOrgId: null }
+
+    test('the one chosen last time, when it can still be signed in to', () => {
+      const all = [org('a', 'Owner'), org('b', 'Developer')]
+      expect(defaultWebAuthOrganisation(all, user, 'b')!.id).toBe('b')
+    })
+
+    test('else the first the user owns', () => {
+      const all = [org('a', 'Developer'), org('b', 'owner'), org('c', 'Owner')]
+      expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('b')
+      expect(defaultWebAuthOrganisation(all, user, 'gone')!.id).toBe('b')
+    })
+
+    test('else the first they can sign in to', () => {
+      const all = [org('a', 'Admin'), org('b', 'Developer')]
+      expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('a')
+    })
+
+    test('never one that needs SSO from this session or is being deleted', () => {
+      const all = [
+        org('a', 'Owner', { requireSso: true }),
+        org('b', 'Owner', { deletedAt: '2026-12-01T00:00:00Z' }),
+        org('c', 'Developer'),
+      ]
+      expect(defaultWebAuthOrganisation(all, user, 'a')!.id).toBe('c')
+      expect(defaultWebAuthOrganisation(all.slice(0, 2), user, null)).toBeNull()
+      expect(defaultWebAuthOrganisation([], user, null)).toBeNull()
+    })
   })
 
   test('opens on what the CLI asked for', () => {

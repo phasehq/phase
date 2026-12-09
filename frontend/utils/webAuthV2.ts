@@ -188,6 +188,27 @@ export const organisationSignInBlock = (
   return user?.authMethod === 'sso' && user?.authSsoOrgId === organisation.id ? null : 'sso'
 }
 
+/**
+ * The organisation the page opens on when none is active: the one chosen last time in this
+ * browser, else the first the user owns, else the first they can sign in to. Null when there
+ * is none they can sign in to.
+ */
+export const defaultWebAuthOrganisation = <
+  T extends OrganisationLike & { role?: { name?: string | null } | null },
+>(
+  organisations: readonly T[],
+  user: SignedInUserLike | undefined,
+  savedId: string | null
+): T | null => {
+  const usable = organisations.filter((item) => organisationSignInBlock(item, user) === null)
+  return (
+    usable.find((item) => item.id === savedId) ??
+    usable.find((item) => item.role?.name?.toLowerCase() === 'owner') ??
+    usable[0] ??
+    null
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Sign in as
 // ---------------------------------------------------------------------------
@@ -199,13 +220,13 @@ export const WEBAUTH_TOKEN_KINDS: readonly {
   title: string
   line: string
 }[] = [
-  { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
+  { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
   {
     value: 'service_account',
     title: 'Service account',
     line: 'Scoped access for scripts and servers',
   },
-  { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
+  { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
 ]
 
 /** The choice the page opens on: what the CLI asked for, else the personal access token. */

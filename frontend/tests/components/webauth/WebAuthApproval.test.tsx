@@ -6,7 +6,11 @@ import { toast } from 'react-toastify'
 import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
-import { setMemberDeviceKey } from '@/utils/localStorage'
+import {
+  getWebAuthOrganisation,
+  setMemberDeviceKey,
+  setWebAuthOrganisation,
+} from '@/utils/localStorage'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   OrganisationKeyring,
@@ -74,7 +78,13 @@ jest.mock('@/contexts/keyringContext', () => ({
     .requireActual<typeof React>('react')
     .createContext({ keyring: null, setKeyring: () => {} }),
 }))
-const mockUser = { current: { authMethod: 'password', authSsoOrgId: null as string | null } }
+const mockUser = {
+  current: {
+    authMethod: 'password',
+    authSsoOrgId: null as string | null,
+    userId: undefined as string | undefined,
+  },
+}
 jest.mock('@/contexts/userContext', () => ({
   useUser: () => ({ user: mockUser.current }),
   useSession: () => ({ data: { user: { email: 'nimish@example.com', name: 'Nimish' } } }),
@@ -86,8 +96,8 @@ jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
   ),
 }))
 jest.mock('@/components/common/Avatar', () => ({
-  Avatar: ({ user }: { user: { email: string } }) => (
-    <span data-testid="avatar" data-email={user.email} />
+  Avatar: ({ user, serviceAccount }: any) => (
+    <span data-testid="avatar" data-email={user?.email} data-account={serviceAccount?.name} />
   ),
 }))
 jest.mock('@/components/users/RoleLabel', () => ({
@@ -118,6 +128,39 @@ jest.mock('@/components/agents/AgentSelect', () => ({
           </span>
         ) : null
       )}
+    </>
+  ),
+}))
+// The real one is a combobox with its list in a portal, tested by itself. A plain select
+// carries the same value; each option's mark, detail, note and link are set beside it.
+jest.mock('@/components/webauth/WebAuthPicker', () => ({
+  WebAuthPicker: ({ id, value, onChange, options, disabled, placeholder, heading }: any) => (
+    <>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        data-heading={heading}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">{placeholder}</option>
+        {options.map((option: any) => (
+          <option key={option.value} value={option.value} disabled={option.disabled}>
+            {option.name}
+          </option>
+        ))}
+      </select>
+      {options.map((option: any) => (
+        <span
+          key={option.value}
+          data-option-mark={`${id}:${option.value}`}
+          data-href={option.href}
+          data-note={option.note}
+        >
+          {option.icon}
+          <span data-option-detail="">{option.detail}</span>
+        </span>
+      ))}
     </>
   ),
 }))
@@ -219,7 +262,7 @@ describe('the CLI login approval form', () => {
 
   beforeEach(() => {
     localStorage.clear()
-    mockUser.current = { authMethod: 'password', authSsoOrgId: null }
+    mockUser.current = { authMethod: 'password', authSsoOrgId: null, userId: undefined }
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -458,17 +501,39 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
-    test('who is signed in, with their picture and a way to sign out, under the card', async () => {
+    test('the account, with its picture and a way to sign out, for a personal access token', async () => {
       await mount()
-      const line = container.querySelector('[data-testid="webauth-signed-in"]')!
-      expect(line.textContent).toBe('Signed in as nimish@example.com.Sign out')
-      expect(line.querySelector('[data-testid="avatar"]')!.getAttribute('data-email')).toBe(
+      const account = container.querySelector('[data-testid="webauth-account"]')!
+      expect(account.textContent).toBe('nimish@example.com')
+      expect(account.querySelector('[data-testid="avatar"]')!.getAttribute('data-email')).toBe(
         'nimish@example.com'
       )
-      expect(container.querySelector('form')!.contains(line)).toBe(false)
+      // Nothing about who is signed in is left under the card
+      expect(container.querySelector('[data-testid="webauth-signed-in"]')).toBeNull()
+      expect(text()).not.toContain('Signed in as')
       await click(button('Sign out'))
       expect(onSignedOut).toHaveBeenCalledTimes(1)
       expect(mutations.DenyWebAuthSessionOp).not.toHaveBeenCalled()
+    })
+
+    test('the ways to sign in are listed Agent, service account, personal access token', async () => {
+      await mount()
+      const titles = Array.from(container.querySelectorAll('[role="radio"]')).map(
+        (item) => item.textContent ?? ''
+      )
+      expect(titles).toHaveLength(3)
+      expect(titles[0]).toContain('Agent')
+      expect(titles[1]).toContain('Service account')
+      expect(titles[2]).toContain('Personal access token')
+    })
+
+    test("the key's kind is in the pin box, not beside the device's name", async () => {
+      await mount()
+      const pin = container.querySelector('[data-testid="webauth-pin"]')!
+      expect(pin.textContent).toContain('Secure Enclave key')
+      expect(
+        container.querySelector('section[aria-label="Device"] h2')!.parentElement!.textContent
+      ).toBe("Nimish's MacBook Pro")
     })
 
     test('no password field', async () => {
@@ -782,6 +847,55 @@ describe('the CLI login approval form', () => {
       expect(button('Deny').disabled).toBe(false)
     })
 
+    describe('the one it opens on', () => {
+      const owned = organisation({
+        id: 'org-2',
+        name: 'globex',
+        memberId: 'member-2',
+        role: { name: 'Owner', description: '', color: '', permissions: permissions() },
+      })
+
+      test('one the user owns, when nothing was chosen before', async () => {
+        await mount({ organisations: [acme, owned] })
+        expect(setActiveOrganisation).toHaveBeenCalledTimes(1)
+        expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
+      })
+
+      test('the one chosen last time in this browser, over one the user owns', async () => {
+        mockUser.current = { ...mockUser.current, userId: 'user-1' }
+        setWebAuthOrganisation('user-1', 'org-1')
+        await mount({ organisations: [acme, owned] })
+        expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
+      })
+
+      test("not another user's choice", async () => {
+        mockUser.current = { ...mockUser.current, userId: 'user-1' }
+        setWebAuthOrganisation('user-2', 'org-1')
+        await mount({ organisations: [acme, owned] })
+        expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
+      })
+
+      test('an organisation that is already active is left alone', async () => {
+        await mount({ organisations: [acme, owned], active: acme })
+        expect(setActiveOrganisation).not.toHaveBeenCalled()
+      })
+
+      test('choosing one in the list is remembered', async () => {
+        mockUser.current = { ...mockUser.current, userId: 'user-1' }
+        await mount({ organisations: [acme, owned], active: acme })
+        await setValue(picker()!, 'org-2')
+        expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
+        expect(getWebAuthOrganisation('user-1')).toBe('org-2')
+      })
+
+      test('so is the one a login was approved in', async () => {
+        mockUser.current = { ...mockUser.current, userId: 'user-1' }
+        await mount()
+        await approve()
+        expect(getWebAuthOrganisation('user-1')).toBe('org-1')
+      })
+    })
+
     test('the order: organisation, device with its code, how to sign in, the token name', async () => {
       await mount({ organisations: [acme, globex], active: acme })
       const before = (first: Element, second: Element) =>
@@ -850,7 +964,7 @@ describe('the CLI login approval form', () => {
     })
 
     test('it can be chosen from a session signed in through its SSO', async () => {
-      mockUser.current = { authMethod: 'sso', authSsoOrgId: 'org-1' }
+      mockUser.current = { authMethod: 'sso', authSsoOrgId: 'org-1', userId: undefined }
       const sso = organisation({ requireSso: true })
       await mount({ organisations: [sso], active: sso })
       expect(radio('Personal access token')).toBeTruthy()
@@ -1117,7 +1231,30 @@ describe('the CLI login approval form', () => {
       expect(options.find((option) => option.value === 'sa-3')!.disabled).toBe(true)
       expect(options.find((option) => option.value === 'sa-4')!.disabled).toBe(true)
       expect(options.find((option) => option.value === 'sa-2')!.disabled).toBe(false)
-      expect(text()).toContain('Greyed out: you cannot make its token')
+      const note = (id: string) =>
+        container
+          .querySelector(`[data-option-mark="webauth-service-account:${id}"]`)!
+          .getAttribute('data-note')
+      expect(note('sa-3')).toBe('You cannot make a token for it')
+      expect(note('sa-2')).toBeNull()
+    })
+
+    test('each is listed with its mark and role, and a page to open', async () => {
+      await mountAs([{ ...serverSide, role: { id: 'r1', name: 'Service' } }])
+      const picker = byId<HTMLSelectElement>('webauth-service-account')!
+      expect(picker.getAttribute('data-heading')).toBe('Service accounts in acme')
+      const row = container.querySelector(
+        `[data-option-mark="webauth-service-account:${serverSide.id}"]`
+      )!
+      expect(row.getAttribute('data-href')).toBe(`/acme/access/service-accounts/${serverSide.id}`)
+      expect(row.querySelector('[data-testid="avatar"]')).toBeTruthy()
+      expect(row.querySelector('[data-option-detail]')!.textContent).toBe('Service')
+      // The chosen one can be opened from the label too
+      expect(link('View service account')).toBeUndefined()
+      await setValue(picker, serverSide.id)
+      const view = link('View service account')!
+      expect(view.getAttribute('href')).toBe(`/acme/access/service-accounts/${serverSide.id}`)
+      expect(view.getAttribute('target')).toBe('_blank')
     })
 
     test('a handler makes the token in the browser, signed with the account keys', async () => {

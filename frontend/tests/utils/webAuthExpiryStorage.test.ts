@@ -149,3 +149,32 @@ describe('the saved expiry of the CLI login approval page', () => {
     }
   })
 })
+
+describe('the organisation chosen last on the approval page', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const storage = require('@/utils/localStorage') as typeof import('@/utils/localStorage')
+
+  beforeEach(() => localStorage.clear())
+
+  test('is kept per user, in its own entry', () => {
+    storage.setWebAuthOrganisation('user-1', 'org-1')
+    storage.setWebAuthOrganisation('user-2', 'org-2')
+    storage.setWebAuthOrganisation('user-1', 'org-3')
+    expect(storage.getWebAuthOrganisation('user-1')).toBe('org-3')
+    expect(storage.getWebAuthOrganisation('user-2')).toBe('org-2')
+    expect(storage.getWebAuthOrganisation('user-9')).toBeNull()
+    expect(Object.keys(localStorage)).toEqual(['phaseWebAuthOrganisation'])
+  })
+
+  test('nothing malformed is read or saved', () => {
+    storage.setWebAuthOrganisation('', 'org-1')
+    storage.setWebAuthOrganisation('user-1', '')
+    expect(localStorage.getItem('phaseWebAuthOrganisation')).toBeNull()
+    localStorage.setItem('phaseWebAuthOrganisation', 'not json')
+    expect(storage.getWebAuthOrganisation('user-1')).toBeNull()
+    localStorage.setItem('phaseWebAuthOrganisation', JSON.stringify([{ userId: 'user-1' }]))
+    expect(storage.getWebAuthOrganisation('user-1')).toBeNull()
+    storage.setWebAuthOrganisation('user-1', 'org-1')
+    expect(storage.getWebAuthOrganisation('user-1')).toBe('org-1')
+  })
+})

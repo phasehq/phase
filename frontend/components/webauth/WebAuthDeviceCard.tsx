@@ -6,7 +6,6 @@ import type { IconType } from 'react-icons'
 import { WebAuthSessionType } from '@/apollo/graphql'
 import { Alert } from '@/components/common/Alert'
 import { AgentBadge } from '@/components/agents/AgentUI'
-import { deviceKeyKindLabel } from '@/utils/tokens'
 import {
   verificationCode,
   webAuthDeviceFacts,
@@ -84,11 +83,6 @@ export function WebAuthDevice({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="min-w-0 break-words font-semibold">{webAuthDeviceName(session)}</h2>
-            {session.device && (
-              <AgentBadge tone={session.device.keyKind === 'secure_enclave' ? 'green' : 'neutral'}>
-                {deviceKeyKindLabel(session.device.keyKind)}
-              </AgentBadge>
-            )}
             {flags.map((flag) => (
               <AgentBadge key={flag} tone="amber">
                 {flag}

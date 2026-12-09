@@ -27,6 +27,8 @@ import {
   MintAgentTokenOpMutation,
   MintAgentTokenOpMutationVariables,
   OrganisationType,
+  RoleType,
+  ServiceAccountType,
   RevokeAgentTokenOpMutation,
   RevokeAgentTokenOpMutationVariables,
   RevokeUserTokenMutation,
@@ -39,7 +41,7 @@ import UnlockKeyringDialog from '@/components/auth/UnlockKeyringDialog'
 import { agentHarnessMeta, agentHarnessOptions } from '@/components/agents/AgentBrandIcons'
 import { isAgentActive } from '@/components/agents/AgentEnums'
 import { AgentSelect } from '@/components/agents/AgentSelect'
-import { agentCardSurface } from '@/components/agents/AgentUI'
+import { AgentBadge, agentCardSurface } from '@/components/agents/AgentUI'
 import { Alert } from '@/components/common/Alert'
 import { Avatar } from '@/components/common/Avatar'
 import { Button } from '@/components/common/Button'
@@ -48,6 +50,7 @@ import { Input } from '@/components/common/Input'
 import Spinner from '@/components/common/Spinner'
 import { RoleLabel } from '@/components/users/RoleLabel'
 import { WebAuthDevice } from '@/components/webauth/WebAuthDeviceCard'
+import { WebAuthPicker } from '@/components/webauth/WebAuthPicker'
 import { WebAuthOutcome } from '@/components/webauth/WebAuthEndState'
 import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -78,8 +81,11 @@ import {
   getDevicePassword,
   getMemberDeviceKey,
   getWebAuthExpiry,
+  getWebAuthOrganisation,
   setWebAuthExpiry,
+  setWebAuthOrganisation,
 } from '@/utils/localStorage'
+import { deviceKeyKindLabel } from '@/utils/tokens'
 import { pinnedDeviceLabel } from '@/utils/tokens'
 import {
   WEBAUTH_TOKEN_KINDS,
@@ -92,6 +98,7 @@ import {
   accountInitPathFor,
   buildWebAuthPayload,
   canPinToken,
+  defaultWebAuthOrganisation,
   chooseWebAuthExpiry,
   describeWebAuthExpiry,
   initialTokenKind,
@@ -178,6 +185,12 @@ const organisationBlockNote = (
   if (block === 'deleted') return named ? `${named} is pending deletion.` : 'pending deletion'
   return null
 }
+
+const VIEW_LINK =
+  'inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-400'
+
+const serviceAccountPath = (team: string, accountId: string) =>
+  `/${team}/access/service-accounts/${accountId}`
 
 /** A small tile holding one mark, as the Agent screens show an AI tool. */
 function MarkTile({ children, title }: { children: React.ReactNode; title?: string }) {
@@ -281,6 +294,21 @@ export function WebAuthApproval({
   const organisationId = organisation?.id
   const memberId = organisation?.memberId ?? null
   const permissions = organisation?.role?.permissions ?? null
+
+  // With no organisation active the page opens on one: the one chosen here last time, else one
+  // the user owns. Once, so a later choice is never overridden.
+  const userId = user?.userId ?? null
+  const openedOn = useRef(false)
+  useEffect(() => {
+    if (openedOn.current || activeOrganisation || organisations.length === 0) return
+    openedOn.current = true
+    const first = defaultWebAuthOrganisation(
+      organisations,
+      user,
+      userId ? getWebAuthOrganisation(userId) : null
+    )
+    if (first) setActiveOrganisation(first)
+  }, [activeOrganisation, organisations, user, userId, setActiveOrganisation])
 
   // A member whose account keys were never set up in this organisation does that first, then
   // comes back to this link
@@ -578,6 +606,7 @@ export function WebAuthApproval({
 
       const approved = () => {
         if (memberId && shouldSaveWebAuthExpiry(expiry)) setWebAuthExpiry(memberId, expiry.lifetime)
+        if (userId) setWebAuthOrganisation(userId, organisation.id)
         onDone({
           result: 'approved',
           kind,
@@ -647,7 +676,6 @@ export function WebAuthApproval({
     )
 
   const showOrganisations = organisations.length > 1 || !organisation
-  const someAccountsUnusable = accounts.some((item) => !accountUsable(item))
 
   return (
     <div className="mx-auto my-auto w-full max-w-2xl py-24">
@@ -679,7 +707,9 @@ export function WebAuthApproval({
                 value={organisation?.id ?? ''}
                 onChange={(id) => {
                   const next = organisations.find((item) => item.id === id)
-                  if (next) setActiveOrganisation(next)
+                  if (!next) return
+                  setActiveOrganisation(next)
+                  if (userId) setWebAuthOrganisation(userId, next.id)
                 }}
                 placeholder="Choose an organisation"
                 disabled={working !== null}
@@ -725,7 +755,7 @@ export function WebAuthApproval({
                 disabled={!pinOffered || working !== null}
                 aria-label="Pin this token to this device (DPoP)"
               />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
                   Pin this token to this device (DPoP){' '}
                   <span className="font-normal text-neutral-500">(Recommended)</span>
@@ -736,6 +766,13 @@ export function WebAuthApproval({
                     : 'Not available for an Agent token.'}
                 </p>
               </div>
+              <span className="shrink-0">
+                <AgentBadge
+                  tone={session.device.keyKind === 'secure_enclave' ? 'green' : 'neutral'}
+                >
+                  {deviceKeyKindLabel(session.device.keyKind)}
+                </AgentBadge>
+              </span>
             </div>
           )}
         </WebAuthDevice>
@@ -797,15 +834,27 @@ export function WebAuthApproval({
               <div className="min-h-[3.75rem]" data-testid="webauth-kind-row">
                 {kind === 'personal' && (
                   <div>
-                    <FieldLabel>Account</FieldLabel>
+                    <FieldLabel
+                      action={
+                        <button
+                          type="button"
+                          className={VIEW_LINK}
+                          disabled={working !== null}
+                          onClick={onSignedOut}
+                        >
+                          Sign out
+                        </button>
+                      }
+                    >
+                      Account
+                    </FieldLabel>
                     <div
                       data-testid="webauth-account"
                       className="flex min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 py-2 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
                     >
-                      <FaUserLarge
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-neutral-500"
-                      />
+                      {userSession?.user && (
+                        <Avatar user={userSession.user} size="sm" showTitle={false} />
+                      )}
                       <span className="truncate">{userSession?.user?.email}</span>
                     </div>
                   </div>
@@ -816,11 +865,17 @@ export function WebAuthApproval({
                     <FieldLabel
                       htmlFor="webauth-service-account"
                       action={
-                        someAccountsUnusable &&
-                        accounts.length > 0 && (
-                          <span className="text-xs text-neutral-500">
-                            Greyed out: you cannot make its token
-                          </span>
+                        account && (
+                          <a
+                            href={serviceAccountPath(organisation.name, account.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={VIEW_LINK}
+                          >
+                            View service account
+                            <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
+                            <span className="sr-only">(opens in a new tab)</span>
+                          </a>
                         )
                       }
                     >
@@ -833,17 +888,25 @@ export function WebAuthApproval({
                         There are no service accounts you can sign in as in this organisation.
                       </p>
                     ) : (
-                      <AgentSelect
+                      <WebAuthPicker
                         id="webauth-service-account"
                         value={serviceAccountId}
                         onChange={setServiceAccountId}
-                        placeholder="Choose a service account"
+                        placeholder="Search service accounts"
+                        heading={`Service accounts in ${organisation.name}`}
+                        noun="service account"
                         disabled={working !== null}
                         required
                         options={accounts.map((item) => ({
                           value: item.id,
-                          label: item.name,
+                          name: item.name,
+                          icon: <Avatar serviceAccount={item as ServiceAccountType} size="sm" />,
+                          detail: item.role ? (
+                            <RoleLabel role={item.role as RoleType} size="xs" />
+                          ) : undefined,
                           disabled: !accountUsable(item),
+                          note: accountUsable(item) ? undefined : 'You cannot make a token for it',
+                          href: serviceAccountPath(organisation.name, item.id),
                         }))}
                       />
                     )}
@@ -874,7 +937,7 @@ export function WebAuthApproval({
                                 href={agentPath(organisation.name, agent.id)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
+                                className={VIEW_LINK}
                               >
                                 View Agent
                                 <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
@@ -885,21 +948,25 @@ export function WebAuthApproval({
                         >
                           Agent
                         </FieldLabel>
-                        <AgentSelect
+                        <WebAuthPicker
                           id="webauth-agent"
                           value={agentId}
                           onChange={chooseAgent}
-                          placeholder="Choose an Agent"
+                          placeholder="Search Agents"
+                          heading={`Agents in ${organisation.name}`}
+                          noun="Agent"
                           disabled={working !== null}
                           required
                           options={agents.map((item) => {
-                            const { Icon, iconClass } = agentHarnessMeta(item.harnessType)
+                            const { Icon, iconClass, label } = agentHarnessMeta(item.harnessType)
                             return {
                               value: item.id,
-                              label: item.name,
+                              name: item.name,
                               icon: (
                                 <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
                               ),
+                              detail: <span className="text-2xs text-neutral-500">{label}</span>,
+                              href: agentPath(organisation.name, item.id),
                             }
                           })}
                         />
@@ -981,31 +1048,6 @@ export function WebAuthApproval({
           </Button>
         </div>
       </form>
-
-      {/* The page has no user menu: who is approving, and the way out */}
-      {userSession?.user?.email && (
-        <p
-          className="mt-3 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-xs text-neutral-500"
-          data-testid="webauth-signed-in"
-        >
-          <Avatar user={userSession.user} size="sm" showTitle={false} />
-          <span>
-            Signed in as{' '}
-            <span className="font-medium text-zinc-900 dark:text-zinc-100">
-              {userSession.user.email}
-            </span>
-            .
-          </span>
-          <button
-            type="button"
-            className="font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-400"
-            disabled={working !== null}
-            onClick={onSignedOut}
-          >
-            Sign out
-          </button>
-        </p>
-      )}
     </div>
   )
 }
