@@ -209,7 +209,14 @@ function MarkTile({ children, title }: { children: React.ReactNode; title?: stri
 const AGENT_MARKS = agentHarnessOptions('').filter((meta) => meta.value !== 'other')
 
 /** What a kind of login is, at a glance: a person, a machine, or the AI tools. */
-function KindMarks({ kind }: { kind: WebAuthTokenKind }) {
+function KindMarks({
+  kind,
+  user,
+}: {
+  kind: WebAuthTokenKind
+  /** Who is signed in: a personal access token is theirs, so it carries their picture. */
+  user?: { name?: string | null; email?: string | null; image?: string | null } | null
+}) {
   if (kind === 'agent')
     return (
       <span className="flex items-center gap-1" data-testid="webauth-kind-marks-agent">
@@ -218,6 +225,12 @@ function KindMarks({ kind }: { kind: WebAuthTokenKind }) {
             <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
           </MarkTile>
         ))}
+      </span>
+    )
+  if (kind === 'personal' && user)
+    return (
+      <span className="flex items-center" data-testid="webauth-kind-marks-personal">
+        <Avatar user={user} size="xs" showTitle={false} />
       </span>
     )
   const Icon = kind === 'personal' ? FaUserLarge : FaRobot
@@ -801,7 +814,7 @@ export function WebAuthApproval({
                       {({ checked }) => (
                         <span className="min-w-0 flex-1 space-y-2.5">
                           <span className="flex h-6 items-center justify-between gap-2">
-                            <KindMarks kind={option.value} />
+                            <KindMarks kind={option.value} user={userSession?.user} />
                             {checked && (
                               <FaCheckCircle
                                 aria-hidden="true"
@@ -852,9 +865,6 @@ export function WebAuthApproval({
                       data-testid="webauth-account"
                       className="flex min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 py-2 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
                     >
-                      {userSession?.user && (
-                        <Avatar user={userSession.user} size="sm" showTitle={false} />
-                      )}
                       <span className="truncate">{userSession?.user?.email}</span>
                     </div>
                   </div>

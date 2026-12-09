@@ -463,11 +463,14 @@ describe('the CLI login approval form', () => {
 
     test('each way to sign in has its own mark', async () => {
       await mount()
-      expect(kindMarks('personal')).toHaveLength(1)
+      // A personal access token is the user's own, so it carries their picture
+      const person = container.querySelector('[data-testid="webauth-kind-marks-personal"]')!
+      expect(person.querySelector('[data-testid="avatar"]')!.getAttribute('data-email')).toBe(
+        'nimish@example.com'
+      )
+      expect(person.querySelector('svg')).toBeNull()
       expect(kindMarks('service_account')).toHaveLength(1)
-      const [person] = kindMarks('personal')
       const [machine] = kindMarks('service_account')
-      expect(firstPath(person.outerHTML)).not.toBe(firstPath(machine.outerHTML))
       // An Agent shows the AI tools, and never the machine a service account has
       const tools = kindMarks('agent').map((mark) => firstPath(mark.outerHTML))
       expect(tools).toEqual([
@@ -485,7 +488,9 @@ describe('the CLI login approval form', () => {
 
     test('the marks sit inside the choice they describe', async () => {
       await mount()
-      expect(radio('Personal access token').contains(kindMarks('personal')[0])).toBe(true)
+      expect(
+        radio('Personal access token').querySelector('[data-testid="webauth-kind-marks-personal"]')
+      ).toBeTruthy()
       expect(radio('Service account').contains(kindMarks('service_account')[0])).toBe(true)
       expect(radio('Agent').contains(kindMarks('agent')[0])).toBe(true)
     })
@@ -501,13 +506,12 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
-    test('the account, with its picture and a way to sign out, for a personal access token', async () => {
+    test('the account and a way to sign out, for a personal access token', async () => {
       await mount()
       const account = container.querySelector('[data-testid="webauth-account"]')!
       expect(account.textContent).toBe('nimish@example.com')
-      expect(account.querySelector('[data-testid="avatar"]')!.getAttribute('data-email')).toBe(
-        'nimish@example.com'
-      )
+      // The picture is on the choice above, not repeated here
+      expect(account.querySelector('[data-testid="avatar"]')).toBeNull()
       // Nothing about who is signed in is left under the card
       expect(container.querySelector('[data-testid="webauth-signed-in"]')).toBeNull()
       expect(text()).not.toContain('Signed in as')
