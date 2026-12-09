@@ -15,8 +15,11 @@ import {
   webAuthDeviceName,
 } from '@/utils/webAuthV2'
 
-/** The code derived from the key in the link, for the user to compare with their terminal. */
-export function WebAuthVerificationCode({ publicKey }: { publicKey: string }) {
+/**
+ * The code derived from the key in the link, for the user to compare with their terminal. One
+ * of the device's facts, and no larger than it needs to be read.
+ */
+function VerificationCode({ publicKey }: { publicKey: string }) {
   const [code, setCode] = useState('')
 
   useEffect(() => {
@@ -32,19 +35,16 @@ export function WebAuthVerificationCode({ publicKey }: { publicKey: string }) {
   }, [publicKey])
 
   return (
-    <section
-      aria-label="Verification code"
-      className="space-y-2 border-b border-neutral-500/20 px-4 py-6 text-center"
-    >
-      <h2 className="text-xs text-neutral-500">Verification code</h2>
-      <div
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+      <span className="text-neutral-500">Verification code</span>
+      <span
         data-testid="webauth-verification-code"
-        className="font-mono text-4xl font-semibold tracking-widest text-zinc-900 dark:text-zinc-100 sm:text-5xl"
+        className="font-mono text-base font-semibold tracking-widest"
       >
         {code || '····-····'}
-      </div>
-      <p className="text-sm text-neutral-500">Check it matches your terminal.</p>
-    </section>
+      </span>
+      <span className="text-neutral-500 sm:ml-auto">Check it matches your terminal.</span>
+    </div>
   )
 }
 
@@ -62,9 +62,12 @@ const KIND_ICONS: Record<string, IconType> = {
  */
 export function WebAuthDevice({
   session,
+  publicKey,
   children,
 }: {
   session: WebAuthSessionType
+  /** The key from the link, which the verification code is made from. */
+  publicKey: string
   children?: ReactNode
 }) {
   const Icon = KIND_ICONS[session.client?.kind ?? ''] ?? FaTerminal
@@ -73,7 +76,7 @@ export function WebAuthDevice({
   const flags = webAuthDeviceFlags(session)
 
   return (
-    <section aria-label="Device" className="space-y-4 border-b border-neutral-500/20 px-4 py-4">
+    <section aria-label="Device" className="space-y-3 border-b border-neutral-500/20 px-4 py-4">
       <div className="flex min-w-0 items-start gap-3">
         <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-neutral-500/10">
           <Icon aria-hidden="true" className="size-5 text-neutral-500" />
@@ -94,18 +97,20 @@ export function WebAuthDevice({
           </div>
           {line && <p className="mt-1 break-words text-xs text-neutral-500">{line}</p>}
         </div>
+        {/* Beside the device, not under it */}
+        {facts.length > 0 && (
+          <dl className="shrink-0 space-y-1 text-right text-xs">
+            {facts.map((fact) => (
+              <div key={fact.label}>
+                <dt className="text-neutral-500">{fact.label}</dt>
+                <dd className="mt-1 font-medium">{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </div>
 
-      {facts.length > 0 && (
-        <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-          {facts.map((fact) => (
-            <div key={fact.label} className="min-w-0">
-              <dt className="text-neutral-500">{fact.label}</dt>
-              <dd className="mt-1 break-words font-medium">{fact.value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      <VerificationCode publicKey={publicKey} />
 
       {session.sameAddress === false && (
         <Alert variant="warning" icon size="sm">

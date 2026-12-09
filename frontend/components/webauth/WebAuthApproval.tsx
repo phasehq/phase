@@ -5,14 +5,7 @@ import { useMutation, useQuery } from '@apollo/client'
 import { RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
 import { useRouter } from 'next/navigation'
-import {
-  FaBuilding,
-  FaCheck,
-  FaCheckCircle,
-  FaExternalLinkAlt,
-  FaLock,
-  FaTimes,
-} from 'react-icons/fa'
+import { FaBuilding, FaCheck, FaCheckCircle, FaExternalLinkAlt, FaTimes } from 'react-icons/fa'
 import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
@@ -53,7 +46,7 @@ import { Checkbox } from '@/components/common/Checkbox'
 import { Input } from '@/components/common/Input'
 import Spinner from '@/components/common/Spinner'
 import { RoleLabel } from '@/components/users/RoleLabel'
-import { WebAuthDevice, WebAuthVerificationCode } from '@/components/webauth/WebAuthDeviceCard'
+import { WebAuthDevice } from '@/components/webauth/WebAuthDeviceCard'
 import { WebAuthOutcome } from '@/components/webauth/WebAuthEndState'
 import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -165,6 +158,24 @@ const hasSavedUnlock = (
 ): boolean => {
   if (user?.authMethod === 'password' && user.userId && getDeviceKey(user.userId)) return true
   return !!memberId && (!!getMemberDeviceKey(memberId) || !!getDevicePassword(memberId))
+}
+
+/**
+ * Why an organisation cannot be signed in to from this session, in a few words, or null when it
+ * can. `named` says it of that organisation by name, for a line that stands alone.
+ */
+const organisationBlockNote = (
+  item: OrganisationType,
+  user: Parameters<typeof organisationSignInBlock>[1],
+  named?: string
+): string | null => {
+  const block = organisationSignInBlock(item, user)
+  if (block === 'sso') {
+    const provider = item.ssoProviders?.find((entry) => entry?.enabled)?.name || 'SSO'
+    return named ? `Sign in with ${provider} to use ${named}.` : 'SSO required'
+  }
+  if (block === 'deleted') return named ? `${named} is pending deletion.` : 'pending deletion'
+  return null
 }
 
 /** A small tile holding one mark, as the Agent screens show an AI tool. */
@@ -659,86 +670,42 @@ export function WebAuthApproval({
             />
             <h1 className="truncate text-sm font-semibold">CLI authentication</h1>
           </div>
-          {organisation && (
-            <div
-              className="flex min-w-0 items-center gap-1.5 text-xs"
-              data-testid="webauth-organisation"
-            >
-              <FaBuilding aria-hidden="true" className="size-3 shrink-0 text-neutral-500" />
-              <span className="truncate font-medium">{organisation.name}</span>
+          {showOrganisations ? (
+            <div className="w-56 shrink-0">
+              <AgentSelect
+                id="webauth-organisation"
+                size="xs"
+                value={organisation?.id ?? ''}
+                onChange={(id) => {
+                  const next = organisations.find((item) => item.id === id)
+                  if (next) setActiveOrganisation(next)
+                }}
+                placeholder="Choose an organisation"
+                disabled={working !== null}
+                options={organisations.map((item) => {
+                  const note = organisationBlockNote(item, user)
+                  return {
+                    value: item.id,
+                    label: note ? `${item.name} · ${note}` : item.name,
+                    disabled: note !== null,
+                    icon: <FaBuilding aria-hidden="true" className="size-3 text-neutral-500" />,
+                  }
+                })}
+              />
             </div>
+          ) : (
+            organisation && (
+              <div
+                className="flex min-w-0 items-center gap-1.5 text-xs"
+                data-testid="webauth-organisation"
+              >
+                <FaBuilding aria-hidden="true" className="size-3 shrink-0 text-neutral-500" />
+                <span className="truncate font-medium">{organisation.name}</span>
+              </div>
+            )
           )}
         </header>
-        <WebAuthVerificationCode publicKey={link.publicKey} />
-        {/* Which organisation comes first: the device and the token are read knowing it */}
-        {showOrganisations && (
-          <div className="border-b border-neutral-500/20 px-4 py-4">
-            <RadioGroup
-              value={organisation?.id ?? ''}
-              onChange={(id: string) => {
-                const next = organisations.find((item) => item.id === id)
-                if (next) setActiveOrganisation(next)
-              }}
-              disabled={working !== null}
-            >
-              <RadioGroup.Label as="div" className="mb-2 block text-xs text-neutral-500">
-                Organisation
-              </RadioGroup.Label>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {organisations.map((item) => {
-                  const block = organisationSignInBlock(item, user)
-                  const provider = item.ssoProviders?.find((entry) => entry?.enabled)?.name || 'SSO'
-                  return (
-                    <RadioGroup.Option
-                      key={item.id}
-                      value={item.id}
-                      disabled={block !== null}
-                      className={choiceCard}
-                    >
-                      {({ checked }) => (
-                        <>
-                          <span className="min-w-0 flex-1">
-                            <RadioGroup.Label
-                              as="span"
-                              className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100"
-                            >
-                              <span className="min-w-0 break-words">{item.name}</span>
-                              {item.role && <RoleLabel role={item.role} size="xs" />}
-                            </RadioGroup.Label>
-                            {block === 'sso' && (
-                              <RadioGroup.Description
-                                as="span"
-                                className="mt-1 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400"
-                              >
-                                <FaLock className="shrink-0" aria-hidden="true" />
-                                Sign in with {provider} to use this organisation
-                              </RadioGroup.Description>
-                            )}
-                            {block === 'deleted' && (
-                              <RadioGroup.Description
-                                as="span"
-                                className="mt-1 block text-xs text-neutral-500"
-                              >
-                                Pending deletion
-                              </RadioGroup.Description>
-                            )}
-                          </span>
-                          {checked && (
-                            <FaCheckCircle
-                              aria-hidden="true"
-                              className="mt-0.5 size-4 shrink-0 text-emerald-500"
-                            />
-                          )}
-                        </>
-                      )}
-                    </RadioGroup.Option>
-                  )
-                })}
-              </div>
-            </RadioGroup>
-          </div>
-        )}
-        <WebAuthDevice session={session}>
+        <WebAuthDevice session={session} publicKey={link.publicKey}>
           {pinOffered && organisation && (
             <div
               data-testid="webauth-pin"
@@ -762,13 +729,19 @@ export function WebAuthApproval({
                   <span className="font-normal text-neutral-500">(Recommended)</span>
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
-                  Every request is signed by a key that stays on this device. A copied token will
-                  not work anywhere else, which prevents its use after exfiltration.
+                  Prevents token use in the case of exfiltration.
                 </p>
               </div>
             </div>
           )}
         </WebAuthDevice>
+
+        {!organisation && (
+          <p className="px-4 py-4 text-xs text-neutral-500" data-testid="webauth-no-organisation">
+            {(chosen && organisationBlockNote(chosen, user, chosen.name)) ||
+              'Choose an organisation to continue.'}
+          </p>
+        )}
 
         <div className={clsx('space-y-6 px-4', organisation ? 'py-4' : 'hidden')}>
           {organisation && (

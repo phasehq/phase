@@ -607,9 +607,7 @@ describe('the CLI login approval form', () => {
       expect(text()).toContain('Pin this token to this device (DPoP) (Recommended)')
       // It sits with the device it is about
       expect(container.querySelector('section[aria-label="Device"]')!.contains(pinBox())).toBe(true)
-      expect(text()).toContain(
-        'Every request is signed by a key that stays on this device. A copied token will not work anywhere else, which prevents its use after exfiltration.'
-      )
+      expect(text()).toContain('Prevents token use in the case of exfiltration.')
       expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
     })
 
@@ -716,23 +714,33 @@ describe('the CLI login approval form', () => {
     const acme = organisation()
     const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
 
+    // One organisation is named in the title bar. Several are a list there.
     const named = () =>
       container.querySelector('[data-testid="webauth-organisation"]')?.textContent ?? null
+    const picker = () => byId<HTMLSelectElement>('webauth-organisation')
+    const offered = () =>
+      Array.from(picker()!.options)
+        .filter((option) => option.value !== '')
+        .map((option) => ({ text: option.textContent, disabled: option.disabled }))
 
     test('one organisation is used without asking', async () => {
       await mount()
       expect(named()).toBe('acme')
-      expect(text()).not.toContain('Organisation')
-      expect(radio('acme')).toBeUndefined()
+      expect(picker()).toBeNull()
       expect(radio('Personal access token')).toBeTruthy()
     })
 
-    test('several are listed, and nothing else is asked until one is chosen', async () => {
+    test('several are a list in the title bar, and nothing else is asked until one is chosen', async () => {
       await mount({ organisations: [acme, globex] })
-      // No organisation is named in the card's first line until one is chosen
       expect(named()).toBeNull()
-      expect(radio('acme')).toBeTruthy()
-      expect(radio('globex')).toBeTruthy()
+      expect(container.querySelector('form > header')!.contains(picker())).toBe(true)
+      expect(picker()!.value).toBe('')
+      expect(picker()!.options[0].textContent).toBe('Choose an organisation')
+      expect(offered()).toEqual([
+        { text: 'acme', disabled: false },
+        { text: 'globex', disabled: false },
+      ])
+      expect(text()).toContain('Choose an organisation to continue.')
       expect(radio('Personal access token')).toBeUndefined()
       expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
       expect(button('Approve').disabled).toBe(true)
@@ -740,26 +748,29 @@ describe('the CLI login approval form', () => {
       expect(button('Deny').disabled).toBe(false)
     })
 
-    test('they come before the device, which comes before the form', async () => {
+    test('the order: organisation, device with its code, how to sign in, the token name', async () => {
       await mount({ organisations: [acme, globex], active: acme })
       const before = (first: Element, second: Element) =>
         !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
       const device = container.querySelector('section[aria-label="Device"]')!
-      expect(before(radio('globex'), device)).toBe(true)
+      expect(before(picker()!, device)).toBe(true)
+      expect(
+        device.contains(container.querySelector('[data-testid="webauth-verification-code"]'))
+      ).toBe(true)
+      expect(device.textContent).toContain('203.0.113.7')
       expect(before(device, radio('Personal access token'))).toBe(true)
       expect(before(radio('Personal access token'), byId('webauth-token-name')!)).toBe(true)
     })
 
     test('choosing one makes it the active organisation', async () => {
       await mount({ organisations: [acme, globex] })
-      await click(radio('globex'))
+      await setValue(picker()!, 'org-2')
       expect(setActiveOrganisation).toHaveBeenCalledWith(globex)
     })
 
     test('the chosen one unlocks its own keyring and makes its own tokens', async () => {
       await mount({ organisations: [acme, globex], active: globex, keyring: null })
-      expect(checked('globex')).toBe(true)
-      expect(named()).toBe('globex')
+      expect(picker()!.value).toBe('org-2')
       // Choosing it asked for nothing
       expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
       await approve()
@@ -786,16 +797,19 @@ describe('the CLI login approval form', () => {
         ssoProviders: [{ name: 'Okta', enabled: true }],
       })
       await mount({ organisations: [acme, locked] })
-      expect(radio('initech').textContent).toContain('Sign in with Okta to use this organisation')
-      expect(radio('initech').getAttribute('aria-disabled')).toBe('true')
-      await click(radio('initech'))
-      expect(setActiveOrganisation).not.toHaveBeenCalled()
+      expect(offered()).toEqual([
+        { text: 'acme', disabled: false },
+        { text: 'initech · SSO required', disabled: true },
+      ])
     })
 
     test('a single organisation that requires SSO shows why there is no form', async () => {
       const locked = organisation({ memberScimManaged: true })
       await mount({ organisations: [locked], active: locked })
-      expect(radio('acme').textContent).toContain('Sign in with SSO to use this organisation')
+      expect(offered()).toEqual([{ text: 'acme · SSO required', disabled: true }])
+      expect(container.querySelector('[data-testid="webauth-no-organisation"]')!.textContent).toBe(
+        'Sign in with SSO to use acme.'
+      )
       expect(radio('Personal access token')).toBeUndefined()
       expect(mockPush).not.toHaveBeenCalled()
       expect(button('Approve').disabled).toBe(true)
@@ -811,8 +825,10 @@ describe('the CLI login approval form', () => {
     test('one pending deletion cannot be chosen', async () => {
       const going = organisation({ id: 'org-4', name: 'hooli', deletedAt: '2026-12-01T00:00:00Z' })
       await mount({ organisations: [acme, going] })
-      expect(radio('hooli').textContent).toContain('Pending deletion')
-      expect(radio('hooli').getAttribute('aria-disabled')).toBe('true')
+      expect(offered()).toEqual([
+        { text: 'acme', disabled: false },
+        { text: 'hooli · pending deletion', disabled: true },
+      ])
     })
 
     test('a member with no account keys there sets them up, and comes back to the link', async () => {
