@@ -1,0 +1,147 @@
+import { readFileSync } from 'fs'
+import { join } from 'path'
+
+const read = (...path: string[]) => readFileSync(join(process.cwd(), 'graphql', ...path), 'utf8')
+const flat = (document: string) => document.replace(/\s+/g, ' ')
+
+const DEVICE_FIELDS = [
+  'id',
+  'name',
+  'kind',
+  'model',
+  'chip',
+  'os',
+  'osVersion',
+  'keyKind',
+  'fingerprint',
+]
+
+/** The selection inside the braces that follow `field` in a flattened document. */
+const selection = (document: string, field: string) => {
+  const match = flat(document).match(new RegExp(`\\b${field}\\b[^{}]*\\{([^{}]*)\\}`))
+  return match ? match[1].trim().split(' ') : null
+}
+
+describe('the login request the approval page loads', () => {
+  const query = read('queries', 'webauth', 'getWebAuthSession.gql')
+
+  test('is asked for by request id only', () => {
+    expect(flat(query)).toContain('webAuthSession(sessionId: $sessionId)')
+    expect(flat(query)).toContain('query GetWebAuthSession($sessionId: ID!)')
+  })
+
+  test('never asks the backend for a key: the key comes from the link', () => {
+    expect(query).not.toMatch(/publicKey|cliPublicKey|sessionKey|wrappedPayload|pollSecret/)
+  })
+
+  test('reads what the page shows', () => {
+    for (const field of [
+      'requestedType',
+      'tokenName',
+      'requestedLifetime',
+      'ipAddress',
+      'sameAddress',
+      'status',
+      'createdAt',
+      'expiresAt',
+    ])
+      expect(query).toMatch(new RegExp(`^\\s+${field}\\s*$`, 'm'))
+    expect(selection(query, 'client')).toEqual([
+      'cliVersion',
+      'os',
+      'osVersion',
+      'arch',
+      'kind',
+      'model',
+      'chip',
+      'modelId',
+      'hostname',
+      'user',
+      'terminal',
+      'aiTool',
+      'ssh',
+      'container',
+      'ci',
+    ])
+    expect(selection(query, 'device')).toEqual(['name', 'keyKind', 'fingerprint'])
+  })
+})
+
+describe('answering a login request', () => {
+  test('approving hands over the sealed payload with the key from the link', () => {
+    const mutation = flat(read('mutations', 'webauth', 'submitWebAuthToken.gql'))
+    expect(mutation).toContain(
+      'submitWebAuthToken( sessionId: $sessionId wrappedPayload: $wrappedPayload cliPublicKey: $cliPublicKey )'
+    )
+    expect(mutation).toContain('$sessionId: ID!, $wrappedPayload: String!, $cliPublicKey: String!')
+  })
+
+  test('denying needs the key from the link too', () => {
+    const mutation = flat(read('mutations', 'webauth', 'denyWebAuthSession.gql'))
+    expect(mutation).toContain(
+      'denyWebAuthSession(sessionId: $sessionId, cliPublicKey: $cliPublicKey)'
+    )
+    expect(mutation).toContain('$sessionId: ID!, $cliPublicKey: String!')
+  })
+})
+
+describe('pinning a new token to the device behind a request', () => {
+  test.each([
+    ['a personal access token', ['mutations', 'users', 'createUserToken.gql'], 'createUserToken'],
+    [
+      'a service account token made in the browser',
+      ['mutations', 'service-accounts', 'createServiceAccountToken.gql'],
+      'createServiceAccountToken',
+    ],
+    [
+      'a service account token made on the server',
+      ['mutations', 'service-accounts', 'createServerSideServiceAccountToken.gql'],
+      'createServerSideServiceAccountToken',
+    ],
+  ])('%s takes both pin arguments, and both are optional', (_name, path, field) => {
+    const mutation = flat(read(...path))
+    expect(mutation).toMatch(/\$pinSessionId: ID(?!!)/)
+    expect(mutation).toMatch(/\$pinSessionKey: String(?!!)/)
+    const call = mutation.slice(mutation.indexOf(`${field}(`))
+    expect(call).toContain('pinSessionId: $pinSessionId')
+    expect(call).toContain('pinSessionKey: $pinSessionKey')
+  })
+
+  test('each of them returns the id of the token it made, so a failed login can remove it', () => {
+    expect(selection(read('mutations', 'users', 'createUserToken.gql'), 'userToken')).toEqual([
+      'id',
+    ])
+    expect(
+      selection(read('mutations', 'service-accounts', 'createServiceAccountToken.gql'), 'token')
+    ).toEqual(['id'])
+    expect(
+      selection(
+        read('mutations', 'service-accounts', 'createServerSideServiceAccountToken.gql'),
+        'token'
+      )
+    ).toEqual(['id'])
+  })
+
+  test('minting an Agent token takes no pin', () => {
+    const mutations = read('mutations', 'agents', 'manageAgents.gql')
+    const mint = mutations.slice(
+      mutations.indexOf('mutation MintAgentTokenOp'),
+      mutations.indexOf('mutation RevokeAgentTokenOp')
+    )
+    expect(mint).not.toMatch(/pinSession/)
+  })
+})
+
+describe('the token lists', () => {
+  test('personal access tokens say which device each is pinned to', () => {
+    expect(selection(read('queries', 'users', 'getUserTokens.gql'), 'device')).toEqual(
+      DEVICE_FIELDS
+    )
+  })
+
+  test('service account tokens say which device each is pinned to', () => {
+    expect(
+      selection(read('queries', 'service-accounts', 'getServiceAccountTokens.gql'), 'device')
+    ).toEqual(DEVICE_FIELDS)
+  })
+})

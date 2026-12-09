@@ -1,0 +1,5 @@
+mutation DenyWebAuthSessionOp($sessionId: ID!, $cliPublicKey: String!) {
+  denyWebAuthSession(sessionId: $sessionId, cliPublicKey: $cliPublicKey) {
+    ok
+  }
+}

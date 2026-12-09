@@ -1,6 +1,7 @@
 'use client'
 
 import { OrganisationType } from '@/apollo/graphql'
+import { Alert } from '@/components/common/Alert'
 import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import Spinner from '@/components/common/Spinner'
@@ -53,7 +54,8 @@ const getWebAuthRequestParams = (hash: string): WebAuthRequestParams => {
   return {
     port: Number(params[0]),
     publicKey: params[1],
-    requestedTokenName: params[2],
+    // Everything after the second hyphen, so a name with a hyphen in it stays whole
+    requestedTokenName: params.slice(2).join('-'),
   }
 }
 
@@ -302,6 +304,22 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
 
       {status == 'in progress' && (
         <div className="mx-auto my-auto space-y-8">
+          <div className="max-w-2xl">
+            <Alert variant="info" icon size="sm">
+              <span>
+                This login comes from an older Phase CLI. It still works for now.{' '}
+                <a
+                  href="https://docs.phase.dev/cli/install"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  Upgrade the CLI
+                </a>{' '}
+                for the new login.
+              </span>
+            </Alert>
+          </div>
           <div className="text-center">
             <div className="mx-auto flex justify-center py-2">
               <SiGnometerminal className="text-black/80 dark:text-white/80" size="40" />

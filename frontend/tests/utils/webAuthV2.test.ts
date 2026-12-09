@@ -1,0 +1,745 @@
+import _sodium from 'libsodium-wrappers-sumo'
+import { isSafeRedirectPath } from '@/utils/auth'
+import { decryptAsymmetric, encryptAsymmetric } from '@/utils/crypto'
+import {
+  WEBAUTH_DEFAULT_LIFETIME,
+  WEBAUTH_ERROR_CODES,
+  WEBAUTH_MAX_LIFETIME,
+  WEBAUTH_MIN_LIFETIME,
+  WEBAUTH_PAYLOAD_MAX_BYTES,
+  WEBAUTH_TOKEN_KINDS,
+  accountInitPathFor,
+  buildWebAuthPayload,
+  canPinToken,
+  chooseWebAuthExpiry,
+  describeLifetime,
+  describeWebAuthExpiry,
+  initialTokenKind,
+  initialWebAuthExpiry,
+  isRefusedByBackend,
+  isRequestableLifetime,
+  isSignedOutError,
+  isWebAuthLifetime,
+  loginPathFor,
+  organisationSignInBlock,
+  ownServiceAccountHandler,
+  parseWebAuthLink,
+  refusalMessage,
+  serviceAccountTokenRoute,
+  shouldSaveWebAuthExpiry,
+  summariseWebAuthExpiry,
+  verificationCode,
+  webAuthDeviceFacts,
+  webAuthDeviceFlags,
+  webAuthDeviceLine,
+  webAuthDeviceName,
+  webAuthErrorCode,
+  webAuthExpiryOptions,
+  webAuthExpiryTimestamp,
+  webAuthLinkPath,
+  webAuthRefusal,
+  webAuthRequestState,
+} from '@/utils/webAuthV2'
+
+const SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
+const KEY = '9b2e4c61f0a87d35e2c94b1076af3d58c41e7b920d6fa3158e04c7b2916d5fa0'
+
+const DAY = 86400
+
+describe('parseWebAuthLink', () => {
+  test('reads a request id followed by a key', () => {
+    expect(parseWebAuthLink([SESSION_ID, KEY])).toEqual({ sessionId: SESSION_ID, publicKey: KEY })
+  })
+
+  test('keeps the case of the request id', () => {
+    const id = 'aAbBcCdDeEfFgGhH_-0189'
+    expect(parseWebAuthLink([id, KEY])?.sessionId).toBe(id)
+  })
+
+  test.each([
+    ['no parts', undefined],
+    ['null', null],
+    ['an empty path', []],
+    ['the request id alone', [SESSION_ID]],
+    ['a third part', [SESSION_ID, KEY, 'extra']],
+    ['the parts the other way round', [KEY, SESSION_ID]],
+    ['a request id that is too short', [SESSION_ID.slice(1), KEY]],
+    ['a request id that is too long', [`${SESSION_ID}A`, KEY]],
+    ['a request id with padding', [`${SESSION_ID.slice(0, 21)}=`, KEY]],
+    ['a request id in plain base64', [`${SESSION_ID.slice(0, 21)}+`, KEY]],
+    ['a request id with a slash', [`${SESSION_ID.slice(0, 21)}/`, KEY]],
+    ['a key that was cut short', [SESSION_ID, KEY.slice(0, 63)]],
+    ['a key that is too long', [SESSION_ID, `${KEY}0`]],
+    ['a key in upper case', [SESSION_ID, KEY.toUpperCase()]],
+    ['a key that is not hex', [SESSION_ID, `${KEY.slice(0, 63)}g`]],
+    ['an empty key', [SESSION_ID, '']],
+    ['a key that still has its percent-encoding', [SESSION_ID, `${KEY.slice(0, 61)}%61`]],
+  ])('refuses %s', (_name, parts) => {
+    expect(parseWebAuthLink(parts as string[] | null | undefined)).toBeNull()
+  })
+
+  test('refuses a link from an older CLI', () => {
+    // The old login packs a port, a key and a name into one base64 segment
+    const old = Buffer.from(`8002-${KEY}-nimish@laptop`).toString('base64')
+    expect(parseWebAuthLink([old])).toBeNull()
+  })
+
+  test('refuses parts that are not text', () => {
+    expect(parseWebAuthLink([SESSION_ID, 12 as unknown as string])).toBeNull()
+    expect(parseWebAuthLink('ab' as unknown as string[])).toBeNull()
+  })
+})
+
+describe('paths', () => {
+  const link = { sessionId: SESSION_ID, publicKey: KEY }
+
+  test('the link path is the path the CLI printed', () => {
+    expect(webAuthLinkPath(link)).toBe(`/webauth/v2/${SESSION_ID}/${KEY}`)
+  })
+
+  test('the link path is one the Console will return to after sign-in', () => {
+    expect(isSafeRedirectPath(webAuthLinkPath(link))).toBe(true)
+    expect(
+      isSafeRedirectPath(webAuthLinkPath({ sessionId: 'a-_b'.repeat(5) + 'AQ', publicKey: KEY }))
+    ).toBe(true)
+  })
+
+  test('sign-in carries the link as callbackUrl', () => {
+    const path = loginPathFor(webAuthLinkPath(link))
+    expect(path).toBe(`/login?callbackUrl=%2Fwebauth%2Fv2%2F${SESSION_ID}%2F${KEY}`)
+    expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+      webAuthLinkPath(link)
+    )
+  })
+
+  test('account key setup carries the link as callbackUrl', () => {
+    const path = accountInitPathFor('acme', webAuthLinkPath(link))
+    expect(path.startsWith('/acme/account-init?callbackUrl=')).toBe(true)
+    expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+      webAuthLinkPath(link)
+    )
+  })
+})
+
+describe('verificationCode', () => {
+  test('matches the vector shared with the CLI', async () => {
+    expect(await verificationCode(KEY)).toBe('BFF9-BFFF')
+  })
+
+  test('matches SHA-256 of 32 zero bytes', async () => {
+    expect(await verificationCode('0'.repeat(64))).toBe('6668-7AAD')
+  })
+
+  test('is eight upper-case hex digits in two groups', async () => {
+    expect(await verificationCode('ab'.repeat(32))).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
+  })
+
+  test('changes with the key', async () => {
+    expect(await verificationCode('0'.repeat(63) + '1')).not.toBe(
+      await verificationCode('0'.repeat(64))
+    )
+  })
+
+  test('refuses anything that is not a session key', async () => {
+    await expect(verificationCode(KEY.slice(0, 62))).rejects.toThrow()
+    await expect(verificationCode(KEY.toUpperCase())).rejects.toThrow()
+  })
+
+  test('does not need crypto.subtle, which plain HTTP lacks', async () => {
+    const subtle = Object.getOwnPropertyDescriptor(globalThis.crypto ?? {}, 'subtle')
+    if (globalThis.crypto)
+      Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
+    try {
+      expect(await verificationCode(KEY)).toBe('BFF9-BFFF')
+    } finally {
+      if (globalThis.crypto) {
+        if (subtle) Object.defineProperty(globalThis.crypto, 'subtle', subtle)
+        else delete (globalThis.crypto as { subtle?: unknown }).subtle
+      }
+    }
+  })
+})
+
+describe('webAuthRequestState', () => {
+  test('a request the backend does not know has expired', () => {
+    expect(webAuthRequestState(null)).toBe('expired')
+    expect(webAuthRequestState(undefined)).toBe('expired')
+  })
+
+  test('reads the three statuses', () => {
+    expect(webAuthRequestState({ status: 'pending' })).toBe('pending')
+    expect(webAuthRequestState({ status: 'denied' })).toBe('denied')
+    expect(webAuthRequestState({ status: 'complete' })).toBe('complete')
+  })
+
+  test('never offers the form for a status it does not know', () => {
+    expect(webAuthRequestState({ status: 'PENDING' })).toBe('expired')
+    expect(webAuthRequestState({ status: null })).toBe('expired')
+    expect(webAuthRequestState({})).toBe('expired')
+  })
+})
+
+describe('webAuthRefusal', () => {
+  test('a request that is gone, denied or used says so, whatever the step', () => {
+    for (const step of ['token', 'submit', 'deny'] as const) {
+      expect(webAuthRefusal(step, 'expired')).toBe('expired')
+      expect(webAuthRefusal(step, 'denied')).toBe('denied')
+      expect(webAuthRefusal(step, 'complete')).toBe('complete')
+    }
+  })
+
+  test('a pending request that refuses an answer was reached with the wrong key', () => {
+    expect(webAuthRefusal('submit', 'pending')).toBe('invalid')
+    expect(webAuthRefusal('deny', 'pending')).toBe('invalid')
+  })
+
+  test('a token that could not be made is tried again', () => {
+    expect(webAuthRefusal('token', 'pending')).toBe('retry')
+  })
+
+  test("the backend's own reason comes first", () => {
+    const { linkInvalid, expired, denied, alreadyApproved } = WEBAUTH_ERROR_CODES
+    for (const step of ['token', 'submit', 'deny'] as const) {
+      expect(webAuthRefusal(step, 'pending', linkInvalid)).toBe('invalid')
+      expect(webAuthRefusal(step, 'pending', expired)).toBe('expired')
+      expect(webAuthRefusal(step, 'pending', denied)).toBe('denied')
+      expect(webAuthRefusal(step, 'pending', alreadyApproved)).toBe('complete')
+    }
+  })
+
+  test('another reason on a pending request is not a bad link', () => {
+    expect(webAuthRefusal('submit', 'pending', 'WEBAUTH_UNAVAILABLE')).toBe('retry')
+    expect(webAuthRefusal('deny', 'pending', 'WEBAUTH_UNAVAILABLE')).toBe('retry')
+    expect(webAuthRefusal('token', 'pending', 'WEBAUTH_NO_DEVICE')).toBe('retry')
+  })
+
+  test('another reason does not hide where the request stands', () => {
+    expect(webAuthRefusal('submit', 'expired', 'WEBAUTH_UNAVAILABLE')).toBe('expired')
+  })
+})
+
+describe('errors', () => {
+  const refusal = (code?: string, message = 'No') => ({
+    graphQLErrors: [{ message, extensions: code ? { code } : {} }],
+    networkError: null,
+  })
+  const network = (statusCode?: number, message = 'Failed to fetch') => ({
+    graphQLErrors: [],
+    networkError: { statusCode, message },
+  })
+
+  test('tells a refusal from a backend that was not reached', () => {
+    expect(isRefusedByBackend(refusal())).toBe(true)
+    expect(isRefusedByBackend(network(500))).toBe(false)
+    expect(isRefusedByBackend(new Error('boom'))).toBe(false)
+    expect(isRefusedByBackend('Something went wrong: x')).toBe(false)
+    expect(isRefusedByBackend(null)).toBe(false)
+  })
+
+  test('reads the login request code from a refusal', () => {
+    expect(webAuthErrorCode(refusal('WEBAUTH_LINK_INVALID'))).toBe('WEBAUTH_LINK_INVALID')
+    expect(webAuthErrorCode(refusal())).toBeNull()
+    expect(webAuthErrorCode(refusal('SSO_REQUIRED'))).toBeNull()
+    expect(webAuthErrorCode(network(403))).toBeNull()
+    expect(webAuthErrorCode(undefined)).toBeNull()
+    expect(
+      webAuthErrorCode({
+        graphQLErrors: [
+          { message: 'a' },
+          { message: 'b', extensions: { code: 'WEBAUTH_EXPIRED' } },
+        ],
+      })
+    ).toBe('WEBAUTH_EXPIRED')
+  })
+
+  test('a 401 or 403 from the endpoint means the session has ended', () => {
+    expect(isSignedOutError(network(403))).toBe(true)
+    expect(isSignedOutError(network(401))).toBe(true)
+    expect(
+      isSignedOutError(network(undefined, 'Response not successful: Received status code 403'))
+    ).toBe(true)
+  })
+
+  test('nothing else does', () => {
+    expect(isSignedOutError(network(500))).toBe(false)
+    expect(isSignedOutError(network(undefined, 'Failed to fetch'))).toBe(false)
+    expect(isSignedOutError(network(500, 'took 403 ms'))).toBe(false)
+    expect(isSignedOutError(refusal('WEBAUTH_EXPIRED', 'status 403'))).toBe(false)
+    expect(isSignedOutError(new Error('403'))).toBe(false)
+    expect(isSignedOutError(null)).toBe(false)
+  })
+
+  test("uses the backend's words for a refusal", () => {
+    expect(refusalMessage(refusal(undefined, 'You cannot do that'), 'fallback')).toBe(
+      'You cannot do that'
+    )
+    expect(refusalMessage(refusal(undefined, ''), 'fallback')).toBe('fallback')
+    expect(refusalMessage(new Error('Choose a service account.'), 'fallback')).toBe(
+      'Choose a service account.'
+    )
+    // The sealing helpers reject with a string
+    expect(refusalMessage('Something went wrong: x', 'fallback')).toBe('fallback')
+    expect(refusalMessage(undefined, 'fallback')).toBe('fallback')
+  })
+})
+
+describe('organisationSignInBlock', () => {
+  const org = (extra: object = {}) => ({ id: 'org-1', ...extra })
+  const password = { authMethod: 'password', authSsoOrgId: null }
+  const sso = (orgId: string) => ({ authMethod: 'sso', authSsoOrgId: orgId })
+
+  test('an ordinary organisation is open to any session', () => {
+    expect(organisationSignInBlock(org(), password)).toBeNull()
+    expect(organisationSignInBlock(org(), sso('other'))).toBeNull()
+  })
+
+  test('an organisation that requires SSO needs a session from its own SSO', () => {
+    expect(organisationSignInBlock(org({ requireSso: true }), password)).toBe('sso')
+    expect(organisationSignInBlock(org({ requireSso: true }), sso('other'))).toBe('sso')
+    expect(organisationSignInBlock(org({ requireSso: true }), sso('org-1'))).toBeNull()
+    expect(organisationSignInBlock(org({ requireSso: true }), null)).toBe('sso')
+  })
+
+  test('a member managed by SCIM needs it too', () => {
+    expect(organisationSignInBlock(org({ memberScimManaged: true }), password)).toBe('sso')
+    expect(organisationSignInBlock(org({ memberScimManaged: true }), sso('org-1'))).toBeNull()
+  })
+
+  test('an organisation pending deletion is closed to everyone', () => {
+    expect(organisationSignInBlock(org({ deletedAt: '2026-12-01T00:00:00Z' }), password)).toBe(
+      'deleted'
+    )
+    expect(
+      organisationSignInBlock(
+        org({ deletedAt: '2026-12-01T00:00:00Z', requireSso: true }),
+        sso('org-1')
+      )
+    ).toBe('deleted')
+  })
+})
+
+describe('sign in as', () => {
+  test('offers the three kinds with the agreed copy', () => {
+    expect(WEBAUTH_TOKEN_KINDS).toEqual([
+      { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
+      {
+        value: 'service_account',
+        title: 'Service account',
+        line: 'Scoped access for scripts and servers',
+      },
+      { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
+    ])
+  })
+
+  test('opens on what the CLI asked for', () => {
+    expect(initialTokenKind('personal')).toBe('personal')
+    expect(initialTokenKind('service_account')).toBe('service_account')
+    expect(initialTokenKind('agent')).toBe('agent')
+  })
+
+  test('opens on the personal access token otherwise', () => {
+    expect(initialTokenKind(null)).toBe('personal')
+    expect(initialTokenKind(undefined)).toBe('personal')
+    expect(initialTokenKind('')).toBe('personal')
+    expect(initialTokenKind('service-account')).toBe('personal')
+    expect(initialTokenKind('AGENT')).toBe('personal')
+  })
+
+  test('the pin box shows when the CLI has a device key, and never for an Agent', () => {
+    expect(canPinToken(true, 'personal')).toBe(true)
+    expect(canPinToken(true, 'service_account')).toBe(true)
+    expect(canPinToken(true, 'agent')).toBe(false)
+    expect(canPinToken(false, 'personal')).toBe(false)
+    expect(canPinToken(false, 'service_account')).toBe(false)
+    expect(canPinToken(false, 'agent')).toBe(false)
+  })
+})
+
+describe('serviceAccountTokenRoute', () => {
+  const own = { wrappedKeyring: 'ph:v1:own', user: { self: true } }
+  const other = { wrappedKeyring: 'ph:v1:other', user: { self: false } }
+
+  test('a handler with their keyring unlocked makes the token in the browser', () => {
+    const account = { handlers: [other, own], serverSideKeyManagementEnabled: true }
+    expect(serviceAccountTokenRoute(account, true)).toBe('client')
+    expect(ownServiceAccountHandler(account)).toBe(own)
+  })
+
+  test('the server makes it when it manages the keys', () => {
+    expect(
+      serviceAccountTokenRoute({ handlers: [other], serverSideKeyManagementEnabled: true }, true)
+    ).toBe('server')
+    // A handler whose keyring is still locked
+    expect(
+      serviceAccountTokenRoute({ handlers: [own], serverSideKeyManagementEnabled: true }, false)
+    ).toBe('server')
+  })
+
+  test('there is no way otherwise', () => {
+    expect(
+      serviceAccountTokenRoute({ handlers: [other], serverSideKeyManagementEnabled: false }, true)
+    ).toBeNull()
+    expect(
+      serviceAccountTokenRoute({ handlers: [own], serverSideKeyManagementEnabled: false }, false)
+    ).toBeNull()
+    expect(serviceAccountTokenRoute({ handlers: null }, true)).toBeNull()
+    expect(serviceAccountTokenRoute({ handlers: [null] }, true)).toBeNull()
+    expect(ownServiceAccountHandler({})).toBeNull()
+  })
+})
+
+describe('lifetimes', () => {
+  test('the CLI may ask for 60 seconds to ten years, in whole seconds', () => {
+    expect(isRequestableLifetime(WEBAUTH_MIN_LIFETIME)).toBe(true)
+    expect(isRequestableLifetime(WEBAUTH_MAX_LIFETIME)).toBe(true)
+    expect(isRequestableLifetime(30 * DAY)).toBe(true)
+    expect(WEBAUTH_MIN_LIFETIME).toBe(60)
+    expect(WEBAUTH_MAX_LIFETIME).toBe(315360000)
+  })
+
+  test.each([0, 59, 315360001, -1, 60.5, NaN, Infinity, '3600', null, undefined, {}])(
+    'the CLI may not ask for %p',
+    (value) => {
+      expect(isRequestableLifetime(value)).toBe(false)
+    }
+  )
+
+  test('the page may also send Never', () => {
+    expect(isWebAuthLifetime(0)).toBe(true)
+    expect(isWebAuthLifetime(60)).toBe(true)
+    expect(isWebAuthLifetime(59)).toBe(false)
+    expect(isWebAuthLifetime(-0.5)).toBe(false)
+    expect(isWebAuthLifetime(null)).toBe(false)
+    expect(isWebAuthLifetime('0')).toBe(false)
+  })
+
+  test('reads as on the list', () => {
+    expect(describeLifetime(0)).toBe('Never')
+    expect(describeLifetime(DAY)).toBe('24 hours')
+    expect(describeLifetime(7 * DAY)).toBe('7 days')
+    expect(describeLifetime(90 * DAY)).toBe('90 days')
+  })
+
+  test('reads any other lifetime in its largest whole unit', () => {
+    expect(describeLifetime(12 * 3600)).toBe('12 hours')
+    expect(describeLifetime(3600)).toBe('1 hour')
+    expect(describeLifetime(36 * 3600)).toBe('36 hours')
+    expect(describeLifetime(14 * DAY)).toBe('14 days')
+    expect(describeLifetime(2 * DAY)).toBe('2 days')
+    expect(describeLifetime(90 * 60)).toBe('90 minutes')
+    expect(describeLifetime(60)).toBe('1 minute')
+    expect(describeLifetime(61)).toBe('61 seconds')
+  })
+})
+
+describe('webAuthExpiryOptions', () => {
+  const labels = (...others: (number | null | undefined)[]) =>
+    webAuthExpiryOptions(...others).map((option) => option.label)
+
+  test('offers 24 hours, 7 days, 30 days, 60 days, 90 days and Never', () => {
+    expect(webAuthExpiryOptions()).toEqual([
+      { lifetime: DAY, label: '24 hours' },
+      { lifetime: 7 * DAY, label: '7 days' },
+      { lifetime: 30 * DAY, label: '30 days' },
+      { lifetime: 60 * DAY, label: '60 days' },
+      { lifetime: 90 * DAY, label: '90 days' },
+      { lifetime: 0, label: 'Never' },
+    ])
+  })
+
+  test('adds what the CLI asked for as its own choice, in its place', () => {
+    expect(labels(12 * 3600)).toEqual([
+      '12 hours',
+      '24 hours',
+      '7 days',
+      '30 days',
+      '60 days',
+      '90 days',
+      'Never',
+    ])
+    expect(labels(14 * DAY)).toEqual([
+      '24 hours',
+      '7 days',
+      '14 days',
+      '30 days',
+      '60 days',
+      '90 days',
+      'Never',
+    ])
+    expect(labels(365 * DAY)).toEqual([
+      '24 hours',
+      '7 days',
+      '30 days',
+      '60 days',
+      '90 days',
+      '365 days',
+      'Never',
+    ])
+  })
+
+  test('does not repeat a choice that is already on the list', () => {
+    expect(labels(30 * DAY, 30 * DAY, 0)).toEqual(labels())
+  })
+
+  test('leaves out anything out of range', () => {
+    expect(labels(59, -1, 1.5, null, undefined, WEBAUTH_MAX_LIFETIME + 1)).toEqual(labels())
+  })
+})
+
+describe('initialWebAuthExpiry', () => {
+  test("opens on the CLI's ask", () => {
+    expect(initialWebAuthExpiry(30 * DAY, 7 * DAY)).toEqual({
+      lifetime: 30 * DAY,
+      source: 'requested',
+      openedOn: 30 * DAY,
+    })
+  })
+
+  test('else on the saved choice', () => {
+    expect(initialWebAuthExpiry(null, 7 * DAY)).toEqual({
+      lifetime: 7 * DAY,
+      source: 'saved',
+      openedOn: 7 * DAY,
+    })
+    // Never can be saved
+    expect(initialWebAuthExpiry(undefined, 0)).toEqual({
+      lifetime: 0,
+      source: 'saved',
+      openedOn: 0,
+    })
+  })
+
+  test('else on 24 hours', () => {
+    expect(WEBAUTH_DEFAULT_LIFETIME).toBe(DAY)
+    expect(initialWebAuthExpiry(null, null)).toEqual({
+      lifetime: DAY,
+      source: 'default',
+      openedOn: DAY,
+    })
+  })
+
+  test('ignores an ask or a saved choice that is out of range', () => {
+    expect(initialWebAuthExpiry(0, null).source).toBe('default')
+    expect(initialWebAuthExpiry(59, 7 * DAY).source).toBe('saved')
+    expect(initialWebAuthExpiry(null, 59).source).toBe('default')
+    expect(initialWebAuthExpiry(null, 1.5).source).toBe('default')
+  })
+})
+
+describe('shouldSaveWebAuthExpiry', () => {
+  test('nothing is saved when the expiry was left alone', () => {
+    expect(shouldSaveWebAuthExpiry(initialWebAuthExpiry(null, null))).toBe(false)
+    expect(shouldSaveWebAuthExpiry(initialWebAuthExpiry(30 * DAY, null))).toBe(false)
+    expect(shouldSaveWebAuthExpiry(initialWebAuthExpiry(null, 7 * DAY))).toBe(false)
+  })
+
+  test('a choice the user made themselves is saved', () => {
+    const fromDefault = chooseWebAuthExpiry(initialWebAuthExpiry(null, null), 7 * DAY)
+    expect(fromDefault).toEqual({ lifetime: 7 * DAY, source: 'chosen', openedOn: DAY })
+    expect(shouldSaveWebAuthExpiry(fromDefault)).toBe(true)
+
+    const fromRequested = chooseWebAuthExpiry(initialWebAuthExpiry(30 * DAY, null), 0)
+    expect(shouldSaveWebAuthExpiry(fromRequested)).toBe(true)
+  })
+
+  test('going back to what the page opened on saves nothing', () => {
+    const opened = initialWebAuthExpiry(30 * DAY, null)
+    const back = chooseWebAuthExpiry(chooseWebAuthExpiry(opened, 7 * DAY), 30 * DAY)
+    expect(back.source).toBe('chosen')
+    expect(shouldSaveWebAuthExpiry(back)).toBe(false)
+  })
+})
+
+describe('the resulting date', () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0)
+
+  test('is the lifetime from now, in milliseconds', () => {
+    expect(webAuthExpiryTimestamp(DAY, now)).toBe(now + DAY * 1000)
+    expect(webAuthExpiryTimestamp(60, now)).toBe(now + 60000)
+  })
+
+  test('is null for Never', () => {
+    expect(webAuthExpiryTimestamp(0, now)).toBeNull()
+  })
+
+  test('defaults to the present', () => {
+    const before = Date.now()
+    const timestamp = webAuthExpiryTimestamp(DAY)!
+    expect(timestamp).toBeGreaterThanOrEqual(before + DAY * 1000)
+    expect(timestamp).toBeLessThanOrEqual(Date.now() + DAY * 1000)
+  })
+
+  test('is shown under the dropdown', () => {
+    const shown = new Date(now + DAY * 1000).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+    expect(describeWebAuthExpiry(DAY, now)).toBe(`This token will expire on ${shown}.`)
+    expect(describeWebAuthExpiry(0, now)).toBe('This token will never expire.')
+  })
+
+  test('is shown in the summary after approving', () => {
+    const shown = new Date(now + 7 * DAY * 1000).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+    expect(summariseWebAuthExpiry(7 * DAY, now)).toBe(`Expires on ${shown}`)
+    expect(summariseWebAuthExpiry(0, now)).toBe('Never expires')
+  })
+})
+
+describe('buildWebAuthPayload', () => {
+  const sealed = (tail = 'AAAA') => `ph:v1:${'a'.repeat(64)}:${tail}`
+
+  test('holds the sealed token, the sealed email, the pin and the lifetime', () => {
+    const wrapped = buildWebAuthPayload({
+      pss: sealed('cHNz'),
+      email: sealed('ZW1haWw='),
+      pinned: true,
+      lifetime: 2592000,
+    })
+    expect(JSON.parse(wrapped)).toEqual({
+      pss: sealed('cHNz'),
+      email: sealed('ZW1haWw='),
+      pinned: true,
+      lifetime: 2592000,
+    })
+  })
+
+  test('leaves the email out for a service account or an Agent', () => {
+    const parsed = JSON.parse(buildWebAuthPayload({ pss: sealed(), pinned: false, lifetime: 0 }))
+    expect(Object.keys(parsed)).toEqual(['pss', 'pinned', 'lifetime'])
+    expect(parsed.pinned).toBe(false)
+    expect(parsed.lifetime).toBe(0)
+  })
+
+  test('carries nothing else', () => {
+    const wrapped = buildWebAuthPayload({
+      pss: sealed(),
+      pinned: false,
+      lifetime: 86400,
+      token: 'pss_user:v1:plain',
+    } as Parameters<typeof buildWebAuthPayload>[0])
+    expect(Object.keys(JSON.parse(wrapped)).sort()).toEqual(['lifetime', 'pinned', 'pss'])
+    expect(wrapped).not.toContain('pss_user')
+  })
+
+  test('refuses a token or an email that is not sealed', () => {
+    expect(() =>
+      buildWebAuthPayload({ pss: 'pss_user:v1:abc', pinned: false, lifetime: 0 })
+    ).toThrow()
+    expect(() =>
+      buildWebAuthPayload({ pss: sealed(), email: 'me@example.com', pinned: false, lifetime: 0 })
+    ).toThrow()
+    expect(() => buildWebAuthPayload({ pss: '', pinned: false, lifetime: 0 })).toThrow()
+  })
+
+  test('refuses a lifetime the backend would refuse', () => {
+    for (const lifetime of [59, -1, 1.5, WEBAUTH_MAX_LIFETIME + 1, NaN])
+      expect(() => buildWebAuthPayload({ pss: sealed(), pinned: false, lifetime })).toThrow()
+  })
+
+  test('refuses a payload over the size the backend accepts', () => {
+    expect(WEBAUTH_PAYLOAD_MAX_BYTES).toBe(8192)
+    expect(() =>
+      buildWebAuthPayload({ pss: sealed('A'.repeat(9000)), pinned: false, lifetime: 0 })
+    ).toThrow()
+  })
+
+  test('accepts what the sealing helper makes, and the CLI can open it', async () => {
+    await _sodium.ready
+    const cli = _sodium.crypto_kx_keypair()
+    const publicKey = _sodium.to_hex(cli.publicKey)
+    const privateKey = _sodium.to_hex(cli.privateKey)
+    const token = `pss_user:v1:${'1'.repeat(64)}:${'2'.repeat(64)}:${'3'.repeat(64)}:${'4'.repeat(64)}`
+
+    const wrapped = buildWebAuthPayload({
+      pss: await encryptAsymmetric(token, publicKey),
+      email: await encryptAsymmetric('nimish@example.com', publicKey),
+      pinned: true,
+      lifetime: 86400,
+    })
+    expect(wrapped.length).toBeLessThan(WEBAUTH_PAYLOAD_MAX_BYTES)
+    expect(wrapped).not.toContain(token)
+
+    const parsed = JSON.parse(wrapped)
+    expect(await decryptAsymmetric(parsed.pss, privateKey, publicKey)).toBe(token)
+    expect(await decryptAsymmetric(parsed.email, privateKey, publicKey)).toBe('nimish@example.com')
+  })
+})
+
+describe('the device card', () => {
+  const session = {
+    ipAddress: '203.0.113.7',
+    sameAddress: true,
+    client: {
+      cliVersion: '2.5.0',
+      os: 'macOS',
+      osVersion: '27.2.1',
+      arch: 'arm64',
+      kind: 'laptop',
+      model: 'MacBook Pro',
+      chip: 'Apple M3 Max',
+      modelId: 'Mac15,9',
+      hostname: 'Nimishs-MacBook-Pro.local',
+      user: 'nimish',
+      terminal: 'iTerm',
+      aiTool: '',
+      ssh: false,
+      container: false,
+      ci: false,
+    },
+    device: {
+      name: "Nimish's MacBook Pro",
+      keyKind: 'secure_enclave',
+      fingerprint: '0123456789abcdef',
+    },
+  }
+
+  test("is named after the device, else the machine's hostname", () => {
+    expect(webAuthDeviceName(session)).toBe("Nimish's MacBook Pro")
+    expect(webAuthDeviceName({ ...session, device: null })).toBe('Nimishs-MacBook-Pro.local')
+    expect(webAuthDeviceName({})).toBe('Unknown device')
+    expect(webAuthDeviceName({ client: { hostname: '  ' } })).toBe('Unknown device')
+  })
+
+  test('shows the model, the chip and the system', () => {
+    expect(webAuthDeviceLine(session)).toBe('MacBook Pro · Apple M3 Max · macOS 27.2.1')
+    expect(webAuthDeviceLine({ client: { os: 'Ubuntu', osVersion: '24.04' } })).toBe('Ubuntu 24.04')
+    expect(webAuthDeviceLine({ client: { model: 'Dell XPS 13', os: 'Linux' } })).toBe(
+      'Dell XPS 13 · Linux'
+    )
+    expect(webAuthDeviceLine({})).toBe('')
+  })
+
+  test('shows the CLI version, terminal, user and where the request came from', () => {
+    expect(webAuthDeviceFacts(session)).toEqual([
+      { label: 'CLI version', value: '2.5.0' },
+      { label: 'Terminal', value: 'iTerm' },
+      { label: 'User', value: 'nimish' },
+      { label: 'IP address', value: '203.0.113.7' },
+      { label: 'Network', value: 'Same network as this browser' },
+    ])
+  })
+
+  test('says when the request came from another network', () => {
+    expect(webAuthDeviceFacts({ sameAddress: false })).toEqual([
+      { label: 'Network', value: 'Different network from this browser' },
+    ])
+  })
+
+  test('leaves out what the CLI did not send', () => {
+    expect(webAuthDeviceFacts({ client: { terminal: '', user: null }, sameAddress: null })).toEqual(
+      []
+    )
+    expect(webAuthDeviceFacts({})).toEqual([])
+  })
+
+  test('flags a session that is not a person at their own terminal', () => {
+    expect(webAuthDeviceFlags(session)).toEqual([])
+    expect(
+      webAuthDeviceFlags({ client: { ssh: true, container: true, ci: true, aiTool: 'helper' } })
+    ).toEqual(['SSH session', 'Container', 'CI', 'AI coding tool: helper'])
+    expect(webAuthDeviceFlags({})).toEqual([])
+  })
+})

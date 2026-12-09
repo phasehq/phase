@@ -8,6 +8,7 @@ import { useContext, useRef } from 'react'
 import { Button } from '@/components/common/Button'
 import { FaTrashAlt } from 'react-icons/fa'
 import { relativeTimeFromDates } from '@/utils/time'
+import { pinnedDeviceDetail, pinnedDeviceLabel } from '@/utils/tokens'
 
 import clsx from 'clsx'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -109,6 +110,11 @@ export default function UserTokens() {
                   {isExpired ? 'Expired' : 'Expires'}{' '}
                   {token.expiresAt ? relativeTimeFromDates(new Date(token.expiresAt)) : 'never'}
                 </div>
+                {token.device && (
+                  <div title={pinnedDeviceDetail(token.device)}>
+                    {pinnedDeviceLabel(token.device)}
+                  </div>
+                )}
               </div>
             </div>
           </div>

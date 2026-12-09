@@ -1,0 +1,35 @@
+query GetWebAuthSession($sessionId: ID!) {
+  webAuthSession(sessionId: $sessionId) {
+    id
+    requestedType
+    tokenName
+    requestedLifetime
+    ipAddress
+    sameAddress
+    status
+    createdAt
+    expiresAt
+    client {
+      cliVersion
+      os
+      osVersion
+      arch
+      kind
+      model
+      chip
+      modelId
+      hostname
+      user
+      terminal
+      aiTool
+      ssh
+      container
+      ci
+    }
+    device {
+      name
+      keyKind
+      fingerprint
+    }
+  }
+}

@@ -1,0 +1,1289 @@
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { useMutation, useQuery } from '@apollo/client'
+import _sodium from 'libsodium-wrappers-sumo'
+import { toast } from 'react-toastify'
+import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
+import { KeyringContext } from '@/contexts/keyringContext'
+import { organisationContext } from '@/contexts/organisationContext'
+import {
+  OrganisationKeyring,
+  decryptAsymmetric,
+  encryptAsymmetric,
+  getUserKxPublicKey,
+} from '@/utils/crypto'
+
+jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
+  MintAgentTokenOp: 'MintAgentTokenOp',
+  RevokeAgentTokenOp: 'RevokeAgentTokenOp',
+}))
+jest.mock('@/graphql/mutations/service-accounts/createServerSideServiceAccountToken.gql', () => ({
+  CreateServerSideSAToken: 'CreateServerSideSAToken',
+}))
+jest.mock('@/graphql/mutations/service-accounts/createServiceAccountToken.gql', () => ({
+  CreateSAToken: 'CreateSAToken',
+}))
+jest.mock('@/graphql/mutations/service-accounts/deleteServiceAccountToken.gql', () => ({
+  DeleteServiceAccountTokenOp: 'DeleteServiceAccountTokenOp',
+}))
+jest.mock('@/graphql/mutations/users/createUserToken.gql', () => ({
+  CreateNewUserToken: 'CreateNewUserToken',
+}))
+jest.mock('@/graphql/mutations/users/deleteUserToken.gql', () => ({
+  RevokeUserToken: 'RevokeUserToken',
+}))
+jest.mock('@/graphql/mutations/webauth/denyWebAuthSession.gql', () => ({
+  DenyWebAuthSessionOp: 'DenyWebAuthSessionOp',
+}))
+jest.mock('@/graphql/mutations/webauth/submitWebAuthToken.gql', () => ({
+  SubmitWebAuthTokenOp: 'SubmitWebAuthTokenOp',
+}))
+jest.mock('@/graphql/queries/agents/getAgents.gql', () => ({ GetAgents: 'GetAgents' }))
+jest.mock('@/graphql/queries/webauth/getWebAuthServiceAccounts.gql', () => ({
+  GetWebAuthServiceAccounts: 'GetWebAuthServiceAccounts',
+}))
+// What the service account key helpers import and this page does not use
+jest.mock('@/apollo/client', () => ({ graphQlClient: {} }))
+jest.mock('@/graphql/queries/service-accounts/getServiceAccounts.gql', () => ({}))
+jest.mock('@/graphql/queries/service-accounts/getServiceAccountHandlers.gql', () => ({}))
+jest.mock('@/graphql/mutations/service-accounts/updateHandlerKeys.gql', () => ({}))
+jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({}))
+
+jest.mock('@apollo/client', () => ({
+  ...jest.requireActual('@apollo/client'),
+  useMutation: jest.fn(),
+  useQuery: jest.fn(),
+}))
+const mockPush = jest.fn()
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
+jest.mock('react-toastify', () => ({
+  toast: { error: jest.fn(), warning: jest.fn(), success: jest.fn() },
+}))
+jest.mock('@/contexts/organisationContext', () => ({
+  organisationContext: jest.requireActual<typeof React>('react').createContext({
+    activeOrganisation: null,
+    organisations: null,
+    setActiveOrganisation: () => {},
+    loading: false,
+  }),
+}))
+jest.mock('@/contexts/keyringContext', () => ({
+  KeyringContext: jest
+    .requireActual<typeof React>('react')
+    .createContext({ keyring: null, setKeyring: () => {} }),
+}))
+const mockUser = { current: { authMethod: 'password', authSsoOrgId: null as string | null } }
+jest.mock('@/contexts/userContext', () => ({
+  useUser: () => ({ user: mockUser.current }),
+  useSession: () => ({ data: { user: { email: 'nimish@example.com', name: 'Nimish' } } }),
+}))
+jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
+  __esModule: true,
+  default: ({ organisation }: { organisation: { id: string } }) => (
+    <div data-testid="unlock-keyring" data-organisation={organisation.id} />
+  ),
+}))
+jest.mock('@/components/users/RoleLabel', () => ({
+  RoleLabel: ({ role }: { role: { name: string } }) => <span>{role.name}</span>,
+}))
+// The real one is a listbox that opens on pointer events. A plain select carries the same value.
+jest.mock('@/components/agents/AgentSelect', () => ({
+  AgentSelect: ({ id, value, onChange, options, disabled, placeholder }: any) => (
+    <select
+      id={id}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      <option value="">{placeholder}</option>
+      {options.map((option: any) => (
+        <option key={option.value} value={option.value} disabled={option.disabled}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+}))
+;(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
+const DAY = 86400
+const EXPIRY_KEY = 'phaseWebAuthExpiry'
+
+const permissions = (agentTokens = true) =>
+  JSON.stringify({
+    permissions: { Agents: ['read'] },
+    app_permissions: {},
+    agent_permissions: { AgentTokens: agentTokens ? ['create'] : [] },
+    global_access: false,
+  })
+
+const organisation = (extra: Record<string, unknown> = {}): any => ({
+  id: 'org-1',
+  name: 'acme',
+  memberId: 'member-1',
+  keyring: 'wrapped-keyring',
+  role: { name: 'Developer', description: '', color: '', permissions: permissions() },
+  requireSso: false,
+  memberScimManaged: false,
+  deletedAt: null,
+  ssoProviders: [],
+  ...extra,
+})
+
+const pendingSession = (extra: Record<string, unknown> = {}): any => ({
+  id: SESSION_ID,
+  requestedType: null,
+  tokenName: 'nimish@Nimishs-MacBook-Pro',
+  requestedLifetime: null,
+  ipAddress: '203.0.113.7',
+  sameAddress: true,
+  status: 'pending',
+  createdAt: '2026-12-09T12:00:00Z',
+  expiresAt: '2026-12-09T12:10:00Z',
+  client: {
+    cliVersion: '2.5.0',
+    os: 'macOS',
+    osVersion: '27.2.1',
+    kind: 'laptop',
+    model: 'MacBook Pro',
+    chip: 'Apple M3 Max',
+    hostname: 'Nimishs-MacBook-Pro.local',
+    user: 'nimish',
+    terminal: 'iTerm',
+    aiTool: '',
+    ssh: false,
+    container: false,
+    ci: false,
+  },
+  device: {
+    name: "Nimish's MacBook Pro",
+    keyKind: 'secure_enclave',
+    fingerprint: '0123456789abcdef',
+  },
+  ...extra,
+})
+
+const refusal = (message: string, code?: string) => ({
+  graphQLErrors: [{ message, extensions: code ? { code } : {} }],
+  networkError: null,
+})
+
+describe('the CLI login approval form', () => {
+  let container: HTMLDivElement
+  let root: Root
+  // The CLI's one-time key pair. Its public half is the key in the link.
+  let cli: { publicKey: string; privateKey: string }
+  let userKeyring: OrganisationKeyring
+  let mutations: Record<string, jest.Mock>
+  let queries: Record<string, unknown>
+  let recheck: jest.Mock
+  let onEnded: jest.Mock
+  let onDone: jest.Mock
+  let onSignedOut: jest.Mock
+  let setActiveOrganisation: jest.Mock
+
+  beforeAll(async () => {
+    await _sodium.ready
+    const session = _sodium.crypto_kx_keypair()
+    cli = {
+      publicKey: _sodium.to_hex(session.publicKey),
+      privateKey: _sodium.to_hex(session.privateKey),
+    }
+    const signing = _sodium.crypto_sign_keypair()
+    userKeyring = {
+      publicKey: _sodium.to_hex(signing.publicKey),
+      privateKey: _sodium.to_hex(signing.privateKey),
+      symmetricKey: '00'.repeat(32),
+    }
+  })
+
+  beforeEach(() => {
+    localStorage.clear()
+    mockUser.current = { authMethod: 'password', authSsoOrgId: null }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+
+    mutations = {
+      CreateNewUserToken: jest
+        .fn()
+        .mockResolvedValue({ data: { createUserToken: { ok: true, userToken: { id: 'pat-1' } } } }),
+      CreateSAToken: jest
+        .fn()
+        .mockResolvedValue({ data: { createServiceAccountToken: { token: { id: 'sat-1' } } } }),
+      CreateServerSideSAToken: jest.fn().mockResolvedValue({
+        data: {
+          createServerSideServiceAccountToken: {
+            tokenString: 'pss_service:v2:server-made',
+            token: { id: 'sat-2' },
+          },
+        },
+      }),
+      MintAgentTokenOp: jest.fn().mockResolvedValue({
+        data: {
+          mintAgentToken: { minted: { fullToken: 'pss_agent:v1:minted', token: { id: 'agt-1' } } },
+        },
+      }),
+      RevokeUserToken: jest.fn().mockResolvedValue({ data: { deleteUserToken: { ok: true } } }),
+      DeleteServiceAccountTokenOp: jest
+        .fn()
+        .mockResolvedValue({ data: { deleteServiceAccountToken: { ok: true } } }),
+      RevokeAgentTokenOp: jest.fn().mockResolvedValue({ data: {} }),
+      SubmitWebAuthTokenOp: jest
+        .fn()
+        .mockResolvedValue({ data: { submitWebAuthToken: { ok: true } } }),
+      DenyWebAuthSessionOp: jest
+        .fn()
+        .mockResolvedValue({ data: { denyWebAuthSession: { ok: true } } }),
+    }
+    queries = {
+      GetWebAuthServiceAccounts: { serviceAccounts: [] },
+      GetAgents: { agents: [] },
+    }
+    ;(useMutation as jest.Mock).mockImplementation((document: string) => [mutations[document], {}])
+    ;(useQuery as jest.Mock).mockImplementation((document: string, options: any) =>
+      options?.skip
+        ? { data: undefined, loading: false }
+        : { data: queries[document], loading: false }
+    )
+
+    recheck = jest.fn().mockResolvedValue('pending')
+    onEnded = jest.fn()
+    onDone = jest.fn()
+    onSignedOut = jest.fn()
+    setActiveOrganisation = jest.fn()
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    jest.clearAllMocks()
+  })
+
+  type Mounted = {
+    session?: any
+    organisations?: any[]
+    active?: any
+    keyring?: OrganisationKeyring | null
+  }
+
+  const mount = async ({
+    session = pendingSession(),
+    organisations = [organisation()],
+    active = organisations.length === 1 ? organisations[0] : null,
+    keyring = userKeyring,
+  }: Mounted = {}) => {
+    await act(async () => {
+      root.render(
+        <organisationContext.Provider
+          value={{
+            activeOrganisation: active,
+            organisations,
+            setActiveOrganisation,
+            loading: false,
+          }}
+        >
+          <KeyringContext.Provider value={{ keyring, setKeyring: () => {} }}>
+            <WebAuthApproval
+              link={{ sessionId: SESSION_ID, publicKey: cli.publicKey }}
+              session={session}
+              organisations={organisations}
+              recheck={recheck}
+              onEnded={onEnded}
+              onDone={onDone}
+              onSignedOut={onSignedOut}
+            />
+          </KeyringContext.Provider>
+        </organisationContext.Provider>
+      )
+      await Promise.resolve()
+    })
+  }
+
+  const text = () => container.textContent ?? ''
+  const byId = <T extends HTMLElement>(id: string) => container.querySelector<T>(`#${id}`)
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll('button')).find(
+      (item) => item.textContent?.trim() === label
+    ) as HTMLButtonElement
+  const radio = (label: string) =>
+    Array.from(container.querySelectorAll('[role="radio"]')).find((item) =>
+      item.textContent?.includes(label)
+    ) as HTMLElement
+  const checked = (label: string) => radio(label).getAttribute('aria-checked') === 'true'
+  const pinBox = () => container.querySelector<HTMLButtonElement>('[role="checkbox"]')
+
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const click = async (element: HTMLElement) => {
+    await act(async () => {
+      element.click()
+      await settle()
+    })
+  }
+  const setValue = async (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+    const prototype =
+      element instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value)
+      element.dispatchEvent(
+        new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })
+      )
+    })
+  }
+  const approve = () => click(button('Approve'))
+
+  const submitted = () => {
+    expect(mutations.SubmitWebAuthTokenOp).toHaveBeenCalledTimes(1)
+    const { variables } = mutations.SubmitWebAuthTokenOp.mock.calls[0][0]
+    return { variables, payload: JSON.parse(variables.wrappedPayload) }
+  }
+  const open = (sealed: string) => decryptAsymmetric(sealed, cli.privateKey, cli.publicKey)
+
+  describe('what it shows', () => {
+    test('the verification code, with nothing to tick', async () => {
+      await mount()
+      await act(settle)
+      expect(
+        container.querySelector('[data-testid="webauth-verification-code"]')!.textContent
+      ).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
+      expect(text()).toContain('Check it matches your terminal.')
+      expect(button('Approve').disabled).toBe(false)
+    })
+
+    test('the device the CLI is on', async () => {
+      await mount()
+      expect(text()).toContain("Nimish's MacBook Pro")
+      expect(text()).toContain('MacBook Pro · Apple M3 Max · macOS 27.2.1')
+      expect(text()).toContain('Secure Enclave key')
+      expect(text()).toContain('iTerm')
+      expect(text()).toContain('Same network as this browser')
+      expect(text()).not.toContain('different network than this browser')
+    })
+
+    test('a warning when the request came from another network', async () => {
+      await mount({ session: pendingSession({ sameAddress: false }) })
+      expect(text()).toContain('This request came from a different network than this browser.')
+    })
+
+    test('the three ways to sign in, each with its line', async () => {
+      await mount()
+      expect(radio('Personal access token').textContent).toContain('Carries your own permissions')
+      expect(radio('Service account').textContent).toContain(
+        'Scoped access for scripts and servers'
+      )
+      expect(radio('Agent').textContent).toContain('For your AI coding tool')
+    })
+
+    test('no password field', async () => {
+      await mount()
+      expect(container.querySelector('input[type="password"]')).toBeNull()
+    })
+
+    test('never the old or the avoided wording', async () => {
+      await mount()
+      expect(text()).not.toMatch(/\(Beta\)|propos/i)
+    })
+  })
+
+  describe('what it opens on', () => {
+    test('the personal access token when the CLI asked for nothing', async () => {
+      await mount()
+      expect(checked('Personal access token')).toBe(true)
+    })
+
+    test.each([
+      ['personal', 'Personal access token'],
+      ['service_account', 'Service account'],
+      ['agent', 'Agent'],
+    ])('what the CLI asked for: %s', async (requestedType, label) => {
+      await mount({ session: pendingSession({ requestedType }) })
+      expect(checked(label)).toBe(true)
+    })
+
+    test("the CLI's token name, which can be edited and is capped at 64 characters", async () => {
+      await mount()
+      const name = byId<HTMLInputElement>('webauth-token-name')!
+      expect(name.value).toBe('nimish@Nimishs-MacBook-Pro')
+      expect(name.maxLength).toBe(64)
+      expect(name.disabled).toBe(false)
+    })
+
+    test('a name is needed to approve', async () => {
+      await mount({ session: pendingSession({ tokenName: null }) })
+      expect(byId<HTMLInputElement>('webauth-token-name')!.value).toBe('')
+      expect(button('Approve').disabled).toBe(true)
+      await setValue(byId<HTMLInputElement>('webauth-token-name')!, '   ')
+      expect(button('Approve').disabled).toBe(true)
+      await setValue(byId<HTMLInputElement>('webauth-token-name')!, 'laptop')
+      expect(button('Approve').disabled).toBe(false)
+    })
+
+    test('24 hours when neither the CLI nor this browser has a say', async () => {
+      await mount()
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(DAY))
+      expect(text()).not.toContain('Your saved choice on this browser.')
+      expect(text()).toContain('This token will expire on')
+    })
+
+    test('the six choices, in order', async () => {
+      await mount()
+      const labels = Array.from(byId<HTMLSelectElement>('webauth-expiry')!.options)
+        .filter((option) => option.value !== '')
+        .map((option) => option.textContent)
+      expect(labels).toEqual(['24 hours', '7 days', '30 days', '60 days', '90 days', 'Never'])
+    })
+
+    test("the CLI's lifetime, over a saved choice", async () => {
+      localStorage.setItem(
+        EXPIRY_KEY,
+        JSON.stringify([{ memberId: 'member-1', lifetime: 7 * DAY }])
+      )
+      await mount({ session: pendingSession({ requestedLifetime: 30 * DAY }) })
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(30 * DAY))
+      expect(text()).not.toContain('Your saved choice on this browser.')
+    })
+
+    test("the CLI's lifetime as a choice of its own when it is not on the list", async () => {
+      await mount({ session: pendingSession({ requestedLifetime: 12 * 3600 }) })
+      const expiry = byId<HTMLSelectElement>('webauth-expiry')!
+      expect(expiry.value).toBe(String(12 * 3600))
+      expect(expiry.selectedOptions[0].textContent).toBe('12 hours')
+      expect(expiry.options).toHaveLength(8)
+    })
+
+    test('the choice saved in this browser, and says so', async () => {
+      localStorage.setItem(EXPIRY_KEY, JSON.stringify([{ memberId: 'member-1', lifetime: 0 }]))
+      await mount()
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe('0')
+      expect(text()).toContain('Your saved choice on this browser.')
+      expect(text()).toContain('This token will never expire.')
+    })
+
+    test("not another member's saved choice", async () => {
+      localStorage.setItem(EXPIRY_KEY, JSON.stringify([{ memberId: 'member-2', lifetime: 0 }]))
+      await mount()
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(DAY))
+    })
+
+    test('24 hours when what is saved cannot be used', async () => {
+      localStorage.setItem(EXPIRY_KEY, JSON.stringify([{ memberId: 'member-1', lifetime: 5 }]))
+      await mount()
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(DAY))
+      expect(text()).not.toContain('Your saved choice on this browser.')
+    })
+
+    test("another organisation opens on its own member's saved choice", async () => {
+      const acme = organisation()
+      const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
+      localStorage.setItem(
+        EXPIRY_KEY,
+        JSON.stringify([
+          { memberId: 'member-1', lifetime: 7 * DAY },
+          { memberId: 'member-2', lifetime: 0 },
+        ])
+      )
+      await mount({ organisations: [acme, globex], active: acme })
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(7 * DAY))
+      await mount({ organisations: [acme, globex], active: globex })
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe('0')
+      expect(text()).toContain('Your saved choice on this browser.')
+    })
+
+    test('a choice made on the page survives a change of organisation', async () => {
+      const acme = organisation()
+      const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
+      localStorage.setItem(EXPIRY_KEY, JSON.stringify([{ memberId: 'member-2', lifetime: 0 }]))
+      await mount({ organisations: [acme, globex], active: acme })
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(30 * DAY))
+      await mount({ organisations: [acme, globex], active: globex })
+      expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(30 * DAY))
+      expect(text()).not.toContain('Your saved choice on this browser.')
+    })
+
+    test('the saved line goes once the user picks something else', async () => {
+      localStorage.setItem(
+        EXPIRY_KEY,
+        JSON.stringify([{ memberId: 'member-1', lifetime: 7 * DAY }])
+      )
+      await mount()
+      expect(text()).toContain('Your saved choice on this browser.')
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(30 * DAY))
+      expect(text()).not.toContain('Your saved choice on this browser.')
+    })
+  })
+
+  describe('the pin box', () => {
+    test('is shown and ticked when the request carries a device', async () => {
+      await mount()
+      expect(text()).toContain('Pin this token to this device (DPoP)')
+      expect(text()).toContain(
+        'Every request is signed by a key that stays on this device. A copied token will not work anywhere else.'
+      )
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+    })
+
+    test('is ticked for a software key too', async () => {
+      await mount({
+        session: pendingSession({
+          device: { name: 'ci-runner', keyKind: 'software', fingerprint: 'ffffffffffffffff' },
+        }),
+      })
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+    })
+
+    test('is not shown when the CLI has no device key', async () => {
+      await mount({ session: pendingSession({ device: null }) })
+      expect(pinBox()).toBeNull()
+      expect(text()).not.toContain('DPoP')
+    })
+
+    test('is not shown for an Agent, and comes back ticked', async () => {
+      await mount()
+      await click(radio('Agent'))
+      expect(pinBox()).toBeNull()
+      await click(radio('Service account'))
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+    })
+  })
+
+  describe('the keyring', () => {
+    test('the unlock dialog is mounted for the chosen organisation', async () => {
+      await mount({ keyring: null })
+      const dialog = container.querySelector('[data-testid="unlock-keyring"]')!
+      expect(dialog.getAttribute('data-organisation')).toBe('org-1')
+    })
+
+    test('a personal access token waits for the keyring', async () => {
+      await mount({ keyring: null })
+      expect(button('Approve').disabled).toBe(true)
+    })
+
+    test('an Agent needs no keyring, so the dialog is not mounted', async () => {
+      queries.GetAgents = {
+        agents: [
+          {
+            id: 'agent-1',
+            name: 'Deploy Agent',
+            status: 'ACTIVE',
+            workflows: [{ id: 'wf-1', name: 'Default' }],
+          },
+        ],
+      }
+      await mount({ keyring: null, session: pendingSession({ requestedType: 'agent' }) })
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      expect(button('Approve').disabled).toBe(false)
+    })
+  })
+
+  describe('organisations', () => {
+    const acme = organisation()
+    const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
+
+    test('one organisation is used without asking', async () => {
+      await mount()
+      expect(text()).toContain('The Phase CLI is asking to sign in to acme.')
+      expect(text()).not.toContain('Organisation')
+      expect(radio('Personal access token')).toBeTruthy()
+    })
+
+    test('several are listed, and nothing else is asked until one is chosen', async () => {
+      await mount({ organisations: [acme, globex] })
+      expect(radio('acme')).toBeTruthy()
+      expect(radio('globex')).toBeTruthy()
+      expect(radio('Personal access token')).toBeUndefined()
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+      expect(button('Approve').disabled).toBe(true)
+      // A request can be denied without choosing
+      expect(button('Deny').disabled).toBe(false)
+    })
+
+    test('choosing one makes it the active organisation', async () => {
+      await mount({ organisations: [acme, globex] })
+      await click(radio('globex'))
+      expect(setActiveOrganisation).toHaveBeenCalledWith(globex)
+    })
+
+    test('the chosen one unlocks its own keyring and makes its own tokens', async () => {
+      await mount({ organisations: [acme, globex], active: globex })
+      expect(checked('globex')).toBe(true)
+      expect(
+        container.querySelector('[data-testid="unlock-keyring"]')!.getAttribute('data-organisation')
+      ).toBe('org-2')
+      await approve()
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.orgId).toBe('org-2')
+    })
+
+    test('the fresh copy from the list is used, not the one that was made active', async () => {
+      const stale = organisation({ keyring: '' })
+      await mount({ organisations: [acme], active: stale })
+      expect(mockPush).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeTruthy()
+    })
+
+    test('one that requires SSO cannot be chosen from another session', async () => {
+      const locked = organisation({
+        id: 'org-3',
+        name: 'initech',
+        requireSso: true,
+        ssoProviders: [{ name: 'Okta', enabled: true }],
+      })
+      await mount({ organisations: [acme, locked] })
+      expect(radio('initech').textContent).toContain('Sign in with Okta to use this organisation')
+      expect(radio('initech').getAttribute('aria-disabled')).toBe('true')
+      await click(radio('initech'))
+      expect(setActiveOrganisation).not.toHaveBeenCalled()
+    })
+
+    test('a single organisation that requires SSO shows why there is no form', async () => {
+      const locked = organisation({ memberScimManaged: true })
+      await mount({ organisations: [locked], active: locked })
+      expect(radio('acme').textContent).toContain('Sign in with SSO to use this organisation')
+      expect(radio('Personal access token')).toBeUndefined()
+      expect(mockPush).not.toHaveBeenCalled()
+      expect(button('Approve').disabled).toBe(true)
+    })
+
+    test('it can be chosen from a session signed in through its SSO', async () => {
+      mockUser.current = { authMethod: 'sso', authSsoOrgId: 'org-1' }
+      const sso = organisation({ requireSso: true })
+      await mount({ organisations: [sso], active: sso })
+      expect(radio('Personal access token')).toBeTruthy()
+    })
+
+    test('one pending deletion cannot be chosen', async () => {
+      const going = organisation({ id: 'org-4', name: 'hooli', deletedAt: '2026-12-01T00:00:00Z' })
+      await mount({ organisations: [acme, going] })
+      expect(radio('hooli').textContent).toContain('Pending deletion')
+      expect(radio('hooli').getAttribute('aria-disabled')).toBe('true')
+    })
+
+    test('a member with no account keys there sets them up, and comes back to the link', async () => {
+      const bare = organisation({ keyring: '' })
+      await mount({ organisations: [bare], active: bare })
+      expect(mockPush).toHaveBeenCalledTimes(1)
+      const path = mockPush.mock.calls[0][0] as string
+      expect(path.startsWith('/acme/account-init?callbackUrl=')).toBe(true)
+      expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+        `/webauth/v2/${SESSION_ID}/${cli.publicKey}`
+      )
+      // Nothing of the form is offered meanwhile
+      expect(button('Approve')).toBeUndefined()
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+    })
+  })
+
+  describe('approving as yourself', () => {
+    test('makes a personal access token here and pins it to the request', async () => {
+      await mount()
+      await approve()
+
+      expect(mutations.CreateNewUserToken).toHaveBeenCalledTimes(1)
+      const { variables } = mutations.CreateNewUserToken.mock.calls[0][0]
+      expect(variables).toMatchObject({
+        orgId: 'org-1',
+        name: 'nimish@Nimishs-MacBook-Pro',
+        pinSessionId: SESSION_ID,
+        pinSessionKey: cli.publicKey,
+      })
+      expect(variables.identityKey).toBe(await getUserKxPublicKey(userKeyring.publicKey))
+      expect(variables.token).toMatch(/^[0-9a-f]{64}$/)
+      expect(variables.wrappedKeyShare).toMatch(/^[0-9a-f]+$/)
+    })
+
+    test('the token expires when the page said it would', async () => {
+      await mount()
+      const before = Date.now()
+      await approve()
+      const { expiry } = mutations.CreateNewUserToken.mock.calls[0][0].variables
+      expect(expiry).toBeGreaterThanOrEqual(before + DAY * 1000)
+      expect(expiry).toBeLessThanOrEqual(Date.now() + DAY * 1000)
+    })
+
+    test('Never sends no expiry', async () => {
+      await mount()
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, '0')
+      await approve()
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.expiry).toBeNull()
+      expect(submitted().payload.lifetime).toBe(0)
+    })
+
+    test('the edited name and the chosen expiry are what the token gets', async () => {
+      await mount({ session: pendingSession({ requestedLifetime: 30 * DAY }) })
+      await setValue(byId<HTMLInputElement>('webauth-token-name')!, '  work-laptop  ')
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(7 * DAY))
+      await approve()
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.name).toBe('work-laptop')
+      expect(submitted().payload.lifetime).toBe(7 * DAY)
+    })
+
+    test('sends no pin arguments when the box is unticked', async () => {
+      await mount()
+      await click(pinBox()!)
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
+      await approve()
+      const { variables } = mutations.CreateNewUserToken.mock.calls[0][0]
+      expect(variables).not.toHaveProperty('pinSessionId')
+      expect(variables).not.toHaveProperty('pinSessionKey')
+      expect(submitted().payload.pinned).toBe(false)
+    })
+
+    test('sends no pin arguments when the CLI has no device key', async () => {
+      await mount({ session: pendingSession({ device: null }) })
+      await approve()
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables).not.toHaveProperty(
+        'pinSessionId'
+      )
+      expect(submitted().payload.pinned).toBe(false)
+    })
+
+    test('seals the token and the email to the key from the link', async () => {
+      await mount()
+      await approve()
+
+      const { variables, payload } = submitted()
+      expect(variables.sessionId).toBe(SESSION_ID)
+      expect(variables.cliPublicKey).toBe(cli.publicKey)
+      expect(Object.keys(payload).sort()).toEqual(['email', 'lifetime', 'pinned', 'pss'])
+      expect(payload.pinned).toBe(true)
+      expect(payload.lifetime).toBe(DAY)
+
+      const made = mutations.CreateNewUserToken.mock.calls[0][0].variables
+      const token = await open(payload.pss)
+      expect(token.startsWith(`pss_user:v1:${made.token}:${made.identityKey}:`)).toBe(true)
+      expect(await open(payload.email)).toBe('nimish@example.com')
+      // Only the sealed copy leaves the browser
+      expect(variables.wrappedPayload).not.toContain(made.token)
+    })
+
+    test('then says it is done, with what was made', async () => {
+      await mount()
+      await approve()
+      expect(onDone).toHaveBeenCalledTimes(1)
+      expect(onDone.mock.calls[0][0]).toMatchObject({
+        result: 'approved',
+        kind: 'personal',
+        signedInAs: 'nimish@example.com',
+        workflow: null,
+        tokenName: 'nimish@Nimishs-MacBook-Pro',
+        pinnedTo: "Pinned to Nimish's MacBook Pro",
+      })
+      expect(onDone.mock.calls[0][0].expiry).toMatch(/^Expires on /)
+      expect(mutations.RevokeUserToken).not.toHaveBeenCalled()
+      expect(onEnded).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the saved expiry', () => {
+    test('is written when the user changed it and the approval went through', async () => {
+      await mount()
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(30 * DAY))
+      await approve()
+      expect(JSON.parse(localStorage.getItem(EXPIRY_KEY)!)).toEqual([
+        { memberId: 'member-1', lifetime: 30 * DAY },
+      ])
+    })
+
+    test('is not written when the expiry was left at the default', async () => {
+      await mount()
+      await approve()
+      expect(onDone).toHaveBeenCalled()
+      expect(localStorage.getItem(EXPIRY_KEY)).toBeNull()
+    })
+
+    test('is not written when the value came from the CLI', async () => {
+      await mount({ session: pendingSession({ requestedLifetime: 30 * DAY }) })
+      await approve()
+      expect(onDone).toHaveBeenCalled()
+      expect(localStorage.getItem(EXPIRY_KEY)).toBeNull()
+    })
+
+    test('is not written when the approval failed', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mount()
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(30 * DAY))
+      await approve()
+      expect(onDone).not.toHaveBeenCalled()
+      expect(localStorage.getItem(EXPIRY_KEY)).toBeNull()
+    })
+
+    test('is not written when the request is denied', async () => {
+      await mount()
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(30 * DAY))
+      await click(button('Deny'))
+      expect(localStorage.getItem(EXPIRY_KEY)).toBeNull()
+    })
+  })
+
+  describe('approving as a service account', () => {
+    const handled = async () => ({
+      id: 'sa-1',
+      name: 'deploy-bot',
+      serverSideKeyManagementEnabled: false,
+      accessBeyondCaller: [],
+      handlers: [
+        {
+          id: 'handler-1',
+          // The account's own signing keys, wrapped for the user
+          wrappedKeyring: await encryptAsymmetric(
+            JSON.stringify(accountKeyring),
+            await getUserKxPublicKey(userKeyring.publicKey)
+          ),
+          user: { self: true },
+        },
+      ],
+    })
+    const serverSide = {
+      id: 'sa-2',
+      name: 'team-bot',
+      serverSideKeyManagementEnabled: true,
+      accessBeyondCaller: [],
+      handlers: [],
+    }
+    const unreachable = {
+      id: 'sa-3',
+      name: 'other-bot',
+      serverSideKeyManagementEnabled: false,
+      accessBeyondCaller: [],
+      handlers: [{ id: 'handler-2', wrappedKeyring: 'ph:v1:x:y', user: { self: false } }],
+    }
+    const beyond = {
+      id: 'sa-4',
+      name: 'admin-bot',
+      serverSideKeyManagementEnabled: true,
+      accessBeyondCaller: ['permissions'],
+      handlers: [],
+    }
+    let accountKeyring: { publicKey: string; privateKey: string }
+
+    beforeAll(async () => {
+      await _sodium.ready
+      const signing = _sodium.crypto_sign_keypair()
+      accountKeyring = {
+        publicKey: _sodium.to_hex(signing.publicKey),
+        privateKey: _sodium.to_hex(signing.privateKey),
+      }
+    })
+
+    const mountAs = async (accounts: any[], extra: Mounted = {}) => {
+      queries.GetWebAuthServiceAccounts = { serviceAccounts: accounts }
+      await mount({ session: pendingSession({ requestedType: 'service_account' }), ...extra })
+    }
+
+    test('asks which one', async () => {
+      await mountAs([await handled(), serverSide])
+      expect(byId<HTMLSelectElement>('webauth-service-account')!.value).toBe('')
+      expect(button('Approve').disabled).toBe(true)
+      expect(useQuery).toHaveBeenCalledWith(
+        'GetWebAuthServiceAccounts',
+        expect.objectContaining({ variables: { orgId: 'org-1' }, skip: false })
+      )
+    })
+
+    test('does not load service accounts until that is the choice', async () => {
+      await mount()
+      expect(useQuery).toHaveBeenCalledWith(
+        'GetWebAuthServiceAccounts',
+        expect.objectContaining({ skip: true })
+      )
+    })
+
+    test('says so when there are none', async () => {
+      await mountAs([])
+      expect(text()).toContain('There are no service accounts you can sign in as')
+      expect(button('Approve').disabled).toBe(true)
+    })
+
+    test('greys out one the user cannot make a token for', async () => {
+      await mountAs([unreachable, beyond, serverSide])
+      const options = Array.from(byId<HTMLSelectElement>('webauth-service-account')!.options)
+      expect(options.find((option) => option.value === 'sa-3')!.disabled).toBe(true)
+      expect(options.find((option) => option.value === 'sa-4')!.disabled).toBe(true)
+      expect(options.find((option) => option.value === 'sa-2')!.disabled).toBe(false)
+      expect(text()).toContain('greyed out')
+    })
+
+    test('a handler makes the token in the browser, signed with the account keys', async () => {
+      await mountAs([await handled()])
+      await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-1')
+      await approve()
+
+      expect(mutations.CreateSAToken).toHaveBeenCalledTimes(1)
+      expect(mutations.CreateServerSideSAToken).not.toHaveBeenCalled()
+      const { variables } = mutations.CreateSAToken.mock.calls[0][0]
+      expect(variables).toMatchObject({
+        serviceAccountId: 'sa-1',
+        name: 'nimish@Nimishs-MacBook-Pro',
+        identityKey: await getUserKxPublicKey(accountKeyring.publicKey),
+        pinSessionId: SESSION_ID,
+        pinSessionKey: cli.publicKey,
+      })
+      expect(variables.signature).toMatch(/^[0-9a-f]{128}$/)
+
+      const { payload } = submitted()
+      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
+      expect(payload.pinned).toBe(true)
+      expect((await open(payload.pss)).startsWith(`pss_service:v2:${variables.token}:`)).toBe(true)
+      expect(onDone.mock.calls[0][0]).toMatchObject({
+        kind: 'service_account',
+        signedInAs: 'deploy-bot',
+      })
+    })
+
+    test('the server makes it when it manages the account keys', async () => {
+      await mountAs([serverSide])
+      await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-2')
+      await approve()
+
+      expect(mutations.CreateSAToken).not.toHaveBeenCalled()
+      const { variables } = mutations.CreateServerSideSAToken.mock.calls[0][0]
+      expect(variables).toMatchObject({
+        serviceAccountId: 'sa-2',
+        name: 'nimish@Nimishs-MacBook-Pro',
+        pinSessionId: SESSION_ID,
+        pinSessionKey: cli.publicKey,
+      })
+      expect(typeof variables.expiry).toBe('number')
+      expect(await open(submitted().payload.pss)).toBe('pss_service:v2:server-made')
+    })
+
+    test('unticking the pin box leaves the pin arguments out', async () => {
+      await mountAs([serverSide])
+      await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-2')
+      await click(pinBox()!)
+      await approve()
+      expect(mutations.CreateServerSideSAToken.mock.calls[0][0].variables).not.toHaveProperty(
+        'pinSessionId'
+      )
+    })
+
+    test('a token the CLI never got is deleted', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mountAs([serverSide])
+      await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-2')
+      await approve()
+      expect(mutations.DeleteServiceAccountTokenOp).toHaveBeenCalledWith({
+        variables: { id: 'sat-2' },
+      })
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test('choosing another organisation forgets the account', async () => {
+      const acme = organisation()
+      const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
+      queries.GetWebAuthServiceAccounts = { serviceAccounts: [serverSide] }
+      await mount({
+        organisations: [acme, globex],
+        active: acme,
+        session: pendingSession({ requestedType: 'service_account' }),
+      })
+      await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-2')
+      expect(button('Approve').disabled).toBe(false)
+      await mount({
+        organisations: [acme, globex],
+        active: globex,
+        session: pendingSession({ requestedType: 'service_account' }),
+      })
+      expect(byId<HTMLSelectElement>('webauth-service-account')!.value).toBe('')
+      expect(button('Approve').disabled).toBe(true)
+    })
+  })
+
+  describe('approving as an Agent', () => {
+    const agents = [
+      {
+        id: 'agent-1',
+        name: 'Deploy Agent',
+        status: 'ACTIVE',
+        workflows: [
+          { id: 'wf-1', name: 'Default' },
+          { id: 'wf-2', name: 'Releases' },
+        ],
+      },
+      {
+        id: 'agent-2',
+        name: 'Paused Agent',
+        status: 'DISABLED',
+        workflows: [{ id: 'wf-3', name: 'Default' }],
+      },
+      { id: 'agent-3', name: 'Empty Agent', status: 'ACTIVE', workflows: [] },
+    ]
+
+    const mountAsAgent = async (extra: Mounted = {}) => {
+      queries.GetAgents = { agents }
+      await mount({ session: pendingSession({ requestedType: 'agent' }), ...extra })
+    }
+
+    test('asks which Agent and which Workflow', async () => {
+      await mountAsAgent()
+      expect(byId<HTMLSelectElement>('webauth-agent')!.value).toBe('')
+      expect(byId<HTMLSelectElement>('webauth-workflow')!.disabled).toBe(true)
+      expect(button('Approve').disabled).toBe(true)
+    })
+
+    test('offers only Agents that can be given a token', async () => {
+      await mountAsAgent()
+      const offered = Array.from(byId<HTMLSelectElement>('webauth-agent')!.options)
+        .filter((option) => option.value !== '')
+        .map((option) => option.textContent)
+      expect(offered).toEqual(['Deploy Agent'])
+    })
+
+    test('choosing an Agent opens on its first Workflow, which can be changed', async () => {
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      expect(byId<HTMLSelectElement>('webauth-workflow')!.value).toBe('wf-1')
+      await setValue(byId<HTMLSelectElement>('webauth-workflow')!, 'wf-2')
+      expect(button('Approve').disabled).toBe(false)
+    })
+
+    test('the server mints the token, which is never pinned', async () => {
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await setValue(byId<HTMLSelectElement>('webauth-workflow')!, 'wf-2')
+      const before = Date.now()
+      await approve()
+
+      expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
+      const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
+      expect(Object.keys(variables).sort()).toEqual(['agentId', 'expiresAt', 'name', 'workflowId'])
+      expect(variables).toMatchObject({
+        agentId: 'agent-1',
+        workflowId: 'wf-2',
+        name: 'nimish@Nimishs-MacBook-Pro',
+      })
+      expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
+      expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+
+      const { payload } = submitted()
+      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
+      expect(payload.pinned).toBe(false)
+      expect(await open(payload.pss)).toBe('pss_agent:v1:minted')
+      expect(onDone.mock.calls[0][0]).toMatchObject({
+        kind: 'agent',
+        signedInAs: 'Deploy Agent',
+        workflow: 'Releases',
+        pinnedTo: null,
+      })
+    })
+
+    test('Never mints a token without an expiry', async () => {
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await setValue(byId<HTMLSelectElement>('webauth-expiry')!, '0')
+      await approve()
+      expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables.expiresAt).toBeNull()
+    })
+
+    test('a token the CLI never got is revoked', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await approve()
+      expect(mutations.RevokeAgentTokenOp).toHaveBeenCalledWith({ variables: { tokenId: 'agt-1' } })
+    })
+
+    test('a member who may not make Agent tokens is told so', async () => {
+      const limited = organisation({
+        role: { name: 'Developer', description: '', color: '', permissions: permissions(false) },
+      })
+      queries.GetAgents = { agents }
+      await mount({
+        organisations: [limited],
+        session: pendingSession({ requestedType: 'agent' }),
+      })
+      expect(text()).toContain('You do not have permission to make Agent tokens')
+      expect(byId('webauth-agent')).toBeNull()
+      expect(button('Approve').disabled).toBe(true)
+      expect(useQuery).toHaveBeenCalledWith('GetAgents', expect.objectContaining({ skip: true }))
+    })
+
+    test('says so when there are none', async () => {
+      queries.GetAgents = { agents: [] }
+      await mount({ session: pendingSession({ requestedType: 'agent' }) })
+      expect(text()).toContain('There are no Agents you can sign in as')
+    })
+  })
+
+  describe('when the backend refuses', () => {
+    test('a submit that fails deletes the token that was just made', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mount()
+      await approve()
+      expect(mutations.RevokeUserToken).toHaveBeenCalledWith({ variables: { tokenId: 'pat-1' } })
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test('a submit that answers without ok is a failure too', async () => {
+      mutations.SubmitWebAuthTokenOp.mockResolvedValue({
+        data: { submitWebAuthToken: { ok: false } },
+      })
+      await mount()
+      await approve()
+      expect(mutations.RevokeUserToken).toHaveBeenCalledWith({ variables: { tokenId: 'pat-1' } })
+      expect(onDone).not.toHaveBeenCalled()
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+    })
+
+    test('a pending request that refuses the sealed token: the link is not valid', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mount()
+      await approve()
+      expect(recheck).toHaveBeenCalledTimes(1)
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    test('a wrong key is caught when the pinned token is made, and no token is left', async () => {
+      mutations.CreateNewUserToken.mockRejectedValue(
+        refusal('This link is not valid.', 'WEBAUTH_LINK_INVALID')
+      )
+      await mount()
+      await approve()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+      expect(mutations.RevokeUserToken).not.toHaveBeenCalled()
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+    })
+
+    test.each([
+      ['expired', 'expired'],
+      ['denied', 'denied'],
+      ['complete', 'complete'],
+    ])('a request that turned out %s says so', async (state, shown) => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      recheck.mockResolvedValue(state)
+      await mount()
+      await approve()
+      expect(onEnded).toHaveBeenCalledWith(shown)
+      expect(mutations.RevokeUserToken).toHaveBeenCalled()
+    })
+
+    test('a request in its last second is expired, not a bad link', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(
+        refusal('This login request has expired.', 'WEBAUTH_EXPIRED')
+      )
+      await mount()
+      await approve()
+      expect(onEnded).toHaveBeenCalledWith('expired')
+    })
+
+    test('a token that could not be made leaves the form up, with the reason', async () => {
+      mutations.CreateNewUserToken.mockRejectedValue(
+        refusal("You don't have permission to perform this action")
+      )
+      await mount()
+      await approve()
+      expect(toast.error).toHaveBeenCalledWith("You don't have permission to perform this action")
+      expect(onEnded).not.toHaveBeenCalled()
+      expect(onDone).not.toHaveBeenCalled()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+      expect(button('Approve').disabled).toBe(false)
+    })
+
+    test('a backend that could not be reached is tried again, not called a bad link', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue({
+        graphQLErrors: [],
+        networkError: { message: 'Failed to fetch' },
+      })
+      await mount()
+      await approve()
+      expect(mutations.RevokeUserToken).toHaveBeenCalledWith({ variables: { tokenId: 'pat-1' } })
+      expect(toast.error).toHaveBeenCalledWith('The Console could not be reached. Try again.')
+      expect(onEnded).not.toHaveBeenCalled()
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test('an answer lost on the way back does not cost the CLI its token', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue({
+        graphQLErrors: [],
+        networkError: { message: 'Failed to fetch' },
+      })
+      recheck.mockResolvedValue('complete')
+      await mount()
+      await approve()
+      expect(mutations.RevokeUserToken).not.toHaveBeenCalled()
+      expect(onDone.mock.calls[0][0]).toMatchObject({ result: 'approved' })
+    })
+
+    test('a token that cannot be removed is named, so the user can delete it', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      mutations.RevokeUserToken.mockRejectedValue(refusal('Nope'))
+      await mount()
+      await approve()
+      expect((toast.warning as jest.Mock).mock.calls[0][0]).toContain('nimish@Nimishs-MacBook-Pro')
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+    })
+
+    test('a session that ended goes back through sign-in', async () => {
+      mutations.CreateNewUserToken.mockRejectedValue({
+        graphQLErrors: [],
+        networkError: {
+          statusCode: 403,
+          message: 'Response not successful: Received status code 403',
+        },
+      })
+      await mount()
+      await approve()
+      expect(onSignedOut).toHaveBeenCalledTimes(1)
+      expect(recheck).not.toHaveBeenCalled()
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    test('a request that cannot be checked again is tried again', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      recheck.mockResolvedValue(null)
+      await mount()
+      await approve()
+      expect(toast.error).toHaveBeenCalledWith(
+        'This login request could not be checked. Try again.'
+      )
+      expect(onEnded).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('denying', () => {
+    test('tells the backend, with the key from the link, and says it is done', async () => {
+      await mount()
+      await click(button('Deny'))
+      expect(mutations.DenyWebAuthSessionOp).toHaveBeenCalledTimes(1)
+      expect(mutations.DenyWebAuthSessionOp.mock.calls[0][0].variables).toEqual({
+        sessionId: SESSION_ID,
+        cliPublicKey: cli.publicKey,
+      })
+      expect(onDone).toHaveBeenCalledWith({ result: 'denied' })
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+    })
+
+    test('needs no keyring', async () => {
+      await mount({ keyring: null })
+      await click(button('Deny'))
+      expect(onDone).toHaveBeenCalledWith({ result: 'denied' })
+    })
+
+    test('a pending request that refuses to be denied: the link is not valid', async () => {
+      mutations.DenyWebAuthSessionOp.mockRejectedValue(refusal('No'))
+      await mount()
+      await click(button('Deny'))
+      expect(onDone).not.toHaveBeenCalled()
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+    })
+
+    test('one already approved elsewhere says so', async () => {
+      mutations.DenyWebAuthSessionOp.mockRejectedValue(
+        refusal('This login request has already been approved.', 'WEBAUTH_ALREADY_APPROVED')
+      )
+      await mount()
+      await click(button('Deny'))
+      expect(onEnded).toHaveBeenCalledWith('complete')
+    })
+  })
+})

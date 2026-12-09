@@ -2,6 +2,7 @@ import { ServiceAccountTokenType, ServiceAccountType } from '@/apollo/graphql'
 import { Avatar } from '@/components/common/Avatar'
 import CopyButton from '@/components/common/CopyButton'
 import { relativeTimeFromDates } from '@/utils/time'
+import { pinnedDeviceDetail, pinnedDeviceLabel } from '@/utils/tokens'
 import clsx from 'clsx'
 import { FaBan, FaKey, FaPlus } from 'react-icons/fa6'
 import { DeletedActor } from '@/components/common/DeletedActor'
@@ -166,6 +167,15 @@ export const ServiceAccountTokens = ({
                           : 'never'}
                       </span>
                     </div>
+
+                    {token!.device && (
+                      <div
+                        className="text-xs text-neutral-500"
+                        title={pinnedDeviceDetail(token!.device)}
+                      >
+                        {pinnedDeviceLabel(token!.device)}
+                      </div>
+                    )}
                   </div>
 
                   {/* Delete Button*/}
