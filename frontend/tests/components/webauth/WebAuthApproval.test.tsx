@@ -6,6 +6,7 @@ import { toast } from 'react-toastify'
 import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
+import { setMemberDeviceKey } from '@/utils/localStorage'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   OrganisationKeyring,
@@ -590,7 +591,9 @@ describe('the CLI login approval form', () => {
   describe('the pin box', () => {
     test('is shown and ticked when the request carries a device', async () => {
       await mount()
-      expect(text()).toContain('Pin this token to this device (DPoP)')
+      expect(text()).toContain('Pin this token to this device (DPoP) (Recommended)')
+      // It sits with the device it is about
+      expect(container.querySelector('section[aria-label="Device"]')!.contains(pinBox())).toBe(true)
       expect(text()).toContain(
         'Every request is signed by a key that stays on this device. A copied token will not work anywhere else.'
       )
@@ -622,15 +625,59 @@ describe('the CLI login approval form', () => {
   })
 
   describe('the keyring', () => {
-    test('the unlock dialog is mounted for the chosen organisation', async () => {
+    const unlockDialog = () => container.querySelector('[data-testid="unlock-keyring"]')
+
+    test('a locked keyring is not asked for until Approve', async () => {
       await mount({ keyring: null })
-      const dialog = container.querySelector('[data-testid="unlock-keyring"]')!
-      expect(dialog.getAttribute('data-organisation')).toBe('org-1')
+      expect(unlockDialog()).toBeNull()
+      expect(button('Approve').disabled).toBe(false)
     })
 
-    test('a personal access token waits for the keyring', async () => {
+    test('Approve asks for it, for the chosen organisation, and makes nothing yet', async () => {
       await mount({ keyring: null })
-      expect(button('Approve').disabled).toBe(true)
+      await approve()
+      expect(unlockDialog()!.getAttribute('data-organisation')).toBe('org-1')
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test('once it is open the approval carries on by itself, once', async () => {
+      await mount({ keyring: null })
+      await approve()
+      await mount({ keyring: userKeyring })
+      await act(async () => settle())
+      expect(mutations.CreateNewUserToken).toHaveBeenCalledTimes(1)
+      expect(mutations.SubmitWebAuthTokenOp).toHaveBeenCalledTimes(1)
+      expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ result: 'approved' }))
+    })
+
+    test('a keyring opened without Approve approves nothing', async () => {
+      await mount({ keyring: null })
+      await mount({ keyring: userKeyring })
+      await act(async () => settle())
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+    })
+
+    test('a key this browser kept unlocks it without asking, so the dialog is mounted', async () => {
+      setMemberDeviceKey('member-1', 'aa'.repeat(32))
+      await mount({ keyring: null })
+      expect(unlockDialog()!.getAttribute('data-organisation')).toBe('org-1')
+    })
+
+    test('choosing another organisation drops a pending Approve', async () => {
+      const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
+      await mount({
+        keyring: null,
+        organisations: [organisation(), globex],
+        active: organisation(),
+      })
+      await approve()
+      expect(unlockDialog()).toBeTruthy()
+      await mount({ keyring: null, organisations: [organisation(), globex], active: globex })
+      expect(unlockDialog()).toBeNull()
+      await mount({ keyring: userKeyring, organisations: [organisation(), globex], active: globex })
+      await act(async () => settle())
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
     })
 
     test('an Agent needs no keyring, so the dialog is not mounted', async () => {
@@ -687,13 +734,17 @@ describe('the CLI login approval form', () => {
     })
 
     test('the chosen one unlocks its own keyring and makes its own tokens', async () => {
-      await mount({ organisations: [acme, globex], active: globex })
+      await mount({ organisations: [acme, globex], active: globex, keyring: null })
       expect(checked('globex')).toBe(true)
       expect(named()).toBe('globex')
+      // Choosing it asked for nothing
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+      await approve()
       expect(
         container.querySelector('[data-testid="unlock-keyring"]')!.getAttribute('data-organisation')
       ).toBe('org-2')
-      await approve()
+      await mount({ organisations: [acme, globex], active: globex })
+      await act(async () => settle())
       expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.orgId).toBe('org-2')
     })
 
@@ -701,7 +752,7 @@ describe('the CLI login approval form', () => {
       const stale = organisation({ keyring: '' })
       await mount({ organisations: [acme], active: stale })
       expect(mockPush).not.toHaveBeenCalled()
-      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeTruthy()
+      expect(radio('Personal access token')).toBeTruthy()
     })
 
     test('one that requires SSO cannot be chosen from another session', async () => {

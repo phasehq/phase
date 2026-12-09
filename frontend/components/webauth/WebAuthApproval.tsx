@@ -79,7 +79,13 @@ import {
   getUserKxPublicKey,
 } from '@/utils/crypto'
 import { generateSAToken } from '@/utils/crypto/service-accounts'
-import { getWebAuthExpiry, setWebAuthExpiry } from '@/utils/localStorage'
+import {
+  getDeviceKey,
+  getDevicePassword,
+  getMemberDeviceKey,
+  getWebAuthExpiry,
+  setWebAuthExpiry,
+} from '@/utils/localStorage'
 import { pinnedDeviceLabel } from '@/utils/tokens'
 import {
   WEBAUTH_TOKEN_KINDS,
@@ -147,6 +153,18 @@ function FieldLabel({
       {action}
     </div>
   )
+}
+
+/**
+ * Whether this browser kept something that unlocks the member's keyring without asking, the
+ * same places the unlock dialog looks in.
+ */
+const hasSavedUnlock = (
+  user: { authMethod?: string | null; userId?: string | null } | null | undefined,
+  memberId: string | null
+): boolean => {
+  if (user?.authMethod === 'password' && user.userId && getDeviceKey(user.userId)) return true
+  return !!memberId && (!!getMemberDeviceKey(memberId) || !!getDevicePassword(memberId))
 }
 
 /** A small tile holding one mark, as the Agent screens show an AI tool. */
@@ -270,6 +288,10 @@ export function WebAuthApproval({
   const [agentId, setAgentId] = useState('')
   const [workflowId, setWorkflowId] = useState('')
   const [working, setWorking] = useState<'approve' | 'deny' | null>(null)
+  // The sudo password is asked for when Approve needs the keyring, never for choosing an
+  // organisation. Approving then carries on by itself once the keyring is open.
+  const [unlockWanted, setUnlockWanted] = useState(false)
+  const [approveOnceUnlocked, setApproveOnceUnlocked] = useState(false)
 
   const requestedLifetime = isRequestableLifetime(session.requestedLifetime)
     ? session.requestedLifetime
@@ -295,6 +317,8 @@ export function WebAuthApproval({
     setServiceAccountId('')
     setAgentId('')
     setWorkflowId('')
+    setUnlockWanted(false)
+    setApproveOnceUnlocked(false)
   }, [organisationId])
 
   const canMintAgentTokens =
@@ -363,6 +387,7 @@ export function WebAuthApproval({
     describeAccessBeyondCaller(item.accessBeyondCaller) === ''
   const account = accounts.find((item) => item.id === serviceAccountId) ?? null
   const accountRoute = account ? serviceAccountTokenRoute(account, !!keyring) : null
+  const accountRouteUnlocked = account ? serviceAccountTokenRoute(account, true) : null
 
   const agents = (agentsData?.agents ?? []).flatMap((item) =>
     item && isAgentActive(item.status) && item.workflows.some(Boolean) ? [item] : []
@@ -381,12 +406,17 @@ export function WebAuthApproval({
   const pinned = pinOffered && pinTicked
 
   const tokenName = name.trim()
+  // A locked keyring does not hold Approve back: Approve is what asks for it
   const kindReady =
     kind === 'personal'
-      ? !!keyring
+      ? true
       : kind === 'service_account'
-        ? !!account && accountUsable(account) && accountRoute !== null
+        ? !!account && accountUsable(account) && accountRouteUnlocked !== null
         : canMintAgentTokens && !!agent && !!workflow
+  const unlockFirst =
+    kind === 'personal'
+      ? !keyring
+      : kind === 'service_account' && accountRoute === null && accountRouteUnlocked !== null
   const canApprove = !!organisation && !needsAccountKeys && tokenName !== '' && kindReady
 
   const removeToken = async (made: MadeToken) => {
@@ -427,9 +457,14 @@ export function WebAuthApproval({
     else onEnded(refusal)
   }
 
-  const approve = async (event: FormEvent) => {
-    event.preventDefault()
+  const approve = async (event?: FormEvent) => {
+    event?.preventDefault()
     if (!organisation || !canApprove || working) return
+    if (unlockFirst) {
+      setUnlockWanted(true)
+      setApproveOnceUnlocked(true)
+      return
+    }
     setWorking('approve')
 
     let made: MadeToken | null = null
@@ -568,6 +603,14 @@ export function WebAuthApproval({
     }
   }
 
+  // The keyring was asked for by Approve, and is now open
+  useEffect(() => {
+    if (!approveOnceUnlocked || unlockFirst) return
+    setApproveOnceUnlocked(false)
+    void approve()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approveOnceUnlocked, unlockFirst])
+
   const deny = async () => {
     if (working) return
     setWorking('deny')
@@ -596,9 +639,12 @@ export function WebAuthApproval({
 
   return (
     <div className="mx-auto my-auto w-full max-w-2xl py-24">
-      {/* The keyring follows the active organisation. Unlocks silently from the saved device
-          key, or shows the usual pop-up. An Agent token is made by the server and needs none. */}
-      {organisation && kind !== 'agent' && <UnlockKeyringDialog organisation={organisation} />}
+      {/* The keyring follows the active organisation. It unlocks silently when this browser
+          kept a key for it; otherwise the usual pop-up waits for Approve. An Agent token is
+          made by the server and needs none. */}
+      {organisation && kind !== 'agent' && (unlockWanted || hasSavedUnlock(user, memberId)) && (
+        <UnlockKeyringDialog organisation={organisation} />
+      )}
 
       <form
         onSubmit={approve}
@@ -624,7 +670,28 @@ export function WebAuthApproval({
           )}
         </header>
         <WebAuthVerificationCode publicKey={link.publicKey} />
-        <WebAuthDevice session={session} />
+        <WebAuthDevice session={session}>
+          {pinOffered && organisation && (
+            <div className="flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3">
+              <Checkbox
+                checked={pinTicked}
+                onChange={setPinTicked}
+                disabled={working !== null}
+                aria-label="Pin this token to this device (DPoP)"
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Pin this token to this device (DPoP){' '}
+                  <span className="font-normal text-neutral-500">(Recommended)</span>
+                </div>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  Every request is signed by a key that stays on this device. A copied token will
+                  not work anywhere else.
+                </p>
+              </div>
+            </div>
+          )}
+        </WebAuthDevice>
 
         <div className="space-y-6 px-4 py-4">
           {showOrganisations && (
@@ -872,26 +939,6 @@ export function WebAuthApproval({
                   <p className="text-xs text-neutral-500">Your saved choice on this browser.</p>
                 )}
               </div>
-
-              {pinOffered && (
-                <div className="flex items-start gap-3">
-                  <Checkbox
-                    checked={pinTicked}
-                    onChange={setPinTicked}
-                    disabled={working !== null}
-                    aria-label="Pin this token to this device (DPoP)"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Pin this token to this device (DPoP)
-                    </div>
-                    <p className="mt-0.5 text-xs text-neutral-500">
-                      Every request is signed by a key that stays on this device. A copied token
-                      will not work anywhere else.
-                    </p>
-                  </div>
-                </div>
-              )}
             </>
           )}
         </div>

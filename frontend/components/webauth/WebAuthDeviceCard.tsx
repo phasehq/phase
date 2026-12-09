@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { FaDesktop, FaLaptop, FaServer, FaTerminal } from 'react-icons/fa'
 import type { IconType } from 'react-icons'
 import { WebAuthSessionType } from '@/apollo/graphql'
@@ -56,8 +56,17 @@ const KIND_ICONS: Record<string, IconType> = {
   container: FaServer,
 }
 
-/** The machine the CLI says it is running on. Shown to be recognised, not as proof. */
-export function WebAuthDevice({ session }: { session: WebAuthSessionType }) {
+/**
+ * The machine the CLI says it is running on. Shown to be recognised, not as proof. `children`
+ * is what can be decided about this device, such as pinning the token to it.
+ */
+export function WebAuthDevice({
+  session,
+  children,
+}: {
+  session: WebAuthSessionType
+  children?: ReactNode
+}) {
   const Icon = KIND_ICONS[session.client?.kind ?? ''] ?? FaTerminal
   const line = webAuthDeviceLine(session)
   const facts = webAuthDeviceFacts(session)
@@ -106,6 +115,8 @@ export function WebAuthDevice({ session }: { session: WebAuthSessionType }) {
           </span>
         </Alert>
       )}
+
+      {children}
     </section>
   )
 }
