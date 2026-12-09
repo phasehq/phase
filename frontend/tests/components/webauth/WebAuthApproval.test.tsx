@@ -392,13 +392,14 @@ describe('the CLI login approval form', () => {
       expect(text()).toContain('MacBook Pro · Apple M3 Max · macOS 27.2.1')
       expect(text()).toContain('Secure Enclave key')
       expect(text()).toContain('iTerm')
-      expect(text()).toContain('Same network as this browser')
-      expect(text()).not.toContain('different network than this browser')
+      // The same network is not remarked on
+      expect(text()).not.toMatch(/Network|network/)
     })
 
-    test('a warning when the request came from another network', async () => {
+    test('a warning when the request came from another network, and no line for it', async () => {
       await mount({ session: pendingSession({ sameAddress: false }) })
       expect(text()).toContain('This request came from a different network than this browser.')
+      expect(text()).not.toContain('Different network from this browser')
     })
 
     test('the three ways to sign in, each with its line', async () => {

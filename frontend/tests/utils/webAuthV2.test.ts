@@ -718,14 +718,12 @@ describe('the device card', () => {
       { label: 'Terminal', value: 'iTerm' },
       { label: 'User', value: 'nimish' },
       { label: 'IP address', value: '203.0.113.7' },
-      { label: 'Network', value: 'Same network as this browser' },
     ])
   })
 
-  test('says when the request came from another network', () => {
-    expect(webAuthDeviceFacts({ sameAddress: false })).toEqual([
-      { label: 'Network', value: 'Different network from this browser' },
-    ])
+  test('has no line for the network: the page warns when it differs', () => {
+    expect(webAuthDeviceFacts({ sameAddress: false })).toEqual([])
+    expect(webAuthDeviceFacts({ sameAddress: true })).toEqual([])
   })
 
   test('leaves out what the CLI did not send', () => {

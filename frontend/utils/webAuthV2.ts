@@ -447,18 +447,13 @@ export interface WebAuthDeviceFact {
 /** The facts under the device's name. One the CLI did not send is left out. */
 export const webAuthDeviceFacts = (session: SessionLike): WebAuthDeviceFact[] => {
   const client = session.client ?? {}
-  const network =
-    session.sameAddress === true
-      ? 'Same network as this browser'
-      : session.sameAddress === false
-        ? 'Different network from this browser'
-        : ''
+  // Whether the request came from this browser's network is not a fact here: the page warns
+  // when it did not, and says nothing when it did.
   return [
     { label: 'CLI version', value: text(client.cliVersion) },
     { label: 'Terminal', value: text(client.terminal) },
     { label: 'User', value: text(client.user) },
     { label: 'IP address', value: text(session.ipAddress) },
-    { label: 'Network', value: network },
   ].filter((fact) => fact.value !== '')
 }
 
