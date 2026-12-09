@@ -25,6 +25,7 @@ from rest_framework.response import Response
 from api.models import Agent, AgentToken, AgentWorkflow, OrganisationMember
 from api.utils.access.permissions import account_can_access_workflow
 from api.utils.agent_runtime import AGENT_ACTIVITY_RESOLUTION
+from api.utils.device_proof import DeviceProofRejected
 
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,17 @@ def authentication_error_response(exc):
 
     if not isinstance(exc, (AuthenticationFailed, NotAuthenticated)):
         return None
+    # A refused device proof is not a token that is gone: it keeps its own
+    # sentence, which says what to do, and names the DPoP scheme so the CLI
+    # does not take it for access that was revoked.
+    if isinstance(exc, DeviceProofRejected):
+        response = error_response(
+            AgentRuntimeError(
+                "device_proof_rejected", str(exc.detail), status.HTTP_401_UNAUTHORIZED
+            )
+        )
+        response["WWW-Authenticate"] = exc.proof_challenge
+        return response
     response = error_response(
         AgentRuntimeError(
             "agent_authentication_failed",

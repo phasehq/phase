@@ -474,9 +474,9 @@ def test_the_token_and_its_device_are_loaded_in_one_query(account, key):
     assert len(captured) == 1
 
 
-def test_an_agent_token_is_never_asked_for_a_proof(db, key):
-    """Agent sign-in is not pinned: with a proof header or without, an Agent
-    token is treated the same."""
+def test_an_agent_token_without_a_device_ignores_any_proof(db, key):
+    """An Agent token that is not pinned is treated the same with a proof
+    header or without. Pinned ones are in tests/api/agents."""
     from tests.api.agents.test_runtime_authorization import _runtime
 
     runtime = _runtime("device-proof", ["read"])
@@ -495,10 +495,9 @@ def test_an_agent_token_is_never_asked_for_a_proof(db, key):
     assert not [k for k in cache._cache if "webauth:jti:" in k]
 
 
-def test_agent_tokens_cannot_be_pinned():
-    assert not any(field.name == "device" for field in AgentToken._meta.get_fields())
-    assert {field.name for field in UserToken._meta.get_fields()} >= {"device"}
-    assert {field.name for field in ServiceAccountToken._meta.get_fields()} >= {"device"}
+def test_every_kind_of_token_can_be_pinned():
+    for model in (UserToken, ServiceAccountToken, AgentToken):
+        assert {field.name for field in model._meta.get_fields()} >= {"device"}
 
 
 def test_a_token_that_does_not_exist_keeps_the_bearer_challenge(account):

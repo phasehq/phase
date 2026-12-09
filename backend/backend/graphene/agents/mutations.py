@@ -97,6 +97,7 @@ from api.utils.request_actions.agent_workflows import (
     validate_workflow_context,
 )
 from api.utils.rest import get_resolver_request_meta
+from backend.graphene.mutations.webauth import session_for_pin
 from backend.graphene.agents.common import (
     organisation_for,
     organisation_member,
@@ -2104,10 +2105,25 @@ class MintAgentTokenMutation(graphene.Mutation):
         workflow_id = graphene.ID(required=True)
         name = graphene.String(required=True)
         expires_at = graphene.String()
+        # Both or neither: the pending CLI login whose device the token is
+        # pinned to. Given only by the approval page of that login.
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
+
     minted = graphene.Field(MintedAgentTokenType, required=True)
 
     @classmethod
-    def mutate(cls, root, info, agent_id, workflow_id, name, expires_at=None):
+    def mutate(
+        cls,
+        root,
+        info,
+        agent_id,
+        workflow_id,
+        name,
+        expires_at=None,
+        pin_session_id=None,
+        pin_session_key=None,
+    ):
         try:
             agent = Agent.objects.select_related("organisation").get(
                 id=agent_id,
@@ -2125,14 +2141,19 @@ class MintAgentTokenMutation(graphene.Mutation):
         member = organisation_member(info, agent.organisation_id)
         require_workflow(member, workflow, "read")
         require_role(member, "create", "AgentTokens")
+        # After the caller is known to be allowed, and before anything is
+        # made: a pin that cannot be made makes no token.
+        pin_session = session_for_pin(pin_session_id, pin_session_key)
         try:
-            token, full_token, _ = mint_agent_token(
-                agent=agent,
-                workflow=workflow,
-                name=_text(name, "name", maximum=64),
-                expires_at=_parse_expiry(expires_at),
-                created_by=member,
-            )
+            with transaction.atomic():
+                token, full_token, _ = mint_agent_token(
+                    agent=agent,
+                    workflow=workflow,
+                    name=_text(name, "name", maximum=64),
+                    expires_at=_parse_expiry(expires_at),
+                    created_by=member,
+                    pin_session=pin_session,
+                )
         except ValueError as exc:
             raise GraphQLError(str(exc)) from exc
         _audit(
@@ -2146,6 +2167,7 @@ class MintAgentTokenMutation(graphene.Mutation):
             token_id=str(token.id),
             token_name=token.name,
             expires_at=token.expires_at.isoformat() if token.expires_at else None,
+            device_id=str(token.device_id) if token.device_id else None,
         )
         return cls(
             minted=MintedAgentTokenType(token=token, full_token=full_token)

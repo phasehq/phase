@@ -111,7 +111,7 @@ class PhaseTokenAuthentication(authentication.BaseAuthentication):
         }
 
         if token_type == "Agent":
-            return self._authenticate_agent(auth_token, auth)
+            return self._authenticate_agent(request, auth_token, auth)
 
         live_token = get_live_token(auth_token)
         if live_token is None:
@@ -396,10 +396,18 @@ class PhaseTokenAuthentication(authentication.BaseAuthentication):
 
         return (user, auth)
 
-    def _authenticate_agent(self, auth_token, auth):
+    def _authenticate_agent(self, request, auth_token, auth):
         agent_token = get_agent_token(auth_token)
         if agent_token is None:
             raise exceptions.AuthenticationFailed("Agent token not found")
+
+        # As for the other tokens: one pinned to a device works only with a
+        # fresh proof signed by that device, checked before anything else
+        # about the Agent is looked at. One without a device is unchanged.
+        if agent_token.device_id is not None:
+            require_device_proof(
+                request, agent_token.device, _parse_auth_token(auth_token)[1]
+            )
 
         agent = agent_token.agent
         workflow = agent_token.workflow

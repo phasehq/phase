@@ -246,7 +246,12 @@ def test_the_query_and_mutations_match_the_contract():
 
 @pytest.mark.parametrize(
     "mutation",
-    ["createUserToken", "createServiceAccountToken", "createServerSideServiceAccountToken"],
+    [
+        "createUserToken",
+        "createServiceAccountToken",
+        "createServerSideServiceAccountToken",
+        "mintAgentToken",
+    ],
 )
 def test_the_token_mutations_take_two_optional_pin_arguments(mutation):
     arguments = _arguments(mutation)
@@ -256,10 +261,6 @@ def test_the_token_mutations_take_two_optional_pin_arguments(mutation):
     field = schema.graphql_schema.mutation_type.fields[mutation]
     for name in ("pinSessionId", "pinSessionKey"):
         assert not isinstance(field.args[name].type, GraphQLNonNull)
-
-
-def test_agent_sign_in_takes_no_pin_arguments():
-    assert not {"pinSessionId", "pinSessionKey"} & set(_arguments("mintAgentToken"))
 
 
 # ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ from api.utils.agent_app_access import (
 )
 from api.utils.agent_config import APP_SERVICE_TYPE
 from api.utils.crypto import decrypt_asymmetric
+from api.utils.device_proof import DeviceProofRejected
 from api.utils.rest import get_token_type
 from api.utils.secrets import (
     compute_key_digest,
@@ -90,6 +91,14 @@ class AgentSecretsMixin:
     def handle_exception(self, exc):
         if isinstance(exc, AgentSecretsRefusal):
             return Response(exc.payload(), status=exc.http_status)
+        if isinstance(exc, DeviceProofRejected) and is_agent_request(self.request):
+            # Not a token that is gone: see authentication_error_response
+            response = Response(
+                {"error": str(exc.detail), "code": "device_proof_rejected"},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+            response["WWW-Authenticate"] = exc.proof_challenge
+            return response
         if isinstance(exc, (AuthenticationFailed, NotAuthenticated)) and is_agent_request(
             self.request
         ):

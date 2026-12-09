@@ -94,7 +94,7 @@ def get_agent_token(auth_token):
         now = timezone.now()
         return (
             AgentToken.objects.select_related(
-                "workflow__agent__organisation", "created_by__role"
+                "workflow__agent__organisation", "created_by__role", "device"
             )
             .filter(
                 deleted_at__isnull=True,

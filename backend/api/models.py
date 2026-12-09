@@ -2913,6 +2913,15 @@ class AgentToken(models.Model):
     # Cleared when the token is retired, so an old token string and a copy of
     # this row cannot rebuild the Agent key.
     wrapped_key_share = models.CharField(max_length=406)
+    # Set only when the token is made from an approved CLI login that asked to
+    # be pinned. RESTRICT: deleting a device must never quietly unpin a token.
+    device = models.ForeignKey(
+        Device,
+        null=True,
+        blank=True,
+        on_delete=models.RESTRICT,
+        related_name="agent_tokens",
+    )
     created_by = models.ForeignKey(
         OrganisationMember,
         on_delete=models.CASCADE,
