@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useMutation, useQuery } from '@apollo/client'
 import _sodium from 'libsodium-wrappers-sumo'
 import { toast } from 'react-toastify'
+import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -86,22 +87,32 @@ jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
 jest.mock('@/components/users/RoleLabel', () => ({
   RoleLabel: ({ role }: { role: { name: string } }) => <span>{role.name}</span>,
 }))
-// The real one is a listbox that opens on pointer events. A plain select carries the same value.
+// The real one is a listbox that opens on pointer events. A plain select carries the same value,
+// and each option's mark is set beside it, since an <option> holds text only.
 jest.mock('@/components/agents/AgentSelect', () => ({
   AgentSelect: ({ id, value, onChange, options, disabled, placeholder }: any) => (
-    <select
-      id={id}
-      value={value}
-      disabled={disabled}
-      onChange={(event) => onChange(event.target.value)}
-    >
-      <option value="">{placeholder}</option>
-      {options.map((option: any) => (
-        <option key={option.value} value={option.value} disabled={option.disabled}>
-          {option.label}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">{placeholder}</option>
+        {options.map((option: any) => (
+          <option key={option.value} value={option.value} disabled={option.disabled}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      {options.map((option: any) =>
+        option.icon ? (
+          <span key={option.value} data-option-mark={`${id}:${option.value}`}>
+            {option.icon}
+          </span>
+        ) : null
+      )}
+    </>
   ),
 }))
 ;(
@@ -314,6 +325,23 @@ describe('the CLI login approval form', () => {
       item.textContent?.includes(label)
     ) as HTMLElement
   const checked = (label: string) => radio(label).getAttribute('aria-checked') === 'true'
+  const link = (label: string) =>
+    Array.from(container.querySelectorAll('a')).find((item) => item.textContent?.includes(label))
+  // An icon is told apart by the first shape it draws
+  const firstPath = (markup: string) => /\sd="([^"]+)"/.exec(markup)?.[1] ?? null
+  const markPath = async (harness: string) => {
+    const { Icon } = agentHarnessMeta(harness)
+    const holder = document.createElement('div')
+    const holderRoot = createRoot(holder)
+    await act(async () => holderRoot.render(<Icon />))
+    const path = firstPath(holder.innerHTML)
+    await act(async () => holderRoot.unmount())
+    return path
+  }
+  const kindMarks = (kind: string) =>
+    Array.from(
+      container.querySelectorAll(`[data-testid="webauth-kind-marks-${kind}"] svg`)
+    ) as SVGElement[]
   const pinBox = () => container.querySelector<HTMLButtonElement>('[role="checkbox"]')
 
   const settle = async () => {
@@ -379,6 +407,46 @@ describe('the CLI login approval form', () => {
         'Scoped access for scripts and servers'
       )
       expect(radio('Agent').textContent).toContain('For your AI coding tool')
+    })
+
+    test('each way to sign in has its own mark', async () => {
+      await mount()
+      expect(kindMarks('personal')).toHaveLength(1)
+      expect(kindMarks('service_account')).toHaveLength(1)
+      const [person] = kindMarks('personal')
+      const [machine] = kindMarks('service_account')
+      expect(firstPath(person.outerHTML)).not.toBe(firstPath(machine.outerHTML))
+      // An Agent shows the AI tools, and never the machine a service account has
+      const tools = kindMarks('agent').map((mark) => firstPath(mark.outerHTML))
+      expect(tools).toEqual([
+        await markPath('claude_code'),
+        await markPath('codex'),
+        await markPath('opencode'),
+      ])
+      expect(tools).not.toContain(firstPath(machine.outerHTML))
+      expect(
+        Array.from(
+          container.querySelectorAll('[data-testid="webauth-kind-marks-agent"] [title]')
+        ).map((tile) => tile.getAttribute('title'))
+      ).toEqual(['Claude Code', 'Codex', 'OpenCode'])
+    })
+
+    test('the marks sit inside the choice they describe', async () => {
+      await mount()
+      expect(radio('Personal access token').contains(kindMarks('personal')[0])).toBe(true)
+      expect(radio('Service account').contains(kindMarks('service_account')[0])).toBe(true)
+      expect(radio('Agent').contains(kindMarks('agent')[0])).toBe(true)
+    })
+
+    test('the title and the organisation are in the card, with one small terminal mark', async () => {
+      await mount()
+      const header = container.querySelector('form > header')!
+      expect(header.querySelector('h1')!.textContent).toBe('CLI authentication')
+      expect(container.querySelectorAll('h1')).toHaveLength(1)
+      expect(header.querySelector('[data-testid="webauth-organisation"]')!.textContent).toBe('acme')
+      // Nothing is left above the card
+      expect(text()).not.toContain('CLI login')
+      expect(text()).not.toContain('asking to sign in')
     })
 
     test('no password field', async () => {
@@ -571,6 +639,7 @@ describe('the CLI login approval form', () => {
           {
             id: 'agent-1',
             name: 'Deploy Agent',
+            harnessType: 'CLAUDE_CODE',
             status: 'ACTIVE',
             workflows: [{ id: 'wf-1', name: 'Default' }],
           },
@@ -587,15 +656,21 @@ describe('the CLI login approval form', () => {
     const acme = organisation()
     const globex = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2' })
 
+    const named = () =>
+      container.querySelector('[data-testid="webauth-organisation"]')?.textContent ?? null
+
     test('one organisation is used without asking', async () => {
       await mount()
-      expect(text()).toContain('The Phase CLI is asking to sign in to acme.')
+      expect(named()).toBe('acme')
       expect(text()).not.toContain('Organisation')
+      expect(radio('acme')).toBeUndefined()
       expect(radio('Personal access token')).toBeTruthy()
     })
 
     test('several are listed, and nothing else is asked until one is chosen', async () => {
       await mount({ organisations: [acme, globex] })
+      // No organisation is named in the card's first line until one is chosen
+      expect(named()).toBeNull()
       expect(radio('acme')).toBeTruthy()
       expect(radio('globex')).toBeTruthy()
       expect(radio('Personal access token')).toBeUndefined()
@@ -614,6 +689,7 @@ describe('the CLI login approval form', () => {
     test('the chosen one unlocks its own keyring and makes its own tokens', async () => {
       await mount({ organisations: [acme, globex], active: globex })
       expect(checked('globex')).toBe(true)
+      expect(named()).toBe('globex')
       expect(
         container.querySelector('[data-testid="unlock-keyring"]')!.getAttribute('data-organisation')
       ).toBe('org-2')
@@ -1001,6 +1077,7 @@ describe('the CLI login approval form', () => {
       {
         id: 'agent-1',
         name: 'Deploy Agent',
+        harnessType: 'CLAUDE_CODE',
         status: 'ACTIVE',
         workflows: [
           { id: 'wf-1', name: 'Default' },
@@ -1010,10 +1087,17 @@ describe('the CLI login approval form', () => {
       {
         id: 'agent-2',
         name: 'Paused Agent',
+        harnessType: 'CODEX',
         status: 'DISABLED',
         workflows: [{ id: 'wf-3', name: 'Default' }],
       },
-      { id: 'agent-3', name: 'Empty Agent', status: 'ACTIVE', workflows: [] },
+      {
+        id: 'agent-3',
+        name: 'Empty Agent',
+        harnessType: 'OPENCODE',
+        status: 'ACTIVE',
+        workflows: [],
+      },
     ]
 
     const mountAsAgent = async (extra: Mounted = {}) => {
@@ -1034,6 +1118,37 @@ describe('the CLI login approval form', () => {
         .filter((option) => option.value !== '')
         .map((option) => option.textContent)
       expect(offered).toEqual(['Deploy Agent'])
+    })
+
+    test.each([
+      ['CLAUDE_CODE', 'claude_code'],
+      ['CODEX', 'codex'],
+      ['OPENCODE', 'opencode'],
+      ['CURSOR', 'cursor'],
+      ['SOMETHING_NEW', 'other'],
+    ])("each Agent carries its own AI tool's mark: %s", async (harnessType, expected) => {
+      queries.GetAgents = { agents: [{ ...agents[0], harnessType }] }
+      await mount({ session: pendingSession({ requestedType: 'agent' }) })
+      const mark = container.querySelector('[data-option-mark="webauth-agent:agent-1"] svg')!
+      expect(firstPath(mark.outerHTML)).toBe(await markPath(expected))
+      expect(mark.getAttribute('aria-hidden')).toBe('true')
+    })
+
+    test('no link to an Agent until one is chosen', async () => {
+      await mountAsAgent()
+      expect(link('View Agent')).toBeUndefined()
+    })
+
+    test('the chosen Agent can be opened in a new tab, in its own organisation', async () => {
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      const view = link('View Agent')!
+      expect(view.getAttribute('href')).toBe('/acme/agents/agent-1')
+      expect(view.getAttribute('target')).toBe('_blank')
+      expect(view.getAttribute('rel')).toBe('noopener noreferrer')
+      // Opening it does not answer the request
+      expect(view.closest('button')).toBeNull()
+      expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
     })
 
     test('choosing an Agent opens on its first Workflow, which can be changed', async () => {

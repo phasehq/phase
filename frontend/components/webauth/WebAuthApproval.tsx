@@ -5,7 +5,15 @@ import { useMutation, useQuery } from '@apollo/client'
 import { RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
 import { useRouter } from 'next/navigation'
-import { FaCheck, FaCheckCircle, FaLock, FaTimes } from 'react-icons/fa'
+import {
+  FaBuilding,
+  FaCheck,
+  FaCheckCircle,
+  FaExternalLinkAlt,
+  FaLock,
+  FaTimes,
+} from 'react-icons/fa'
+import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
 import {
@@ -35,6 +43,7 @@ import {
   WebAuthSessionType,
 } from '@/apollo/graphql'
 import UnlockKeyringDialog from '@/components/auth/UnlockKeyringDialog'
+import { agentHarnessMeta, agentHarnessOptions } from '@/components/agents/AgentBrandIcons'
 import { isAgentActive } from '@/components/agents/AgentEnums'
 import { AgentSelect } from '@/components/agents/AgentSelect'
 import { agentCardSurface } from '@/components/agents/AgentUI'
@@ -60,6 +69,7 @@ import { SubmitWebAuthTokenOp } from '@/graphql/mutations/webauth/submitWebAuthT
 import { GetAgents } from '@/graphql/queries/agents/getAgents.gql'
 import { GetWebAuthServiceAccounts } from '@/graphql/queries/webauth/getWebAuthServiceAccounts.gql'
 import { describeAccessBeyondCaller, userHasPermission } from '@/utils/access/permissions'
+import { agentPath } from '@/utils/agents/routes'
 import {
   OrganisationKeyring,
   decryptAsymmetric,
@@ -113,11 +123,67 @@ class NotDone extends Error {}
 
 type MadeToken = { kind: WebAuthTokenKind; id: string }
 
-function FieldLabel({ children, htmlFor }: { children: React.ReactNode; htmlFor?: string }) {
+function FieldLabel({
+  children,
+  htmlFor,
+  action,
+}: {
+  children: React.ReactNode
+  htmlFor?: string
+  /** Shown at the far end of the label's line, such as a link to what is chosen. */
+  action?: React.ReactNode
+}) {
+  if (!action)
+    return (
+      <label className="mb-2 block text-xs text-neutral-500" htmlFor={htmlFor}>
+        {children}
+      </label>
+    )
   return (
-    <label className="mb-2 block text-xs text-neutral-500" htmlFor={htmlFor}>
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <label className="block text-xs text-neutral-500" htmlFor={htmlFor}>
+        {children}
+      </label>
+      {action}
+    </div>
+  )
+}
+
+/** A small tile holding one mark, as the Agent screens show an AI tool. */
+function MarkTile({ children, title }: { children: React.ReactNode; title?: string }) {
+  return (
+    <span
+      title={title}
+      className="grid size-6 shrink-0 place-items-center rounded-md bg-neutral-500/10"
+    >
       {children}
-    </label>
+    </span>
+  )
+}
+
+// The AI tools an Agent can be made for. The generic entry is left out: its mark is the one a
+// service account has.
+const AGENT_MARKS = agentHarnessOptions('').filter((meta) => meta.value !== 'other')
+
+/** What a kind of login is, at a glance: a person, a machine, or the AI tools. */
+function KindMarks({ kind }: { kind: WebAuthTokenKind }) {
+  if (kind === 'agent')
+    return (
+      <span className="flex items-center gap-1" data-testid="webauth-kind-marks-agent">
+        {AGENT_MARKS.map(({ value, label, Icon, iconClass }) => (
+          <MarkTile key={value} title={label}>
+            <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
+          </MarkTile>
+        ))}
+      </span>
+    )
+  const Icon = kind === 'personal' ? FaUserLarge : FaRobot
+  return (
+    <span className="flex items-center" data-testid={`webauth-kind-marks-${kind}`}>
+      <MarkTile>
+        <Icon aria-hidden="true" className="size-3.5 text-neutral-500" />
+      </MarkTile>
+    </span>
   )
 }
 
@@ -529,35 +595,34 @@ export function WebAuthApproval({
   const someAccountsUnusable = accounts.some((item) => !accountUsable(item))
 
   return (
-    <div className="mx-auto my-auto w-full max-w-2xl space-y-8 py-24">
+    <div className="mx-auto my-auto w-full max-w-2xl py-24">
       {/* The keyring follows the active organisation. Unlocks silently from the saved device
           key, or shows the usual pop-up. An Agent token is made by the server and needs none. */}
       {organisation && kind !== 'agent' && <UnlockKeyringDialog organisation={organisation} />}
-
-      <div className="text-center">
-        <div className="mx-auto flex justify-center py-2">
-          <SiGnometerminal className="text-black/80 dark:text-white/80" size="40" />
-        </div>
-        <h1 className="text-4xl font-semibold text-black dark:text-white">CLI login</h1>
-        <p className="text-lg text-neutral-500">
-          {organisation && !showOrganisations ? (
-            <>
-              The Phase CLI is asking to sign in to{' '}
-              <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                {organisation.name}
-              </span>
-              .
-            </>
-          ) : (
-            'The Phase CLI is asking to sign in.'
-          )}
-        </p>
-      </div>
 
       <form
         onSubmit={approve}
         className={clsx(agentCardSurface(), 'text-zinc-900 dark:text-zinc-100')}
       >
+        {/* What this is and which organisation it signs in to, as the card's own first line */}
+        <header className="flex items-center justify-between gap-4 rounded-t-xl border-b border-neutral-500/20 bg-neutral-500/5 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <SiGnometerminal
+              aria-hidden="true"
+              className="size-4 shrink-0 text-zinc-700 dark:text-zinc-300"
+            />
+            <h1 className="truncate text-sm font-semibold">CLI authentication</h1>
+          </div>
+          {organisation && (
+            <div
+              className="flex min-w-0 items-center gap-1.5 text-xs"
+              data-testid="webauth-organisation"
+            >
+              <FaBuilding aria-hidden="true" className="size-3 shrink-0 text-neutral-500" />
+              <span className="truncate font-medium">{organisation.name}</span>
+            </div>
+          )}
+        </header>
         <WebAuthVerificationCode publicKey={link.publicKey} />
         <WebAuthDevice session={session} />
 
@@ -642,8 +707,17 @@ export function WebAuthApproval({
                       className={choiceCard}
                     >
                       {({ checked }) => (
-                        <>
-                          <span className="min-w-0 flex-1">
+                        <span className="min-w-0 flex-1 space-y-2.5">
+                          <span className="flex h-6 items-center justify-between gap-2">
+                            <KindMarks kind={option.value} />
+                            {checked && (
+                              <FaCheckCircle
+                                aria-hidden="true"
+                                className="size-4 shrink-0 text-emerald-500"
+                              />
+                            )}
+                          </span>
+                          <span className="block">
                             <RadioGroup.Label
                               as="span"
                               className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
@@ -657,13 +731,7 @@ export function WebAuthApproval({
                               {option.line}
                             </RadioGroup.Description>
                           </span>
-                          {checked && (
-                            <FaCheckCircle
-                              aria-hidden="true"
-                              className="mt-0.5 size-4 shrink-0 text-emerald-500"
-                            />
-                          )}
-                        </>
+                        </span>
                       )}
                     </RadioGroup.Option>
                   ))}
@@ -720,7 +788,25 @@ export function WebAuthApproval({
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="min-w-0">
-                      <FieldLabel htmlFor="webauth-agent">Agent</FieldLabel>
+                      <FieldLabel
+                        htmlFor="webauth-agent"
+                        action={
+                          agent && (
+                            <a
+                              href={agentPath(organisation.name, agent.id)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
+                            >
+                              View Agent
+                              <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
+                              <span className="sr-only">(opens in a new tab)</span>
+                            </a>
+                          )
+                        }
+                      >
+                        Agent
+                      </FieldLabel>
                       <AgentSelect
                         id="webauth-agent"
                         value={agentId}
@@ -728,7 +814,16 @@ export function WebAuthApproval({
                         placeholder="Choose an Agent"
                         disabled={working !== null}
                         required
-                        options={agents.map((item) => ({ value: item.id, label: item.name }))}
+                        options={agents.map((item) => {
+                          const { Icon, iconClass } = agentHarnessMeta(item.harnessType)
+                          return {
+                            value: item.id,
+                            label: item.name,
+                            icon: (
+                              <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
+                            ),
+                          }
+                        })}
                       />
                     </div>
                     <div className="min-w-0">
