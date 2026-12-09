@@ -703,17 +703,19 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('DPoP')
     })
 
-    test('stays in place for an Agent, switched off, and comes back ticked', async () => {
+    test('is the same box for every way to sign in, Agent included', async () => {
       await mount()
+      for (const kind of ['Agent', 'Service account', 'Personal access token']) {
+        await click(radio(kind))
+        expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+        expect(pinBox()!.disabled).toBe(false)
+        expect(text()).toContain('Prevents token use in the case of exfiltration.')
+      }
+      expect(text()).not.toContain('Not available')
+      // A choice made for one carries to the others
+      await click(pinBox()!)
       await click(radio('Agent'))
       expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
-      expect(pinBox()!.disabled).toBe(true)
-      expect(text()).toContain('Not available for an Agent token.')
-      // Its box does nothing either
-      await click(container.querySelector<HTMLElement>('[data-testid="webauth-pin"]')!)
-      await click(radio('Service account'))
-      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
-      expect(pinBox()!.disabled).toBe(false)
     })
 
     test('one row under the choices for each way to sign in, so nothing below it moves', async () => {
@@ -1434,7 +1436,7 @@ describe('the CLI login approval form', () => {
       expect(button('Approve').disabled).toBe(false)
     })
 
-    test('the server mints the token, which is never pinned', async () => {
+    test('the server mints the token, pinned to the device as the others are', async () => {
       await mountAsAgent()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await setValue(byId<HTMLSelectElement>('webauth-workflow')!, 'wf-2')
@@ -1443,11 +1445,21 @@ describe('the CLI login approval form', () => {
 
       expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
       const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
-      expect(Object.keys(variables).sort()).toEqual(['agentId', 'expiresAt', 'name', 'workflowId'])
+      expect(Object.keys(variables).sort()).toEqual([
+        'agentId',
+        'expiresAt',
+        'name',
+        'pinSessionId',
+        'pinSessionKey',
+        'workflowId',
+      ])
       expect(variables).toMatchObject({
         agentId: 'agent-1',
         workflowId: 'wf-2',
         name: 'nimish@Nimishs-MacBook-Pro',
+        // The request and the key from the link, never ones the backend names
+        pinSessionId: SESSION_ID,
+        pinSessionKey: cli.publicKey,
       })
       expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
       expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
@@ -1455,14 +1467,35 @@ describe('the CLI login approval form', () => {
 
       const { payload } = submitted()
       expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(false)
+      expect(payload.pinned).toBe(true)
       expect(await open(payload.pss)).toBe('pss_agent:v1:minted')
       expect(onDone.mock.calls[0][0]).toMatchObject({
         kind: 'agent',
         signedInAs: 'Deploy Agent',
         workflow: 'Releases',
-        pinnedTo: null,
+        pinnedTo: "Pinned to Nimish's MacBook Pro",
       })
+    })
+
+    test('with the pin unticked, or no device key, the Agent token is not pinned', async () => {
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await click(pinBox()!)
+      await approve()
+      const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
+      expect(Object.keys(variables).sort()).toEqual(['agentId', 'expiresAt', 'name', 'workflowId'])
+      expect(submitted().payload.pinned).toBe(false)
+      expect(onDone.mock.calls[0][0].pinnedTo).toBeNull()
+    })
+
+    test('an Agent login from a CLI with no device key has no pin box', async () => {
+      queries.GetAgents = { agents }
+      await mount({ session: pendingSession({ requestedType: 'agent', device: null }) })
+      expect(pinBox()).toBeNull()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await approve()
+      expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables.pinSessionId).toBeUndefined()
+      expect(submitted().payload.pinned).toBe(false)
     })
 
     test('Never mints a token without an expiry', async () => {

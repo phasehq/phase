@@ -233,9 +233,8 @@ export const WEBAUTH_TOKEN_KINDS: readonly {
 export const initialTokenKind = (requestedType: string | null | undefined): WebAuthTokenKind =>
   WEBAUTH_TOKEN_KINDS.find((kind) => kind.value === requestedType)?.value ?? 'personal'
 
-/** A token can be pinned when the CLI offered a device key, and never for an Agent. */
-export const canPinToken = (hasDevice: boolean, kind: WebAuthTokenKind): boolean =>
-  hasDevice && kind !== 'agent'
+/** A token of any kind can be pinned when the CLI offered a device key. */
+export const canPinToken = (hasDevice: boolean): boolean => hasDevice
 
 type ServiceAccountLike = {
   serverSideKeyManagementEnabled?: boolean | null

@@ -14,6 +14,7 @@ import {
   agentRowActions,
 } from '@/components/agents/AgentUI'
 import { useAgentDetail } from '@/components/agents/AgentDetailContext'
+import { PinnedDevice } from '@/components/webauth/PinnedDevice'
 
 /** The Agent's tokens: one CLI login each, into one Workflow. */
 export default function AgentTokensPage() {
@@ -68,6 +69,11 @@ export default function AgentTokensPage() {
                     <div className="mt-1 font-mono text-2xs leading-4 text-neutral-500">
                       {token.id}
                     </div>
+                    {token.device && (
+                      <div className="mt-1">
+                        <PinnedDevice device={token.device} />
+                      </div>
+                    )}
                   </td>
                   <td className="px-6 py-1.5">{token.workflow.name}</td>
                   <td className="px-6 py-1.5 whitespace-nowrap text-neutral-500">

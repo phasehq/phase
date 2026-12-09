@@ -383,13 +383,9 @@ describe('sign in as', () => {
     expect(initialTokenKind('AGENT')).toBe('personal')
   })
 
-  test('the pin box shows when the CLI has a device key, and never for an Agent', () => {
-    expect(canPinToken(true, 'personal')).toBe(true)
-    expect(canPinToken(true, 'service_account')).toBe(true)
-    expect(canPinToken(true, 'agent')).toBe(false)
-    expect(canPinToken(false, 'personal')).toBe(false)
-    expect(canPinToken(false, 'service_account')).toBe(false)
-    expect(canPinToken(false, 'agent')).toBe(false)
+  test('the pin box shows when the CLI has a device key, whatever is signed in as', () => {
+    expect(canPinToken(true)).toBe(true)
+    expect(canPinToken(false)).toBe(false)
   })
 })
 

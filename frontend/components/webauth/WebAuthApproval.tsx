@@ -451,7 +451,7 @@ export function WebAuthApproval({
     setWorkflowId(first?.id ?? '')
   }
 
-  const pinOffered = canPinToken(!!session.device, kind)
+  const pinOffered = canPinToken(!!session.device)
   const pinned = pinOffered && pinTicked
 
   const tokenName = name.trim()
@@ -595,6 +595,7 @@ export function WebAuthApproval({
             workflowId: workflow.id,
             name: tokenName,
             expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
+            ...pin,
           },
         })
         const minted = data?.mintAgentToken?.minted
@@ -751,17 +752,16 @@ export function WebAuthApproval({
               data-testid="webauth-pin"
               className={clsx(
                 'flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3',
-                pinOffered && working === null ? 'cursor-pointer' : 'cursor-not-allowed',
-                !pinOffered && 'opacity-60'
+                working === null ? 'cursor-pointer' : 'cursor-not-allowed'
               )}
               onClick={() => {
-                if (pinOffered && working === null) setPinTicked((ticked) => !ticked)
+                if (working === null) setPinTicked((ticked) => !ticked)
               }}
             >
               <Checkbox
                 checked={pinned}
                 onChange={setPinTicked}
-                disabled={!pinOffered || working !== null}
+                disabled={working !== null}
                 aria-label="Pin this token to this device (DPoP)"
               />
               <div className="min-w-0 flex-1">
@@ -770,9 +770,7 @@ export function WebAuthApproval({
                   <span className="font-normal text-neutral-500">(Recommended)</span>
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
-                  {pinOffered
-                    ? 'Prevents token use in the case of exfiltration.'
-                    : 'Not available for an Agent token.'}
+                  Prevents token use in the case of exfiltration.
                 </p>
               </div>
               <span className="shrink-0">

@@ -1977,6 +1977,7 @@ type AgentTokenType {
   deletedAt: DateTime
   expiresAt: DateTime
   lastUsedAt: DateTime
+  device: DeviceType
 }
 
 type AgentRequestType {
@@ -2522,7 +2523,7 @@ type Mutation {
   Durations must be 300 to 2592000 seconds, with the default not above the maximum.
   """
   updateAgentSettings(defaultRequestDurationSeconds: Int, maxRequestDurationSeconds: Int, organisationId: ID!): UpdateAgentSettingsMutation
-  mintAgentToken(agentId: ID!, expiresAt: String, name: String!, workflowId: ID!): MintAgentTokenMutation
+  mintAgentToken(agentId: ID!, expiresAt: String, name: String!, pinSessionId: ID, pinSessionKey: String, workflowId: ID!): MintAgentTokenMutation
   revokeAgentToken(tokenId: ID!): RevokeAgentTokenMutation
   resolveAgentRequest(approved: Boolean!, expectedRevision: String!, requestId: ID!, resolutionNote: String): ResolveAgentRequestMutation
 

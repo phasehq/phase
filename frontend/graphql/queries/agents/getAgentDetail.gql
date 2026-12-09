@@ -28,6 +28,17 @@ query GetAgentDetail($organisationId: ID!, $agentId: ID!, $includeRequests: Bool
         id
         name
       }
+      device {
+        id
+        name
+        kind
+        model
+        chip
+        os
+        osVersion
+        keyKind
+        fingerprint
+      }
     }
   }
   agentWorkflows(organisationId: $organisationId, agentId: $agentId) {
