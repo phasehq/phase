@@ -670,31 +670,9 @@ export function WebAuthApproval({
           )}
         </header>
         <WebAuthVerificationCode publicKey={link.publicKey} />
-        <WebAuthDevice session={session}>
-          {pinOffered && organisation && (
-            <div className="flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3">
-              <Checkbox
-                checked={pinTicked}
-                onChange={setPinTicked}
-                disabled={working !== null}
-                aria-label="Pin this token to this device (DPoP)"
-              />
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                  Pin this token to this device (DPoP){' '}
-                  <span className="font-normal text-neutral-500">(Recommended)</span>
-                </div>
-                <p className="mt-0.5 text-xs text-neutral-500">
-                  Every request is signed by a key that stays on this device. A copied token will
-                  not work anywhere else, which prevents its use after exfiltration.
-                </p>
-              </div>
-            </div>
-          )}
-        </WebAuthDevice>
-
-        <div className="space-y-6 px-4 py-4">
-          {showOrganisations && (
+        {/* Which organisation comes first: the device and the token are read knowing it */}
+        {showOrganisations && (
+          <div className="border-b border-neutral-500/20 px-4 py-4">
             <RadioGroup
               value={organisation?.id ?? ''}
               onChange={(id: string) => {
@@ -758,8 +736,41 @@ export function WebAuthApproval({
                 })}
               </div>
             </RadioGroup>
+          </div>
+        )}
+        <WebAuthDevice session={session}>
+          {pinOffered && organisation && (
+            <div
+              data-testid="webauth-pin"
+              className={clsx(
+                'flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3',
+                working === null ? 'cursor-pointer' : 'cursor-not-allowed'
+              )}
+              onClick={() => {
+                if (working === null) setPinTicked((ticked) => !ticked)
+              }}
+            >
+              <Checkbox
+                checked={pinTicked}
+                onChange={setPinTicked}
+                disabled={working !== null}
+                aria-label="Pin this token to this device (DPoP)"
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Pin this token to this device (DPoP){' '}
+                  <span className="font-normal text-neutral-500">(Recommended)</span>
+                </div>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  Every request is signed by a key that stays on this device. A copied token will
+                  not work anywhere else, which prevents its use after exfiltration.
+                </p>
+              </div>
+            </div>
           )}
+        </WebAuthDevice>
 
+        <div className={clsx('space-y-6 px-4', organisation ? 'py-4' : 'hidden')}>
           {organisation && (
             <>
               <RadioGroup value={kind} onChange={setKind} disabled={working !== null}>

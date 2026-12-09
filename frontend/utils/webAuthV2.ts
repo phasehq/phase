@@ -444,17 +444,13 @@ export interface WebAuthDeviceFact {
   value: string
 }
 
-/** The facts under the device's name. One the CLI did not send is left out. */
+/** The facts under the device's name. */
 export const webAuthDeviceFacts = (session: SessionLike): WebAuthDeviceFact[] => {
-  const client = session.client ?? {}
-  // Whether the request came from this browser's network is not a fact here: the page warns
-  // when it did not, and says nothing when it did.
-  return [
-    { label: 'CLI version', value: text(client.cliVersion) },
-    { label: 'Terminal', value: text(client.terminal) },
-    { label: 'User', value: text(client.user) },
-    { label: 'IP address', value: text(session.ipAddress) },
-  ].filter((fact) => fact.value !== '')
+  // Only the address: the CLI's version, terminal and user are not shown. Whether the request
+  // came from this browser's network is not a fact here either: the page warns when it did not.
+  return [{ label: 'IP address', value: text(session.ipAddress) }].filter(
+    (fact) => fact.value !== ''
+  )
 }
 
 /** Where the CLI says it is running, when that is somewhere other than a person's terminal. */

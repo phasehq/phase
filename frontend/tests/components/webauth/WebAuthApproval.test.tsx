@@ -391,7 +391,9 @@ describe('the CLI login approval form', () => {
       expect(text()).toContain("Nimish's MacBook Pro")
       expect(text()).toContain('MacBook Pro · Apple M3 Max · macOS 27.2.1')
       expect(text()).toContain('Secure Enclave key')
-      expect(text()).toContain('iTerm')
+      expect(text()).toContain('203.0.113.7')
+      // Of what the CLI says about itself, only the machine is shown
+      expect(text()).not.toMatch(/iTerm|CLI version|Terminal|User|2\.5\.0/)
       // The same network is not remarked on
       expect(text()).not.toMatch(/Network|network/)
     })
@@ -738,6 +740,16 @@ describe('the CLI login approval form', () => {
       expect(button('Deny').disabled).toBe(false)
     })
 
+    test('they come before the device, which comes before the form', async () => {
+      await mount({ organisations: [acme, globex], active: acme })
+      const before = (first: Element, second: Element) =>
+        !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
+      const device = container.querySelector('section[aria-label="Device"]')!
+      expect(before(radio('globex'), device)).toBe(true)
+      expect(before(device, radio('Personal access token'))).toBe(true)
+      expect(before(radio('Personal access token'), byId('webauth-token-name')!)).toBe(true)
+    })
+
     test('choosing one makes it the active organisation', async () => {
       await mount({ organisations: [acme, globex] })
       await click(radio('globex'))
@@ -865,6 +877,16 @@ describe('the CLI login approval form', () => {
     test('sends no pin arguments when the box is unticked', async () => {
       await mount()
       await click(pinBox()!)
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
+      // Anywhere on its box does the same, once per click
+      const box = container.querySelector<HTMLElement>('[data-testid="webauth-pin"]')!
+      await click(box)
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+      await click(box.querySelector('p')!)
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
+      await click(pinBox()!)
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+      await click(box)
       expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
       await approve()
       const { variables } = mutations.CreateNewUserToken.mock.calls[0][0]

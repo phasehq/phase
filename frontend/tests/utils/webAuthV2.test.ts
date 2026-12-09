@@ -712,13 +712,8 @@ describe('the device card', () => {
     expect(webAuthDeviceLine({})).toBe('')
   })
 
-  test('shows the CLI version, terminal, user and where the request came from', () => {
-    expect(webAuthDeviceFacts(session)).toEqual([
-      { label: 'CLI version', value: '2.5.0' },
-      { label: 'Terminal', value: 'iTerm' },
-      { label: 'User', value: 'nimish' },
-      { label: 'IP address', value: '203.0.113.7' },
-    ])
+  test('shows only the address the request came from', () => {
+    expect(webAuthDeviceFacts(session)).toEqual([{ label: 'IP address', value: '203.0.113.7' }])
   })
 
   test('has no line for the network: the page warns when it differs', () => {
@@ -727,9 +722,7 @@ describe('the device card', () => {
   })
 
   test('leaves out what the CLI did not send', () => {
-    expect(webAuthDeviceFacts({ client: { terminal: '', user: null }, sameAddress: null })).toEqual(
-      []
-    )
+    expect(webAuthDeviceFacts({ ipAddress: ' ', sameAddress: null })).toEqual([])
     expect(webAuthDeviceFacts({})).toEqual([])
   })
 
