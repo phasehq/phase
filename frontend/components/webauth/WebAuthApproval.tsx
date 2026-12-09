@@ -41,6 +41,7 @@ import { isAgentActive } from '@/components/agents/AgentEnums'
 import { AgentSelect } from '@/components/agents/AgentSelect'
 import { agentCardSurface } from '@/components/agents/AgentUI'
 import { Alert } from '@/components/common/Alert'
+import { Avatar } from '@/components/common/Avatar'
 import { Button } from '@/components/common/Button'
 import { Checkbox } from '@/components/common/Checkbox'
 import { Input } from '@/components/common/Input'
@@ -706,21 +707,22 @@ export function WebAuthApproval({
           )}
         </header>
         <WebAuthDevice session={session} publicKey={link.publicKey}>
-          {pinOffered && organisation && (
+          {session.device && organisation && (
             <div
               data-testid="webauth-pin"
               className={clsx(
                 'flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3',
-                working === null ? 'cursor-pointer' : 'cursor-not-allowed'
+                pinOffered && working === null ? 'cursor-pointer' : 'cursor-not-allowed',
+                !pinOffered && 'opacity-60'
               )}
               onClick={() => {
-                if (working === null) setPinTicked((ticked) => !ticked)
+                if (pinOffered && working === null) setPinTicked((ticked) => !ticked)
               }}
             >
               <Checkbox
-                checked={pinTicked}
+                checked={pinned}
                 onChange={setPinTicked}
-                disabled={working !== null}
+                disabled={!pinOffered || working !== null}
                 aria-label="Pin this token to this device (DPoP)"
               />
               <div className="min-w-0">
@@ -729,7 +731,9 @@ export function WebAuthApproval({
                   <span className="font-normal text-neutral-500">(Recommended)</span>
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
-                  Prevents token use in the case of exfiltration.
+                  {pinOffered
+                    ? 'Prevents token use in the case of exfiltration.'
+                    : 'Not available for an Agent token.'}
                 </p>
               </div>
             </div>
@@ -789,17 +793,46 @@ export function WebAuthApproval({
                 </div>
               </RadioGroup>
 
-              {kind === 'service_account' && (
-                <div>
-                  <FieldLabel htmlFor="webauth-service-account">Service account</FieldLabel>
-                  {accountsLoading && !accountsData ? (
-                    <Spinner size="sm" />
-                  ) : accounts.length === 0 ? (
-                    <p className="text-xs text-neutral-500">
-                      There are no service accounts you can sign in as in this organisation.
-                    </p>
-                  ) : (
-                    <>
+              {/* Every choice fills this one row, so choosing another does not move the rest */}
+              <div className="min-h-[3.75rem]" data-testid="webauth-kind-row">
+                {kind === 'personal' && (
+                  <div>
+                    <FieldLabel>Account</FieldLabel>
+                    <div
+                      data-testid="webauth-account"
+                      className="flex min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 py-2 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
+                    >
+                      <FaUserLarge
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-neutral-500"
+                      />
+                      <span className="truncate">{userSession?.user?.email}</span>
+                    </div>
+                  </div>
+                )}
+
+                {kind === 'service_account' && (
+                  <div>
+                    <FieldLabel
+                      htmlFor="webauth-service-account"
+                      action={
+                        someAccountsUnusable &&
+                        accounts.length > 0 && (
+                          <span className="text-xs text-neutral-500">
+                            Greyed out: you cannot make its token
+                          </span>
+                        )
+                      }
+                    >
+                      Service account
+                    </FieldLabel>
+                    {accountsLoading && !accountsData ? (
+                      <Spinner size="sm" />
+                    ) : accounts.length === 0 ? (
+                      <p className="text-xs text-neutral-500">
+                        There are no service accounts you can sign in as in this organisation.
+                      </p>
+                    ) : (
                       <AgentSelect
                         id="webauth-service-account"
                         value={serviceAccountId}
@@ -813,115 +846,113 @@ export function WebAuthApproval({
                           disabled: !accountUsable(item),
                         }))}
                       />
-                      {someAccountsUnusable && (
-                        <p className="mt-2 text-xs text-neutral-500">
-                          A service account is greyed out when you cannot make a token for it.
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {kind === 'agent' &&
-                (!canMintAgentTokens ? (
-                  <Alert variant="warning" icon size="sm">
-                    <span className="text-xs">
-                      You do not have permission to make Agent tokens in this organisation.
-                    </span>
-                  </Alert>
-                ) : agentsLoading && !agentsData ? (
-                  <Spinner size="sm" />
-                ) : agents.length === 0 ? (
-                  <p className="text-xs text-neutral-500">
-                    There are no Agents you can sign in as in this organisation.
-                  </p>
-                ) : (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="min-w-0">
-                      <FieldLabel
-                        htmlFor="webauth-agent"
-                        action={
-                          agent && (
-                            <a
-                              href={agentPath(organisation.name, agent.id)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
-                            >
-                              View Agent
-                              <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
-                              <span className="sr-only">(opens in a new tab)</span>
-                            </a>
-                          )
-                        }
-                      >
-                        Agent
-                      </FieldLabel>
-                      <AgentSelect
-                        id="webauth-agent"
-                        value={agentId}
-                        onChange={chooseAgent}
-                        placeholder="Choose an Agent"
-                        disabled={working !== null}
-                        required
-                        options={agents.map((item) => {
-                          const { Icon, iconClass } = agentHarnessMeta(item.harnessType)
-                          return {
-                            value: item.id,
-                            label: item.name,
-                            icon: (
-                              <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
-                            ),
-                          }
-                        })}
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <FieldLabel htmlFor="webauth-workflow">Workflow</FieldLabel>
-                      <AgentSelect
-                        id="webauth-workflow"
-                        value={workflowId}
-                        onChange={setWorkflowId}
-                        placeholder="Choose a Workflow"
-                        disabled={working !== null || !agent}
-                        required
-                        options={workflows.map((item) => ({ value: item.id, label: item.name }))}
-                      />
-                    </div>
+                    )}
                   </div>
-                ))}
-
-              <Input
-                id="webauth-token-name"
-                label="Token name"
-                value={name}
-                setValue={setName}
-                maxLength={TOKEN_NAME_MAX}
-                disabled={working !== null}
-                required
-              />
-
-              <div>
-                <FieldLabel htmlFor="webauth-expiry">Expires</FieldLabel>
-                <AgentSelect
-                  id="webauth-expiry"
-                  value={String(expiry.lifetime)}
-                  onChange={(value) =>
-                    setExpiry((current) => chooseWebAuthExpiry(current, Number(value)))
-                  }
-                  disabled={working !== null}
-                  options={webAuthExpiryOptions(requestedLifetime, savedLifetime).map((option) => ({
-                    value: String(option.lifetime),
-                    label: option.label,
-                  }))}
-                />
-                <p className="mt-2 text-xs text-neutral-500">
-                  {describeWebAuthExpiry(expiry.lifetime)}
-                </p>
-                {expiry.source === 'saved' && (
-                  <p className="text-xs text-neutral-500">Your saved choice on this browser.</p>
                 )}
+
+                {kind === 'agent' &&
+                  (!canMintAgentTokens ? (
+                    <Alert variant="warning" icon size="sm">
+                      <span className="text-xs">
+                        You do not have permission to make Agent tokens in this organisation.
+                      </span>
+                    </Alert>
+                  ) : agentsLoading && !agentsData ? (
+                    <Spinner size="sm" />
+                  ) : agents.length === 0 ? (
+                    <p className="text-xs text-neutral-500">
+                      There are no Agents you can sign in as in this organisation.
+                    </p>
+                  ) : (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <FieldLabel
+                          htmlFor="webauth-agent"
+                          action={
+                            agent && (
+                              <a
+                                href={agentPath(organisation.name, agent.id)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
+                              >
+                                View Agent
+                                <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
+                                <span className="sr-only">(opens in a new tab)</span>
+                              </a>
+                            )
+                          }
+                        >
+                          Agent
+                        </FieldLabel>
+                        <AgentSelect
+                          id="webauth-agent"
+                          value={agentId}
+                          onChange={chooseAgent}
+                          placeholder="Choose an Agent"
+                          disabled={working !== null}
+                          required
+                          options={agents.map((item) => {
+                            const { Icon, iconClass } = agentHarnessMeta(item.harnessType)
+                            return {
+                              value: item.id,
+                              label: item.name,
+                              icon: (
+                                <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
+                              ),
+                            }
+                          })}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <FieldLabel htmlFor="webauth-workflow">Workflow</FieldLabel>
+                        <AgentSelect
+                          id="webauth-workflow"
+                          value={workflowId}
+                          onChange={setWorkflowId}
+                          placeholder="Choose a Workflow"
+                          disabled={working !== null || !agent}
+                          required
+                          options={workflows.map((item) => ({ value: item.id, label: item.name }))}
+                        />
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              {/* The token's name and its expiry share a line */}
+              <div className="grid items-start gap-4 sm:grid-cols-2">
+                <Input
+                  id="webauth-token-name"
+                  label="Token name"
+                  value={name}
+                  setValue={setName}
+                  maxLength={TOKEN_NAME_MAX}
+                  disabled={working !== null}
+                  required
+                />
+
+                <div className="min-w-0">
+                  <FieldLabel htmlFor="webauth-expiry">Expires</FieldLabel>
+                  <AgentSelect
+                    id="webauth-expiry"
+                    value={String(expiry.lifetime)}
+                    onChange={(value) =>
+                      setExpiry((current) => chooseWebAuthExpiry(current, Number(value)))
+                    }
+                    disabled={working !== null}
+                    options={webAuthExpiryOptions(requestedLifetime, savedLifetime).map(
+                      (option) => ({
+                        value: String(option.lifetime),
+                        label: option.label,
+                      })
+                    )}
+                  />
+                  <p className="mt-2 text-xs text-neutral-500">
+                    {describeWebAuthExpiry(expiry.lifetime)}
+                    {expiry.source === 'saved' && ' Your saved choice on this browser.'}
+                  </p>
+                </div>
               </div>
             </>
           )}
@@ -951,21 +982,27 @@ export function WebAuthApproval({
         </div>
       </form>
 
-      {/* The page has no user menu: who is approving, and the way to be someone else */}
+      {/* The page has no user menu: who is approving, and the way out */}
       {userSession?.user?.email && (
-        <p className="mt-3 text-center text-xs text-neutral-500" data-testid="webauth-signed-in">
-          Signed in as{' '}
-          <span className="font-medium text-zinc-900 dark:text-zinc-100">
-            {userSession.user.email}
+        <p
+          className="mt-3 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-xs text-neutral-500"
+          data-testid="webauth-signed-in"
+        >
+          <Avatar user={userSession.user} size="sm" showTitle={false} />
+          <span>
+            Signed in as{' '}
+            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+              {userSession.user.email}
+            </span>
+            .
           </span>
-          .{' '}
           <button
             type="button"
             className="font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-400"
             disabled={working !== null}
             onClick={onSignedOut}
           >
-            Use another account
+            Sign out
           </button>
         </p>
       )}

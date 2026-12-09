@@ -85,6 +85,11 @@ jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
     <div data-testid="unlock-keyring" data-organisation={organisation.id} />
   ),
 }))
+jest.mock('@/components/common/Avatar', () => ({
+  Avatar: ({ user }: { user: { email: string } }) => (
+    <span data-testid="avatar" data-email={user.email} />
+  ),
+}))
 jest.mock('@/components/users/RoleLabel', () => ({
   RoleLabel: ({ role }: { role: { name: string } }) => <span>{role.name}</span>,
 }))
@@ -453,12 +458,15 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
-    test('who is signed in, and a way to be someone else, under the card', async () => {
+    test('who is signed in, with their picture and a way to sign out, under the card', async () => {
       await mount()
       const line = container.querySelector('[data-testid="webauth-signed-in"]')!
-      expect(line.textContent).toBe('Signed in as nimish@example.com. Use another account')
+      expect(line.textContent).toBe('Signed in as nimish@example.com.Sign out')
+      expect(line.querySelector('[data-testid="avatar"]')!.getAttribute('data-email')).toBe(
+        'nimish@example.com'
+      )
       expect(container.querySelector('form')!.contains(line)).toBe(false)
-      await click(button('Use another account'))
+      await click(button('Sign out'))
       expect(onSignedOut).toHaveBeenCalledTimes(1)
       expect(mutations.DenyWebAuthSessionOp).not.toHaveBeenCalled()
     })
@@ -626,12 +634,38 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('DPoP')
     })
 
-    test('is not shown for an Agent, and comes back ticked', async () => {
+    test('stays in place for an Agent, switched off, and comes back ticked', async () => {
       await mount()
       await click(radio('Agent'))
-      expect(pinBox()).toBeNull()
+      expect(pinBox()!.getAttribute('aria-checked')).toBe('false')
+      expect(pinBox()!.disabled).toBe(true)
+      expect(text()).toContain('Not available for an Agent token.')
+      // Its box does nothing either
+      await click(container.querySelector<HTMLElement>('[data-testid="webauth-pin"]')!)
       await click(radio('Service account'))
       expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
+      expect(pinBox()!.disabled).toBe(false)
+    })
+
+    test('one row under the choices for each way to sign in, so nothing below it moves', async () => {
+      queries.GetWebAuthServiceAccounts = {
+        serviceAccounts: [
+          { id: 'sa-1', name: 'deploy', serverSideKeyManagementEnabled: true, handlers: [] },
+        ],
+      }
+      await mount()
+      const row = () => container.querySelector('[data-testid="webauth-kind-row"]')!
+      expect(row().getAttribute('class')).toContain('min-h-')
+      expect(row().querySelector('[data-testid="webauth-account"]')!.textContent).toBe(
+        'nimish@example.com'
+      )
+      await click(radio('Service account'))
+      expect(row().contains(byId('webauth-service-account'))).toBe(true)
+      expect(row().querySelector('[data-testid="webauth-account"]')).toBeNull()
+      // The name and the expiry share one line, after that row
+      const line = byId('webauth-token-name')!.closest('.grid')!
+      expect(line.contains(byId('webauth-expiry'))).toBe(true)
+      expect(row().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
   })
 
@@ -1083,7 +1117,7 @@ describe('the CLI login approval form', () => {
       expect(options.find((option) => option.value === 'sa-3')!.disabled).toBe(true)
       expect(options.find((option) => option.value === 'sa-4')!.disabled).toBe(true)
       expect(options.find((option) => option.value === 'sa-2')!.disabled).toBe(false)
-      expect(text()).toContain('greyed out')
+      expect(text()).toContain('Greyed out: you cannot make its token')
     })
 
     test('a handler makes the token in the browser, signed with the account keys', async () => {
