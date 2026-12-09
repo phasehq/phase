@@ -451,6 +451,16 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
+    test('who is signed in, and a way to be someone else, under the card', async () => {
+      await mount()
+      const line = container.querySelector('[data-testid="webauth-signed-in"]')!
+      expect(line.textContent).toBe('Signed in as nimish@example.com. Use another account')
+      expect(container.querySelector('form')!.contains(line)).toBe(false)
+      await click(button('Use another account'))
+      expect(onSignedOut).toHaveBeenCalledTimes(1)
+      expect(mutations.DenyWebAuthSessionOp).not.toHaveBeenCalled()
+    })
+
     test('no password field', async () => {
       await mount()
       expect(container.querySelector('input[type="password"]')).toBeNull()
@@ -596,7 +606,7 @@ describe('the CLI login approval form', () => {
       // It sits with the device it is about
       expect(container.querySelector('section[aria-label="Device"]')!.contains(pinBox())).toBe(true)
       expect(text()).toContain(
-        'Every request is signed by a key that stays on this device. A copied token will not work anywhere else.'
+        'Every request is signed by a key that stays on this device. A copied token will not work anywhere else, which prevents its use after exfiltration.'
       )
       expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
     })

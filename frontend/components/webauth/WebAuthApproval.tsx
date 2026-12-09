@@ -686,7 +686,7 @@ export function WebAuthApproval({
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   Every request is signed by a key that stays on this device. A copied token will
-                  not work anywhere else.
+                  not work anywhere else, which prevents its use after exfiltration.
                 </p>
               </div>
             </div>
@@ -966,6 +966,25 @@ export function WebAuthApproval({
           </Button>
         </div>
       </form>
+
+      {/* The page has no user menu: who is approving, and the way to be someone else */}
+      {userSession?.user?.email && (
+        <p className="mt-3 text-center text-xs text-neutral-500" data-testid="webauth-signed-in">
+          Signed in as{' '}
+          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+            {userSession.user.email}
+          </span>
+          .{' '}
+          <button
+            type="button"
+            className="font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-400"
+            disabled={working !== null}
+            onClick={onSignedOut}
+          >
+            Use another account
+          </button>
+        </p>
+      )}
     </div>
   )
 }

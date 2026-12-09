@@ -2,9 +2,13 @@ import React, { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import WebAuthV2 from '@/app/webauth/v2/[[...parts]]/page'
 
+const mockNavbar = jest.fn()
 jest.mock('@/components/layout/OnboardingNavbar', () => ({
   __esModule: true,
-  default: () => <nav />,
+  default: (props: any) => {
+    mockNavbar(props)
+    return <nav />
+  },
 }))
 // The only part of the page that talks to the backend
 const mockRequest = jest.fn()
@@ -47,6 +51,11 @@ describe('/webauth/v2', () => {
       await Promise.resolve()
     })
   }
+
+  test('the top bar has no user menu: the card says who is signed in', async () => {
+    await open([SESSION_ID, KEY])
+    expect(mockNavbar).toHaveBeenCalledWith({ userMenu: false })
+  })
 
   test('a request id and a key open the request', async () => {
     await open([SESSION_ID, KEY])
