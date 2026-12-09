@@ -254,16 +254,12 @@ const choiceCard = ({
   disabled: boolean
 }) =>
   clsx(
-    'flex items-start gap-2.5 rounded-xl border p-3 transition focus:outline-none',
-    checked
-      ? 'border-emerald-500 bg-emerald-500/5 ring-1 ring-emerald-500'
-      : 'border-neutral-500/20 bg-white/50 dark:bg-zinc-800/50',
-    disabled
-      ? 'cursor-not-allowed opacity-60'
-      : !checked &&
-          'cursor-pointer hover:border-neutral-500/40 hover:bg-white dark:hover:bg-zinc-800',
-    !disabled && checked && 'cursor-pointer',
-    active && !checked && 'ring-2 ring-emerald-500/30'
+    // The surface of the cards on an Agent's page, and their look when one is selected
+    agentCardSurface(checked ? 'selected' : false),
+    'flex items-start gap-2.5 p-3 transition focus:outline-none',
+    disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+    !disabled && !checked && 'hover:border-neutral-500/40',
+    active && !checked && 'ring-2 ring-emerald-500/10'
   )
 
 /**
