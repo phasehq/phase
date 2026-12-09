@@ -844,7 +844,7 @@ export function WebAuthApproval({
               </RadioGroup>
 
               {/* Every choice fills this one row, so choosing another does not move the rest */}
-              <div className="min-h-[3.75rem]" data-testid="webauth-kind-row">
+              <div className="min-h-[4.5rem]" data-testid="webauth-kind-row">
                 {kind === 'personal' && (
                   <div>
                     <FieldLabel
@@ -863,7 +863,7 @@ export function WebAuthApproval({
                     </FieldLabel>
                     <div
                       data-testid="webauth-account"
-                      className="flex min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 py-2 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
+                      className="flex h-10 min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
                     >
                       <span className="truncate">{userSession?.user?.email}</span>
                     </div>
@@ -1005,6 +1005,7 @@ export function WebAuthApproval({
                   value={name}
                   setValue={setName}
                   maxLength={TOKEN_NAME_MAX}
+                  className="h-[2.375rem]"
                   disabled={working !== null}
                   required
                 />

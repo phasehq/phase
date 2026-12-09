@@ -86,7 +86,8 @@ export function WebAuthPicker({
               id={id}
               aria-required={required}
               className={clsx(
-                'w-full !pl-9 !pr-8 text-sm',
+                // As tall as the other fields of the card, so swapping one for another moves nothing
+                'h-10 w-full !pl-9 !pr-8 text-sm',
                 disabled && 'cursor-not-allowed opacity-60'
               )}
               displayValue={(chosen: string) =>

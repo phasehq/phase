@@ -42,7 +42,6 @@ function VerificationCode({ publicKey }: { publicKey: string }) {
       >
         {code || '····-····'}
       </span>
-      <span className="text-neutral-500 sm:ml-auto">Check it matches your terminal.</span>
     </div>
   )
 }

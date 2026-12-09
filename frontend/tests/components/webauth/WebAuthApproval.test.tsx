@@ -430,7 +430,7 @@ describe('the CLI login approval form', () => {
       expect(
         container.querySelector('[data-testid="webauth-verification-code"]')!.textContent
       ).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
-      expect(text()).toContain('Check it matches your terminal.')
+      expect(text()).not.toContain('Check it matches your terminal.')
       expect(button('Approve').disabled).toBe(false)
     })
 
