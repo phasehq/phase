@@ -1,12 +1,14 @@
 import logging
 from api.utils.rest import (
+    _parse_auth_token,
     get_agent_token,
+    get_live_token,
     get_org_member_from_user_token,
     get_service_account_from_token,
     get_service_account_token,
     get_token_type,
-    token_is_expired_or_deleted,
 )
+from api.utils.device_proof import require_device_proof
 from api.models import AgentToken, DynamicSecret, Environment, Secret, ServiceAccountToken
 from api.utils.agent_runtime import AGENT_ACTIVITY_RESOLUTION
 from api.utils.access.permissions import (
@@ -111,8 +113,18 @@ class PhaseTokenAuthentication(authentication.BaseAuthentication):
         if token_type == "Agent":
             return self._authenticate_agent(auth_token, auth)
 
-        if token_is_expired_or_deleted(auth_token):
+        live_token = get_live_token(auth_token)
+        if live_token is None:
             raise exceptions.AuthenticationFailed("Token expired or deleted")
+
+        # A token pinned to a device works only with a fresh proof signed by
+        # that device. Checked before anything else is looked up, so a copied
+        # token learns nothing. A token without a device is unchanged: any
+        # proof sent with it is ignored.
+        if live_token.device_id is not None:
+            require_device_proof(
+                request, live_token.device, _parse_auth_token(auth_token)[1]
+            )
 
         # Resolve the caller's org early so subsequent lookups can be
         # scoped to it — without this an unrelated UUID from another org

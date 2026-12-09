@@ -31,6 +31,7 @@ from api.utils.access.permissions import (
 )
 from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql
 from api.utils.rest import get_resolver_request_meta
+from backend.graphene.mutations.webauth import create_token, session_for_pin
 from backend.graphene.types import ServiceAccountTokenType, ServiceAccountType
 from datetime import datetime, timezone as dt_timezone
 from django.conf import settings
@@ -541,6 +542,10 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         wrapped_key_share = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
         signature = graphene.String(required=True)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
 
     token = graphene.Field(ServiceAccountTokenType)
 
@@ -556,6 +561,8 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         wrapped_key_share,
         expiry,
         signature,
+        pin_session_id=None,
+        pin_session_key=None,
     ):
         user = info.context.user
         service_account = ServiceAccount.objects.get(
@@ -582,12 +589,19 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         ):
             raise GraphQLError("Invalid service account token material")
 
+        # Raises when a pin was asked for and cannot be made: no token then.
+        pin_session = session_for_pin(pin_session_id, pin_session_key)
+
         if expiry is not None:
             expires_at = datetime.fromtimestamp(expiry / 1000, tz=dt_timezone.utc)
         else:
             expires_at = None
 
-        token = ServiceAccountToken.objects.create(
+        token = create_token(
+            ServiceAccountToken,
+            pin_session,
+            service_account.organisation,
+            org_member,
             service_account=service_account,
             name=name,
             identity_key=identity_key,
@@ -677,12 +691,25 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         service_account_id = graphene.ID(required=True)
         name = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
 
     token_string = graphene.String()
     token = graphene.Field(ServiceAccountTokenType)
 
     @classmethod
-    def mutate(cls, root, info, service_account_id, name, expiry=None):
+    def mutate(
+        cls,
+        root,
+        info,
+        service_account_id,
+        name,
+        expiry=None,
+        pin_session_id=None,
+        pin_session_key=None,
+    ):
         from api.utils.crypto import (
             split_secret_hex,
             wrap_share_hex,
@@ -715,6 +742,9 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
             raise GraphQLError(str(e))
         kx_pub, kx_priv = ed25519_to_kx(keyring["publicKey"], keyring["privateKey"])
 
+        # Raises when a pin was asked for and cannot be made: no token then.
+        pin_session = session_for_pin(pin_session_id, pin_session_key)
+
         # Generate token material
         wrap_key = random_hex(32)
         token_value = random_hex(32)
@@ -726,7 +756,11 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         else:
             expires_at = None
 
-        token = ServiceAccountToken.objects.create(
+        token = create_token(
+            ServiceAccountToken,
+            pin_session,
+            service_account.organisation,
+            org_member,
             service_account=service_account,
             name=name,
             identity_key=kx_pub,

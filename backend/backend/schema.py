@@ -314,6 +314,11 @@ from .graphene.mutations.environment import (
     UpdateEnvironmentOrderMutation,
     UpdateMemberEnvScopeMutation,
 )
+from .graphene.mutations.webauth import (
+    DenyWebAuthSessionMutation,
+    SubmitWebAuthTokenMutation,
+)
+from .graphene.queries.webauth import WebAuthSessionType, resolve_web_auth_session
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
     CreateAWSSecretsManagerSync,
@@ -611,6 +616,10 @@ class Query(graphene.ObjectType):
         EnvironmentTokenType, environment_id=graphene.ID()
     )
     user_tokens = graphene.List(UserTokenType, organisation_id=graphene.ID())
+    # A CLI login request waiting for approval. Null when unknown or expired.
+    web_auth_session = graphene.Field(
+        WebAuthSessionType, session_id=graphene.ID(required=True)
+    )
 
     service_accounts = graphene.List(
         ServiceAccountType,
@@ -1383,7 +1392,11 @@ class Query(graphene.ObjectType):
         org_member = OrganisationMember.objects.get(
             user=info.context.user, organisation_id=organisation_id, deleted_at=None
         )
-        return UserToken.objects.filter(user=org_member, deleted_at=None)
+        return UserToken.objects.filter(
+            user=org_member, deleted_at=None
+        ).select_related("device")
+
+    resolve_web_auth_session = resolve_web_auth_session
 
     resolve_service_accounts = resolve_service_accounts
     resolve_service_account_handlers = resolve_service_account_handlers
@@ -1803,6 +1816,8 @@ class Mutation(graphene.ObjectType):
     create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
 
     create_user_token = CreateUserTokenMutation.Field()
+    submit_web_auth_token = SubmitWebAuthTokenMutation.Field()
+    deny_web_auth_session = DenyWebAuthSessionMutation.Field()
     delete_user_token = DeleteUserTokenMutation.Field()
 
 

@@ -1,0 +1,857 @@
+"""GraphQL for the CLI login approval page: reading a login request, handing
+in the sealed token, and denying. These run against the schema with the
+configured middleware and need no database; pinning a token to a device is in
+`test_webauth_device_pin.py`."""
+
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from django.core.cache import cache
+from graphene_django.settings import graphene_settings
+from graphql import GraphQLNonNull
+
+from api.utils import webauth
+from backend.schema import schema
+from tests.webauth_fixtures import (
+    SESSION_KEY,
+    DeviceKey,
+    client_body,
+    open_body,
+    sealed,
+    wrapped_payload,
+)
+
+SIGNED_IN = SimpleNamespace(is_authenticated=True, userId="user-1")
+SIGNED_OUT = SimpleNamespace(is_authenticated=False)
+
+EXPIRED = "This login request has expired. Run `phase auth` again."
+LINK_NOT_VALID = "This link is not valid."
+ALREADY_APPROVED = "This login request has already been approved."
+DENIED = "This login request was denied."
+PAYLOAD_NOT_VALID = "The sealed token is not in the expected form."
+UNAVAILABLE = "Login requests are unavailable right now. Try again shortly."
+
+SESSION_QUERY = """
+query Session($id: ID!) {
+  webAuthSession(sessionId: $id) {
+    id requestedType tokenName requestedLifetime ipAddress sameAddress status
+    createdAt expiresAt
+    client {
+      cliVersion os osVersion arch kind model chip modelId hostname user
+      terminal aiTool ssh container ci
+    }
+    device { name keyKind fingerprint }
+  }
+}
+"""
+
+SUBMIT = """
+mutation Submit($id: ID!, $payload: String!, $key: String!) {
+  submitWebAuthToken(sessionId: $id, wrappedPayload: $payload, cliPublicKey: $key) { ok }
+}
+"""
+
+DENY = """
+mutation Deny($id: ID!, $key: String!) {
+  denyWebAuthSession(sessionId: $id, cliPublicKey: $key) { ok }
+}
+"""
+
+
+class Clock:
+    def __init__(self):
+        self.now = (time.time() // 60) * 60 + 5.0
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def clock():
+    cache.clear()
+    clock = Clock()
+    with patch("api.utils.webauth.time") as module:
+        module.time.side_effect = lambda: clock.now
+        yield clock
+    cache.clear()
+
+
+def _execute(query, variables=None, user=SIGNED_IN, ip="203.0.113.7", **meta):
+    request = SimpleNamespace(user=user, META={"REMOTE_ADDR": ip, **meta}, session={})
+    return schema.execute(
+        query,
+        variable_values=variables,
+        context_value=request,
+        middleware=[middleware() for middleware in graphene_settings.MIDDLEWARE],
+    )
+
+
+def _open(device_key=None, ip="203.0.113.7", **overrides):
+    fields = webauth.validate_open_request(open_body(device_key, **overrides))
+    session, poll_secret = webauth.open_session(fields, ip)
+    return session["id"], poll_secret
+
+
+def _session(session_id, **kwargs):
+    result = _execute(SESSION_QUERY, {"id": session_id}, **kwargs)
+    assert result.errors is None, result.errors
+    return result.data["webAuthSession"]
+
+
+def _submit(session_id, payload=None, key=SESSION_KEY, **kwargs):
+    return _execute(
+        SUBMIT,
+        {
+            "id": session_id,
+            "payload": wrapped_payload() if payload is None else payload,
+            "key": key,
+        },
+        **kwargs,
+    )
+
+
+def _deny(session_id, key=SESSION_KEY, **kwargs):
+    return _execute(DENY, {"id": session_id, "key": key}, **kwargs)
+
+
+def _error(result, message, code):
+    assert result.errors and len(result.errors) == 1, result
+    assert result.errors[0].message == message
+    assert (result.errors[0].extensions or {}).get("code") == code
+    return result
+
+
+def _poll(session_id, poll_secret):
+    assert webauth.session_for_poll(session_id, poll_secret) is not None
+    return webauth.session_state(session_id)
+
+
+def _ttl(key):
+    return cache._expire_info[cache.make_key(key)] - time.time()
+
+
+# ---------------------------------------------------------------------------
+# The schema, as the Console and the contract expect it
+# ---------------------------------------------------------------------------
+
+
+def _fields(type_name):
+    return {
+        name: str(field.type)
+        for name, field in schema.graphql_schema.type_map[type_name].fields.items()
+    }
+
+
+def _arguments(field_name, root="mutation_type"):
+    field = getattr(schema.graphql_schema, root).fields[field_name]
+    return {name: str(argument.type) for name, argument in field.args.items()}
+
+
+def test_the_session_type_matches_the_contract():
+    assert _fields("WebAuthSessionType") == {
+        "id": "ID",
+        "requestedType": "String",
+        "tokenName": "String",
+        "requestedLifetime": "Int",
+        "ipAddress": "String",
+        "sameAddress": "Boolean",
+        "client": "WebAuthSessionClientType",
+        "status": "String",
+        "createdAt": "DateTime",
+        "expiresAt": "DateTime",
+        "device": "WebAuthSessionDeviceType",
+    }
+    assert _fields("WebAuthSessionClientType") == {
+        **{
+            name: "String"
+            for name in (
+                "cliVersion",
+                "os",
+                "osVersion",
+                "arch",
+                "kind",
+                "model",
+                "chip",
+                "modelId",
+                "hostname",
+                "user",
+                "terminal",
+                "aiTool",
+            )
+        },
+        "ssh": "Boolean",
+        "container": "Boolean",
+        "ci": "Boolean",
+    }
+    assert _fields("WebAuthSessionDeviceType") == {
+        "name": "String!",
+        "keyKind": "String!",
+        "fingerprint": "String!",
+    }
+
+
+def test_the_session_type_never_carries_a_key_a_secret_or_the_sealed_token():
+    """The page must take the key from its link, and the sealed token goes to
+    the CLI alone."""
+    for type_name in (
+        "WebAuthSessionType",
+        "WebAuthSessionDeviceType",
+        "SubmitWebAuthTokenMutation",
+        "DenyWebAuthSessionMutation",
+    ):
+        for name in _fields(type_name):
+            lowered = name.lower()
+            assert "key" not in lowered or name == "keyKind", (type_name, name)
+            assert "secret" not in lowered and "payload" not in lowered
+            assert "wrapped" not in lowered and "digest" not in lowered
+
+
+def test_the_device_type_matches_the_contract():
+    assert _fields("DeviceType") == {
+        "id": "ID!",
+        "name": "String!",
+        "kind": "String!",
+        "model": "String!",
+        "chip": "String!",
+        "os": "String!",
+        "osVersion": "String!",
+        "keyKind": "String!",
+        "fingerprint": "String!",
+        "createdAt": "DateTime",
+    }
+    assert _fields("UserTokenType")["device"] == "DeviceType"
+    assert _fields("ServiceAccountTokenType")["device"] == "DeviceType"
+
+
+def test_the_query_and_mutations_match_the_contract():
+    assert _arguments("webAuthSession", "query_type") == {"sessionId": "ID!"}
+    query = schema.graphql_schema.query_type.fields["webAuthSession"]
+    assert str(query.type) == "WebAuthSessionType"
+
+    assert _arguments("submitWebAuthToken") == {
+        "sessionId": "ID!",
+        "wrappedPayload": "String!",
+        "cliPublicKey": "String!",
+    }
+    assert _arguments("denyWebAuthSession") == {
+        "sessionId": "ID!",
+        "cliPublicKey": "String!",
+    }
+    assert _fields("SubmitWebAuthTokenMutation") == {"ok": "Boolean"}
+    assert _fields("DenyWebAuthSessionMutation") == {"ok": "Boolean"}
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["createUserToken", "createServiceAccountToken", "createServerSideServiceAccountToken"],
+)
+def test_the_token_mutations_take_two_optional_pin_arguments(mutation):
+    arguments = _arguments(mutation)
+
+    assert arguments["pinSessionId"] == "ID"
+    assert arguments["pinSessionKey"] == "String"
+    field = schema.graphql_schema.mutation_type.fields[mutation]
+    for name in ("pinSessionId", "pinSessionKey"):
+        assert not isinstance(field.args[name].type, GraphQLNonNull)
+
+
+def test_agent_sign_in_takes_no_pin_arguments():
+    assert not {"pinSessionId", "pinSessionKey"} & set(_arguments("mintAgentToken"))
+
+
+# ---------------------------------------------------------------------------
+# webAuthSession
+# ---------------------------------------------------------------------------
+
+
+def test_a_pending_request_shows_what_the_cli_sent(clock):
+    device = DeviceKey()
+    session_id, _ = _open(device)
+
+    session = _session(session_id)
+
+    assert session["id"] == session_id
+    assert session["requestedType"] == "personal"
+    assert session["tokenName"] == "nimish@Nimishs-MacBook-Pro"
+    assert session["requestedLifetime"] == 2592000
+    assert session["ipAddress"] == "203.0.113.7"
+    assert session["sameAddress"] is True
+    assert session["status"] == "pending"
+    assert session["client"] == client_body()
+    assert session["device"] == {
+        "name": "Nimish's MacBook Pro",
+        "keyKind": "secure_enclave",
+        "fingerprint": device.fingerprint,
+    }
+    assert len(session["device"]["fingerprint"]) == 16
+    created = webauth.as_datetime(clock.now)
+    assert session["createdAt"] == created.isoformat()
+    assert session["expiresAt"] == webauth.as_datetime(clock.now + 600).isoformat()
+
+
+def test_a_request_with_no_preferences_and_no_device():
+    fields = webauth.validate_open_request({"publicKey": SESSION_KEY})
+    stored, _ = webauth.open_session(fields, None)
+
+    session = _session(stored["id"])
+
+    assert session["requestedType"] is None
+    assert session["tokenName"] is None
+    assert session["requestedLifetime"] is None
+    assert session["device"] is None
+    assert session["ipAddress"] is None
+    assert session["sameAddress"] is False
+    assert set(session["client"].values()) == {None}
+
+
+@pytest.mark.parametrize(
+    "session_id",
+    ["A" * 22, "", "short", "A" * 23, "A" * 21 + "!", "00000000-0000-0000-0000-000000000000"],
+)
+def test_an_unknown_or_malformed_request_is_null(session_id):
+    _open()
+
+    assert _session(session_id) is None
+
+
+def test_an_expired_request_is_null(clock):
+    session_id, _ = _open()
+    clock.advance(599)
+    assert _session(session_id) is not None
+
+    clock.advance(1)
+
+    assert _session(session_id) is None
+
+
+def test_the_status_follows_approval_and_denial():
+    approved, _ = _open()
+    denied, _ = _open()
+
+    assert _submit(approved).errors is None
+    assert _deny(denied).errors is None
+
+    assert _session(approved)["status"] == "complete"
+    assert _session(denied)["status"] == "denied"
+
+
+def test_a_request_the_cli_has_confirmed_is_null():
+    session_id, _ = _open()
+    _submit(session_id)
+    webauth.complete_session(session_id)
+
+    assert _session(session_id) is None
+
+
+@pytest.mark.parametrize(
+    "opener,browser,same",
+    [
+        ("203.0.113.7", "203.0.113.7", True),
+        ("203.0.113.7", "203.0.113.8", False),
+        ("2001:db8:1:2::10", "2001:db8:1:2:aaaa:bbbb:cccc:dddd", True),
+        ("2001:db8:1:2::10", "2001:db8:1:3::10", False),
+        ("203.0.113.7", "::ffff:203.0.113.7", True),
+        ("203.0.113.7", "2001:db8:1:2::10", False),
+        (None, "203.0.113.7", False),
+        ("203.0.113.7", "", False),
+        (None, "", False),
+    ],
+)
+def test_same_address_compares_the_opener_with_this_browser(opener, browser, same):
+    session_id, _ = _open(ip=opener)
+
+    assert _session(session_id, ip=browser)["sameAddress"] is same
+
+
+def test_the_browser_address_is_the_one_the_proxy_reports():
+    session_id, _ = _open(ip="203.0.113.7")
+
+    behind_proxy = _session(session_id, ip="10.0.0.1", HTTP_X_REAL_IP="203.0.113.7")
+    other = _session(session_id, ip="203.0.113.7", HTTP_X_REAL_IP="198.51.100.9")
+
+    assert behind_proxy["sameAddress"] is True
+    assert other["sameAddress"] is False
+
+
+def test_the_session_query_needs_a_signed_in_user():
+    session_id, _ = _open()
+
+    result = _execute(SESSION_QUERY, {"id": session_id}, user=SIGNED_OUT)
+
+    assert result.errors[0].message == "Authentication required"
+    assert result.data == {"webAuthSession": None}
+
+
+def test_the_session_query_checks_sign_in_without_the_middleware_too():
+    session_id, _ = _open()
+    request = SimpleNamespace(user=SIGNED_OUT, META={})
+
+    result = schema.execute(SESSION_QUERY, variable_values={"id": session_id}, context_value=request)
+
+    assert result.errors[0].message == "Authentication required"
+
+
+class _Unreachable:
+    def __getattr__(self, name):
+        def fail(*args, **kwargs):
+            raise ConnectionError("Error 111 connecting to redis:6379.")
+
+        return fail
+
+
+def test_the_page_gets_a_plain_error_when_the_cache_cannot_be_reached():
+    session_id, _ = _open()
+
+    with patch("api.utils.webauth.cache", _Unreachable()):
+        query = _execute(SESSION_QUERY, {"id": session_id})
+        submit = _submit(session_id)
+        deny = _deny(session_id)
+
+    for result in (query, submit, deny):
+        _error(result, UNAVAILABLE, "WEBAUTH_UNAVAILABLE")
+        assert "redis" not in str(result.errors)
+
+
+# ---------------------------------------------------------------------------
+# submitWebAuthToken
+# ---------------------------------------------------------------------------
+
+
+def test_the_sealed_token_reaches_the_cli():
+    session_id, poll_secret = _open()
+
+    result = _submit(session_id)
+
+    assert result.errors is None
+    assert result.data == {"submitWebAuthToken": {"ok": True}}
+    status, payload = _poll(session_id, poll_secret)
+    assert status == "complete"
+    assert json.loads(payload) == json.loads(wrapped_payload())
+
+
+def test_the_sealed_token_cannot_be_read_back_through_graphql():
+    session_id, _ = _open()
+    _submit(session_id)
+
+    session = _session(session_id)
+
+    assert "ph:v1" not in json.dumps(session)
+    assert SESSION_KEY not in json.dumps(session)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "cd" * 32,
+        SESSION_KEY.upper(),
+        SESSION_KEY[:-1],
+        SESSION_KEY + "ab",
+        " " + SESSION_KEY,
+        SESSION_KEY + "\n",
+        "",
+        "é" * 64,
+    ],
+)
+def test_a_key_that_is_not_the_requests_key_is_refused(key):
+    session_id, poll_secret = _open()
+
+    _error(_submit(session_id, key=key), LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
+    _error(_deny(session_id, key=key), LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
+
+    assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+def test_the_key_is_compared_in_constant_time():
+    session_id, _ = _open()
+
+    with patch("api.utils.webauth.hmac.compare_digest", return_value=False) as compare:
+        result = _submit(session_id)
+
+    _error(result, LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
+    compare.assert_called_once_with(SESSION_KEY, SESSION_KEY)
+
+
+def test_a_request_can_be_approved_once():
+    session_id, poll_secret = _open()
+    first = wrapped_payload(pss=sealed("1"))
+    second = wrapped_payload(pss=sealed("2"))
+
+    assert _submit(session_id, first).errors is None
+    _error(_submit(session_id, second), ALREADY_APPROVED, "WEBAUTH_ALREADY_APPROVED")
+    _error(_submit(session_id, first), ALREADY_APPROVED, "WEBAUTH_ALREADY_APPROVED")
+
+    _, payload = _poll(session_id, poll_secret)
+    assert json.loads(payload)["pss"] == sealed("1")
+
+
+def test_two_approvals_at_once_keep_only_the_first():
+    """Both pass the pending check; the cache's add() lets one through."""
+    session_id, poll_secret = _open()
+
+    with patch("api.utils.webauth._require_pending"):
+        assert _submit(session_id, wrapped_payload(pss=sealed("1"))).errors is None
+        late = _submit(session_id, wrapped_payload(pss=sealed("2")))
+
+    _error(late, ALREADY_APPROVED, "WEBAUTH_ALREADY_APPROVED")
+    assert json.loads(_poll(session_id, poll_secret)[1])["pss"] == sealed("1")
+
+
+@pytest.mark.parametrize("session_id", ["A" * 22, "short", ""])
+def test_an_unknown_request_cannot_be_approved_or_denied(session_id):
+    _error(_submit(session_id), EXPIRED, "WEBAUTH_EXPIRED")
+    _error(_deny(session_id), EXPIRED, "WEBAUTH_EXPIRED")
+
+
+def test_an_expired_request_cannot_be_approved_or_denied(clock):
+    session_id, _ = _open()
+    clock.advance(600)
+
+    _error(_submit(session_id), EXPIRED, "WEBAUTH_EXPIRED")
+    _error(_deny(session_id), EXPIRED, "WEBAUTH_EXPIRED")
+
+
+def test_a_request_in_its_last_second_cannot_be_approved(clock):
+    session_id, _ = _open()
+    clock.advance(598.5)
+
+    _error(_submit(session_id), EXPIRED, "WEBAUTH_EXPIRED")
+    assert not [key for key in cache._cache if "webauth:payload:" in key]
+
+
+def test_a_denied_request_cannot_be_approved():
+    session_id, poll_secret = _open()
+    _deny(session_id)
+
+    _error(_submit(session_id), DENIED, "WEBAUTH_DENIED")
+
+    assert _poll(session_id, poll_secret) == ("denied", None)
+
+
+def test_the_sealed_token_waits_two_minutes_at_most():
+    session_id, _ = _open()
+
+    _submit(session_id)
+
+    assert _ttl(f"webauth:payload:{session_id}") == pytest.approx(120, abs=5)
+    # The request itself now ends just before the sealed token does, so it can
+    # never be seen as pending, or approved, a second time.
+    assert _ttl(f"webauth:session:{session_id}") == pytest.approx(119, abs=5)
+    assert _ttl(f"webauth:session:{session_id}") < _ttl(f"webauth:payload:{session_id}")
+
+
+def test_the_sealed_token_never_outlives_the_request(clock):
+    session_id, _ = _open()
+    clock.advance(540)
+
+    _submit(session_id)
+
+    assert _ttl(f"webauth:payload:{session_id}") == pytest.approx(60, abs=5)
+    assert _ttl(f"webauth:session:{session_id}") == pytest.approx(59, abs=5)
+
+
+def test_approval_does_not_bring_back_a_request_the_cli_removed():
+    """The CLI can confirm between the moment the sealed token is stored and
+    the moment the request is shortened."""
+    session_id, _ = _open()
+    real_touch = cache.touch
+
+    def remove_then_touch(key, *args, **kwargs):
+        webauth.complete_session(session_id)
+        return real_touch(key, *args, **kwargs)
+
+    with patch.object(cache, "touch", side_effect=remove_then_touch):
+        _submit(session_id)
+
+    assert not [key for key in cache._cache if "webauth:session:" in key]
+    assert _session(session_id) is None
+
+
+def test_an_approval_that_races_a_denial_withdraws():
+    session_id, poll_secret = _open()
+    cache.add(f"webauth:denied:{session_id}", 1, 600)
+
+    with patch("api.utils.webauth._require_pending"):
+        result = _submit(session_id)
+
+    _error(result, DENIED, "WEBAUTH_DENIED")
+    assert cache.get(f"webauth:payload:{session_id}") is None
+    assert _poll(session_id, poll_secret) == ("denied", None)
+
+
+def test_a_denial_that_races_an_approval_withdraws():
+    session_id, poll_secret = _open()
+    _submit(session_id)
+
+    with patch("api.utils.webauth._require_pending"):
+        result = _deny(session_id)
+
+    _error(result, ALREADY_APPROVED, "WEBAUTH_ALREADY_APPROVED")
+    assert cache.get(f"webauth:denied:{session_id}") is None
+    assert _poll(session_id, poll_secret)[0] == "complete"
+
+
+def test_a_request_with_both_marks_is_shown_as_pending():
+    """Only while an approval and a denial are racing; one is about to go."""
+    session_id, poll_secret = _open()
+    cache.set(f"webauth:payload:{session_id}", wrapped_payload(), 60)
+    cache.set(f"webauth:denied:{session_id}", 1, 60)
+
+    assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+def test_submit_needs_a_signed_in_user():
+    session_id, poll_secret = _open()
+
+    result = _submit(session_id, user=SIGNED_OUT)
+
+    assert result.errors[0].message == "Authentication required"
+    assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+def test_submit_checks_sign_in_without_the_middleware_too():
+    session_id, poll_secret = _open()
+    request = SimpleNamespace(user=SIGNED_OUT, META={})
+
+    result = schema.execute(
+        SUBMIT,
+        variable_values={"id": session_id, "payload": wrapped_payload(), "key": SESSION_KEY},
+        context_value=request,
+    )
+    denied = schema.execute(
+        DENY, variable_values={"id": session_id, "key": SESSION_KEY}, context_value=request
+    )
+
+    assert result.errors[0].message == "Authentication required"
+    assert denied.errors[0].message == "Authentication required"
+    assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+# -- the payload ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"pss": sealed()},
+        {"pss": sealed(), "email": sealed("b")},
+        {"pss": sealed(), "pinned": False},
+        {"pss": sealed(), "pinned": True, "lifetime": 0},
+        {"pss": sealed(), "lifetime": 60},
+        {"pss": sealed(), "lifetime": 86400},
+        {"pss": sealed(), "lifetime": 315360000},
+        {"pss": sealed("A"), "email": sealed("F")},
+        {"pss": sealed(body=b"x")},
+        {"pss": sealed(body=b"xy")},
+    ],
+)
+def test_a_payload_in_the_expected_form_is_accepted(payload):
+    session_id, poll_secret = _open()
+
+    assert _submit(session_id, json.dumps(payload)).errors is None
+    assert json.loads(_poll(session_id, poll_secret)[1]) == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "",
+        "not json",
+        "[]",
+        '"text"',
+        "null",
+        "12",
+        "{}",
+        json.dumps({"email": sealed()}),
+        json.dumps({"pss": ""}),
+        json.dumps({"pss": None}),
+        json.dumps({"pss": 12}),
+        json.dumps({"pss": [sealed()]}),
+        json.dumps({"pss": "plain token"}),
+        json.dumps({"pss": "pss_user:v1:abc"}),
+        json.dumps({"pss": "ph:v2:" + "a" * 64 + ":Zm9v"}),
+        json.dumps({"pss": "ph:v1:" + "a" * 63 + ":Zm9v"}),
+        json.dumps({"pss": "ph:v1:" + "g" * 64 + ":Zm9v"}),
+        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":"}),
+        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":not base64!"}),
+        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":Zm9"}),
+        json.dumps({"pss": sealed() + "\n"}),
+        json.dumps({"pss": sealed() + ":more"}),
+        json.dumps({"pss": " " + sealed()}),
+        json.dumps({"pss": sealed(), "email": ""}),
+        json.dumps({"pss": sealed(), "email": "nimish@example.com"}),
+        json.dumps({"pss": sealed(), "pinned": "true"}),
+        json.dumps({"pss": sealed(), "pinned": 1}),
+        json.dumps({"pss": sealed(), "lifetime": 59}),
+        json.dumps({"pss": sealed(), "lifetime": 1}),
+        json.dumps({"pss": sealed(), "lifetime": -1}),
+        json.dumps({"pss": sealed(), "lifetime": 315360001}),
+        json.dumps({"pss": sealed(), "lifetime": 3600.0}),
+        json.dumps({"pss": sealed(), "lifetime": "3600"}),
+        json.dumps({"pss": sealed(), "lifetime": True}),
+        json.dumps({"pss": sealed(), "token": "pss_user:v1:abc"}),
+        json.dumps({"pss": sealed(), "cliPublicKey": "ab" * 32}),
+        json.dumps({"pss": sealed(), "status": "complete"}),
+        '{"pss": "%s", "lifetime": NaN}' % sealed(),
+        "[" * 3000 + "]" * 3000,
+    ],
+)
+def test_a_payload_in_any_other_form_is_refused(payload):
+    session_id, poll_secret = _open()
+
+    _error(_submit(session_id, payload), PAYLOAD_NOT_VALID, "WEBAUTH_PAYLOAD_INVALID")
+
+    assert _poll(session_id, poll_secret) == ("pending", None)
+    # A refused payload does not use up the request.
+    assert _submit(session_id).errors is None
+
+
+def test_an_optional_field_given_as_null_is_left_out():
+    """What a page sends when it has no email to seal, as for a service
+    account or an Agent."""
+    session_id, poll_secret = _open()
+    payload = json.dumps(
+        {"pss": sealed(), "email": None, "pinned": None, "lifetime": None}
+    )
+
+    assert _submit(session_id, payload).errors is None
+
+    assert json.loads(_poll(session_id, poll_secret)[1]) == {"pss": sealed()}
+
+
+def _payload_of_size(size):
+    payload = {"pss": sealed(body=b"")}
+    base = len(json.dumps(payload))
+    # Three bytes of sealed value are four characters of base64.
+    payload = {"pss": sealed(body=b"x" * (((size - base) // 4) * 3))}
+    text = json.dumps(payload)
+    return text + " " * (size - len(text))
+
+
+def test_a_payload_of_8192_bytes_is_accepted():
+    session_id, _ = _open()
+    payload = _payload_of_size(8192)
+
+    assert len(payload.encode()) == 8192
+    assert _submit(session_id, payload).errors is None
+
+
+def test_a_payload_over_8192_bytes_is_refused():
+    session_id, _ = _open()
+    payload = _payload_of_size(8193)
+
+    assert len(payload.encode()) == 8193
+    _error(_submit(session_id, payload), PAYLOAD_NOT_VALID, "WEBAUTH_PAYLOAD_INVALID")
+
+
+def test_the_size_cap_counts_bytes_not_characters():
+    session_id, _ = _open()
+    payload = json.dumps({"pss": sealed()}) + " " * 4090
+
+    assert len(payload) < 8192 < len(payload.encode())
+    _error(_submit(session_id, payload), PAYLOAD_NOT_VALID, "WEBAUTH_PAYLOAD_INVALID")
+
+
+def test_the_payload_is_written_out_again_before_it_is_kept():
+    """Exactly the checked fields reach the CLI: no repeated keys, nothing
+    hidden in the spacing."""
+    session_id, poll_secret = _open()
+    first, last = sealed("1"), sealed("2")
+    payload = '\n{ "pss" : "%s",\t"pinned":true , "pss": "%s" }  ' % (first, last)
+
+    assert _submit(session_id, payload).errors is None
+
+    _, stored = _poll(session_id, poll_secret)
+    assert stored == json.dumps({"pss": last, "pinned": True}, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------------------
+# denyWebAuthSession
+# ---------------------------------------------------------------------------
+
+
+def test_a_denied_request_tells_the_cli():
+    session_id, poll_secret = _open()
+
+    result = _deny(session_id)
+
+    assert result.errors is None
+    assert result.data == {"denyWebAuthSession": {"ok": True}}
+    assert _poll(session_id, poll_secret) == ("denied", None)
+
+
+def test_a_request_can_be_denied_once():
+    session_id, _ = _open()
+
+    assert _deny(session_id).errors is None
+
+    _error(_deny(session_id), DENIED, "WEBAUTH_DENIED")
+
+
+def test_two_denials_at_once_keep_only_the_first():
+    session_id, _ = _open()
+
+    with patch("api.utils.webauth._require_pending"):
+        assert _deny(session_id).errors is None
+        late = _deny(session_id)
+
+    _error(late, DENIED, "WEBAUTH_DENIED")
+
+
+def test_an_approved_request_cannot_be_denied():
+    session_id, poll_secret = _open()
+    _submit(session_id)
+
+    _error(_deny(session_id), ALREADY_APPROVED, "WEBAUTH_ALREADY_APPROVED")
+
+    assert _poll(session_id, poll_secret)[0] == "complete"
+
+
+def test_a_denial_lasts_as_long_as_the_request(clock):
+    session_id, poll_secret = _open()
+    clock.advance(100)
+
+    _deny(session_id)
+
+    assert _ttl(f"webauth:denied:{session_id}") == pytest.approx(500, abs=5)
+    clock.advance(499)
+    assert _poll(session_id, poll_secret) == ("denied", None)
+    clock.advance(1)
+    assert webauth.session_for_poll(session_id, poll_secret) is None
+
+
+def test_deny_needs_a_signed_in_user():
+    session_id, poll_secret = _open()
+
+    result = _deny(session_id, user=SIGNED_OUT)
+
+    assert result.errors[0].message == "Authentication required"
+    assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+# ---------------------------------------------------------------------------
+# Through the HTTP endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_the_graphql_endpoint_refuses_a_signed_out_browser():
+    from django.test import Client
+
+    session_id, poll_secret = _open()
+
+    for document, variables in (
+        (SESSION_QUERY, {"id": session_id}),
+        (SUBMIT, {"id": session_id, "payload": wrapped_payload(), "key": SESSION_KEY}),
+        (DENY, {"id": session_id, "key": SESSION_KEY}),
+    ):
+        response = Client().post(
+            "/graphql/",
+            data=json.dumps({"query": document, "variables": variables}),
+            content_type="application/json",
+        )
+        assert response.status_code == 403
+        assert b"webAuthSession" not in response.content
+
+    assert _poll(session_id, poll_secret) == ("pending", None)

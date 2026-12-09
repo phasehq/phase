@@ -65,6 +65,7 @@ from backend.graphene.types import (
     SecretType,
     UserTokenType,
 )
+from backend.graphene.mutations.webauth import create_token, session_for_pin
 from datetime import datetime, timezone as dt_timezone
 
 
@@ -938,13 +939,27 @@ class CreateUserTokenMutation(graphene.Mutation):
         token = graphene.String(required=True)
         wrapped_key_share = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
 
     ok = graphene.Boolean()
     user_token = graphene.Field(UserTokenType)
 
     @classmethod
     def mutate(
-        cls, root, info, org_id, name, identity_key, token, wrapped_key_share, expiry
+        cls,
+        root,
+        info,
+        org_id,
+        name,
+        identity_key,
+        token,
+        wrapped_key_share,
+        expiry,
+        pin_session_id=None,
+        pin_session_key=None,
     ):
         user = info.context.user
         if user_is_org_member(user.userId, org_id):
@@ -952,12 +967,19 @@ class CreateUserTokenMutation(graphene.Mutation):
                 organisation_id=org_id, user_id=user.userId, deleted_at=None
             )
 
+            # Raises when a pin was asked for and cannot be made: no token then.
+            pin_session = session_for_pin(pin_session_id, pin_session_key)
+
             if expiry is not None:
                 expires_at = datetime.fromtimestamp(expiry / 1000, tz=dt_timezone.utc)
             else:
                 expires_at = None
 
-            user_token = UserToken.objects.create(
+            user_token = create_token(
+                UserToken,
+                pin_session,
+                org_member.organisation,
+                org_member,
                 user=org_member,
                 name=name,
                 identity_key=identity_key,

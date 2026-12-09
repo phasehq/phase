@@ -119,30 +119,39 @@ def get_service_account_token(auth_token):
         return ServiceAccountToken.objects.get(token=token_value)
 
 
-def token_is_expired_or_deleted(auth_token):
+def get_live_token(auth_token):
+    """The personal access token or service account token a bearer value
+    names, or None when the value is malformed, names another kind of token,
+    or the token is unknown, deleted or expired.
+
+    The token's device comes back in the same query, so checking whether the
+    token is pinned costs no extra one.
+    """
     token_type, token_value = _parse_auth_token(auth_token)
     if not token_type or not token_value:
-        return True
+        return None
 
-    token = None
     if token_type == "User":
-        try:
-            token = UserToken.objects.get(token=token_value)
-        except UserToken.DoesNotExist:
-            return True
-
+        model = UserToken
     elif token_type == "ServiceAccount":
-        try:
-            token = ServiceAccountToken.objects.get(token=token_value)
-        except ServiceAccountToken.DoesNotExist:
-            return True
+        model = ServiceAccountToken
+    else:
+        return None
 
-    if token is None:
-        return True
+    try:
+        token = model.objects.select_related("device").get(token=token_value)
+    except model.DoesNotExist:
+        return None
 
-    return token.deleted_at is not None or (
+    if token.deleted_at is not None or (
         token.expires_at is not None and token.expires_at <= timezone.now()
-    )
+    ):
+        return None
+    return token
+
+
+def token_is_expired_or_deleted(auth_token):
+    return get_live_token(auth_token) is None
 
 
 def validate_text_field(value, field_name, max_length=None, required=True):

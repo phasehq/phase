@@ -839,6 +839,43 @@ class ServiceToken(models.Model):
     expires_at = models.DateTimeField(null=True)
 
 
+class Device(models.Model):
+    """A machine's signing key, as the Phase CLI reported it when it logged in.
+
+    A token that points to a device is accepted only with a proof signed by
+    that key. Everything except the public key is what the CLI said about the
+    machine: it helps people recognise it and is not checked.
+    """
+
+    id = models.TextField(default=uuid4, primary_key=True, editable=False)
+    organisation = models.ForeignKey(
+        Organisation, on_delete=models.CASCADE, related_name="devices"
+    )
+    name = models.CharField(max_length=64)
+    kind = models.CharField(max_length=16, blank=True, default="")
+    model = models.CharField(max_length=64, blank=True, default="")
+    chip = models.CharField(max_length=64, blank=True, default="")
+    os = models.CharField(max_length=32, blank=True, default="")
+    os_version = models.CharField(max_length=64, blank=True, default="")
+    # "secure_enclave" or "software"
+    key_kind = models.CharField(max_length=32)
+    # Lowercase hex of the uncompressed P-256 point (04 || X || Y).
+    public_key = models.CharField(max_length=130)
+    created_by = models.ForeignKey(
+        OrganisationMember, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organisation", "public_key"],
+                name="unique_device_key_per_org",
+            )
+        ]
+
+
 class ServiceAccountToken(models.Model):
     id = models.TextField(default=uuid4, primary_key=True, editable=False)
     service_account = models.ForeignKey(ServiceAccount, on_delete=models.CASCADE)
@@ -846,6 +883,15 @@ class ServiceAccountToken(models.Model):
     identity_key = models.CharField(max_length=256)
     token = models.CharField(max_length=64)
     wrapped_key_share = models.CharField(max_length=406)
+    # Set only when the token is made from an approved CLI login that asked to
+    # be pinned. RESTRICT: deleting a device must never quietly unpin a token.
+    device = models.ForeignKey(
+        Device,
+        null=True,
+        blank=True,
+        on_delete=models.RESTRICT,
+        related_name="service_account_tokens",
+    )
     # SET_NULL: tokens power live workloads — deleting their creator's
     # account must not revoke them.
     created_by = models.ForeignKey(
@@ -909,6 +955,15 @@ class UserToken(models.Model):
     identity_key = models.CharField(max_length=256)
     token = models.CharField(max_length=64)
     wrapped_key_share = models.CharField(max_length=406)
+    # Set only when the token is made from an approved CLI login that asked to
+    # be pinned. RESTRICT: deleting a device must never quietly unpin a token.
+    device = models.ForeignKey(
+        Device,
+        null=True,
+        blank=True,
+        on_delete=models.RESTRICT,
+        related_name="user_tokens",
+    )
     created_at = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
     deleted_at = models.DateTimeField(blank=True, null=True)
