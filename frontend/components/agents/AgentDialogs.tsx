@@ -63,19 +63,19 @@ const TOKEN_EXPIRY_PRESETS: Array<{ value: string; label: string; seconds?: numb
   { value: 'custom', label: 'Custom' },
 ]
 
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'The operation could not be completed'
-
 const showError = (error: unknown) =>
   toastUnhandledError(error, 'The operation could not be completed')
 
 const AUTH_COMMAND = 'phase auth --mode token'
+// Opens a login to approve in the browser, with Agent already chosen there
+const AGENT_SIGN_IN_COMMAND = 'phase auth --token-type agent'
 
 // The copied command names this instance, so the CLI skips asking for it.
-const authCommandForThisInstance = () => {
+const forThisInstance = (command: string) => {
   const host = getHostname()
-  return host ? `PHASE_HOST=${host} ${AUTH_COMMAND}` : AUTH_COMMAND
+  return host ? `PHASE_HOST=${host} ${command}` : command
 }
+const authCommandForThisInstance = () => forThisInstance(AUTH_COMMAND)
 
 const CLI_HARNESS_FLAGS: Record<string, string> = {
   claude_code: 'claude-code',
@@ -202,6 +202,74 @@ function AgentTokenReveal({
   )
 }
 
+function SetupStep({ number, children }: { number: number; children: React.ReactNode }) {
+  return (
+    <li className="flex gap-2.5">
+      <span className="font-semibold text-emerald-600 dark:text-emerald-400">{number}.</span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </li>
+  )
+}
+
+function SetupCommand({
+  command,
+  copyValue,
+  title,
+}: {
+  command: string
+  /** What is copied, when it says more than what is shown. */
+  copyValue?: string
+  title: string
+}) {
+  return (
+    <div className="mt-2 flex min-w-0 items-center justify-between gap-3 rounded-lg bg-zinc-950 px-3 py-2 text-zinc-100">
+      <code className="min-w-0 overflow-x-auto font-mono text-xs">{command}</code>
+      <CopyButton value={copyValue ?? command} buttonVariant="secondary" title={title} />
+    </div>
+  )
+}
+
+/**
+ * Setting up a new Agent's machine: the CLI opens a login, which is approved in the browser as
+ * this Agent. No token is shown or pasted.
+ */
+function AgentSignInSteps({ agentName, harnessType }: { agentName: string; harnessType?: string }) {
+  const enableCommand = aiEnableCommand(harnessType)
+  const harness = harnessType ? agentHarnessMeta(harnessType) : null
+
+  return (
+    <div className="rounded-xl border border-neutral-500/20 bg-neutral-500/5 p-3">
+      <h4 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Initial setup</h4>
+      <ol className="mt-3 space-y-3 text-xs text-neutral-600 dark:text-neutral-400">
+        <SetupStep number={1}>
+          Open a terminal on the machine where your Agent harness runs.
+        </SetupStep>
+        <SetupStep number={2}>
+          <span>Sign the Phase CLI in:</span>
+          <SetupCommand
+            command={AGENT_SIGN_IN_COMMAND}
+            copyValue={forThisInstance(AGENT_SIGN_IN_COMMAND)}
+            title="Copy sign-in command"
+          />
+          <p className="mt-2">
+            It prints a link. Open it, choose{' '}
+            <span className="font-medium text-zinc-900 dark:text-zinc-100">{agentName}</span> and
+            approve.
+          </p>
+        </SetupStep>
+        <SetupStep number={3}>
+          <span>
+            {harness && harness.value !== 'other'
+              ? `Install the Phase skill for ${harness.label}:`
+              : 'Select your Agent harness and install the Phase skill:'}
+          </span>
+          <SetupCommand command={enableCommand} title="Copy AI enable command" />
+        </SetupStep>
+      </ol>
+    </div>
+  )
+}
+
 /** Upgrade prompt shown in place of a create button once the plan's limit is reached. */
 function PlanLimitUpsell({
   plan,
@@ -251,24 +319,12 @@ export function CreateAgentDialog({
   const dialogRef = useRef<DialogHandle>(null)
   const [name, setName] = useState(generateAgentName)
   const [harnessType, setHarnessType] = useState('')
-  const [createdAgent, setCreatedAgent] = useState<{
-    id: string
-    name: string
-    workflowName: string
-    token?: string
-  } | null>(null)
-  const [tokenCopied, setTokenCopied] = useState(false)
-  // The setup token is shown once, so the dialog stays until it is copied.
-  const awaitingCopy = !!createdAgent?.token && !tokenCopied
+  const [createdAgent, setCreatedAgent] = useState<{ id: string; name: string } | null>(null)
   const client = useApolloClient()
   const [createAgent, { loading }] = useMutation(CreateAgentOp)
-  const [mintInitialToken, { loading: minting, reset: resetInitialToken }] =
-    useMutation(MintAgentTokenOp)
   const selectedHarness = harnessType ? agentHarnessMeta(harnessType) : null
   const SelectedHarnessIcon = selectedHarness?.Icon
-  const dialogTitle = createdAgent
-    ? `Agent identity for ${createdAgent.name}'s ${createdAgent.workflowName} workflow`
-    : 'Create AI Agent'
+  const dialogTitle = createdAgent ? `Set up ${createdAgent.name}` : 'Create AI Agent'
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -285,29 +341,8 @@ export function CreateAgentDialog({
       if (!created?.agent.id || !created.defaultWorkflow.id) {
         throw new Error('The Agent was created without its default Workflow')
       }
-      let initialToken: string | undefined
-      try {
-        const tokenResult = await mintInitialToken({
-          variables: {
-            agentId: created.agent.id,
-            workflowId: created.defaultWorkflow.id,
-            name: 'Initial setup',
-            expiresAt: null,
-          },
-          refetchQueries: ['GetAgentDetail'],
-        })
-        initialToken = tokenResult.data?.mintAgentToken?.minted.fullToken
-      } catch (tokenError) {
-        toast.error(
-          `Agent created, but its setup token could not be generated: ${errorMessage(tokenError)}`
-        )
-      }
-      setCreatedAgent({
-        id: created.agent.id,
-        name: created.agent.name,
-        workflowName: created.defaultWorkflow.name,
-        token: initialToken,
-      })
+      // No token is made here: the CLI's login is approved in the browser as this Agent
+      setCreatedAgent({ id: created.agent.id, name: created.agent.name })
       toast.success('AI Agent created')
     } catch (error) {
       showError(error)
@@ -315,7 +350,7 @@ export function CreateAgentDialog({
   }
 
   // The plan is refetched only when the dialog closes, so a created Agent's
-  // one-time token stays on screen even when it used the last slot.
+  // setup steps stay on screen even when it used the last slot.
   if (atAgentLimit && !createdAgent)
     return <PlanLimitUpsell plan={organisation?.plan} label="Create Agent" noun="Agents" />
 
@@ -340,7 +375,6 @@ export function CreateAgentDialog({
         </div>
       }
       size="md"
-      dismissible={!awaitingCopy}
       buttonContent="Create Agent"
       buttonProps={{ icon: FaPlus }}
       onClose={() => {
@@ -348,13 +382,11 @@ export function CreateAgentDialog({
         // a fresh form after the Agent creation flow has completed.
         if (createdAgent) {
           setCreatedAgent(null)
-          setTokenCopied(false)
-          resetInitialToken()
           setName(generateAgentName())
           setHarnessType('')
           // Refresh the inventory only now: an earlier refetch swaps the page
           // out of its empty state and unmounts this dialog, which would hide
-          // the one-time token reveal before it was read.
+          // the setup steps before they were read.
           client
             .refetchQueries({ include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'] })
             .catch(() => undefined)
@@ -363,32 +395,15 @@ export function CreateAgentDialog({
     >
       {createdAgent ? (
         <div className="space-y-4 pt-4">
-          {createdAgent.token ? (
-            <AgentTokenReveal
-              token={createdAgent.token}
-              harnessType={harnessType}
-              onCopied={() => setTokenCopied(true)}
-              footer={
-                <p className="text-xs text-neutral-500">
-                  This setup token never expires. Revoke it from the Agent&apos;s Tokens tab when
-                  you no longer need it.
-                </p>
-              }
-            />
-          ) : (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
-              The Agent was created without a setup token. Open its detail page to generate one.
-            </div>
-          )}
+          <AgentSignInSteps agentName={createdAgent.name} harnessType={harnessType} />
+          <p className="text-xs text-neutral-500">
+            To paste a token instead, generate one from the Agent&apos;s Tokens tab.
+          </p>
           <div className="flex items-center justify-end gap-3">
-            {awaitingCopy && (
-              <p className="text-2xs text-neutral-500">Copy the token to continue.</p>
-            )}
             <Button
               type="button"
               icon={FaArrowRight}
               iconPosition="right"
-              disabled={awaitingCopy}
               onClick={() => {
                 const agentId = createdAgent.id
                 dialogRef.current?.closeModal()
@@ -417,7 +432,7 @@ export function CreateAgentDialog({
             <Button
               type="submit"
               icon={FaPlus}
-              isLoading={loading || minting}
+              isLoading={loading}
               disabled={!name.trim() || !harnessType}
             >
               Create
