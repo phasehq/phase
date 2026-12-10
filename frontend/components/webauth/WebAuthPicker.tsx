@@ -10,7 +10,7 @@ import {
 import clsx from 'clsx'
 import { ReactNode, useState } from 'react'
 import { FaCheck, FaChevronDown, FaExternalLinkAlt, FaLevelDownAlt, FaSearch } from 'react-icons/fa'
-import { EnterHint, Kbd } from '@/components/syncing/SyncPathInput'
+import { Kbd } from '@/components/syncing/SyncPathInput'
 
 export type WebAuthPickerOption = {
   value: string
@@ -86,8 +86,9 @@ export function WebAuthPicker({
               id={id}
               aria-required={required}
               className={clsx(
-                // As tall as the other fields of the card, so swapping one for another moves nothing
-                'h-10 w-full !pl-9 !pr-8 text-sm',
+                // As tall as the other fields of the card, so swapping one for another moves nothing.
+                // A long name is cut off with an ellipsis, never run under the chevron.
+                'h-10 w-full truncate !pl-9 !pr-8 text-sm',
                 disabled && 'cursor-not-allowed opacity-60'
               )}
               displayValue={(chosen: string) =>
@@ -115,12 +116,13 @@ export function WebAuthPicker({
             </ComboboxButton>
           </div>
 
-          {/* Anchored in a portal so the card never clips it, and it stays in the viewport */}
+          {/* Anchored in a portal so the card never clips it, and it stays in the viewport. As
+              wide as its field and no wider, so it never covers the field beside it. */}
           <ComboboxOptions
             anchor={{ to: 'bottom start', gap: 4, padding: 16 }}
             transition
             className={clsx(
-              'z-50 flex w-[var(--input-width)] min-w-[min(20rem,calc(100vw-2rem))] flex-col',
+              'z-50 flex w-[var(--input-width)] flex-col',
               'overflow-hidden',
               'rounded-md bg-zinc-200 shadow-2xl ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800',
               'text-black focus:outline-none dark:text-white',
@@ -190,7 +192,6 @@ export function WebAuthPicker({
                         <FaExternalLinkAlt aria-hidden="true" className="text-2xs" />
                       </a>
                     )}
-                    {!option.disabled && <EnterHint />}
                   </div>
                 </ComboboxOption>
               ))}
@@ -200,7 +201,7 @@ export function WebAuthPicker({
               )}
             </div>
 
-            <div className="hidden items-center gap-3 border-t border-neutral-500/20 px-3 py-1.5 text-2xs text-neutral-500 sm:flex">
+            <div className="hidden flex-wrap items-center gap-x-3 gap-y-1 border-t border-neutral-500/20 px-3 py-1.5 text-2xs text-neutral-500 sm:flex">
               <span className="flex items-center gap-1">
                 <Kbd>↑</Kbd>
                 <Kbd>↓</Kbd> navigate

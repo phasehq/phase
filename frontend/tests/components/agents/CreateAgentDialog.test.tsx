@@ -336,6 +336,87 @@ describe('CreateAgentDialog', () => {
     ).toBe('true')
   })
 
+  describe('opened from another screen that carries on with the new Agent', () => {
+    const open = jest.fn()
+    const renderInline = async (onCreated: jest.Mock, initialHarness = 'claude_code') => {
+      await act(async () => {
+        root.render(
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              open('outer form submitted')
+            }}
+          >
+            <CreateAgentDialog
+              organisationId="org-1"
+              setupSteps={false}
+              initialHarness={initialHarness}
+              onCreated={onCreated}
+            >
+              {(openDialog) => (
+                <button type="button" data-testid="own-control" onClick={openDialog}>
+                  New Agent
+                </button>
+              )}
+            </CreateAgentDialog>
+          </form>
+        )
+      })
+    }
+
+    beforeEach(() => open.mockClear())
+
+    test("shows the caller's own control and no button of its own", async () => {
+      await renderInline(jest.fn())
+      expect(container.querySelector('[data-testid="own-control"]')).not.toBeNull()
+      expect(
+        Array.from(container.querySelectorAll('button')).some(
+          (button) => button.textContent === 'Create Agent'
+        )
+      ).toBe(false)
+    })
+
+    test('opens on the harness it was given', async () => {
+      await renderInline(jest.fn(), 'codex')
+      expect(container.querySelector('[aria-label="Codex harness"]')).not.toBeNull()
+    })
+
+    test('creates, refreshes the lists, then hands over the Agent and its Workflow', async () => {
+      const onCreated = jest.fn()
+      const order: string[] = []
+      refetchQueries.mockImplementation(async () => {
+        order.push('refetched')
+      })
+      onCreated.mockImplementation(() => order.push('handed over'))
+      await renderInline(onCreated)
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('form form button[type="submit"]')!.click()
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(createAgent).toHaveBeenCalledWith({
+        variables: {
+          organisationId: 'org-1',
+          name: 'amber-cobalt-forest',
+          defaultWorkflowName: 'Default',
+          harnessType: 'claude_code',
+        },
+      })
+      expect(refetchQueries).toHaveBeenCalledWith({
+        include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
+      })
+      expect(onCreated).toHaveBeenCalledWith('agent-1', 'workflow-1')
+      expect(order).toEqual(['refetched', 'handed over'])
+      // No setup steps, and the form it was opened from is not submitted
+      expect(container.textContent).not.toContain('phase auth')
+      expect(open).not.toHaveBeenCalled()
+      expect(mintInitialToken).not.toHaveBeenCalled()
+    })
+  })
+
   test('copies the auth command with this instance as PHASE_HOST', async () => {
     const writeText = jest.fn().mockResolvedValue(undefined)
     Object.defineProperty(window.navigator, 'clipboard', {

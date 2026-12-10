@@ -304,9 +304,23 @@ function PlanLimitUpsell({
 export function CreateAgentDialog({
   organisationId,
   onCreated,
+  setupSteps = true,
+  initialHarness = '',
+  children,
 }: {
   organisationId: string
-  onCreated?: (agentId: string) => void
+  /** With the new Agent's id and the id of its Default Workflow. */
+  onCreated?: (agentId: string, workflowId: string) => void
+  /**
+   * Whether the dialog goes on to the steps that sign a machine in as the new Agent. Off where
+   * that is already under way, such as approving a CLI login: the dialog then closes as soon as
+   * the Agent exists.
+   */
+  setupSteps?: boolean
+  /** The harness the form opens on, when the caller knows the AI tool. */
+  initialHarness?: string
+  /** Renders the caller's own control that opens the dialog, in place of the button. */
+  children?: (open: () => void) => React.ReactNode
 }) {
   const { activeOrganisation: organisation } = useContext(organisationContext)
   const { data: planData } = useQuery(GetOrganisationPlan, {
@@ -318,8 +332,9 @@ export function CreateAgentDialog({
     typeof maxAgents === 'number' && (planData?.organisationPlan?.agentCount ?? 0) >= maxAgents
   const dialogRef = useRef<DialogHandle>(null)
   const [name, setName] = useState(generateAgentName)
-  const [harnessType, setHarnessType] = useState('')
+  const [harnessType, setHarnessType] = useState(initialHarness)
   const [createdAgent, setCreatedAgent] = useState<{ id: string; name: string } | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const client = useApolloClient()
   const [createAgent, { loading }] = useMutation(CreateAgentOp)
   const selectedHarness = harnessType ? agentHarnessMeta(harnessType) : null
@@ -328,6 +343,8 @@ export function CreateAgentDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    // The dialog can be opened from inside another form, whose submit this must not become
+    event.stopPropagation()
     try {
       const result = await createAgent({
         variables: {
@@ -341,10 +358,25 @@ export function CreateAgentDialog({
       if (!created?.agent.id || !created.defaultWorkflow.id) {
         throw new Error('The Agent was created without its default Workflow')
       }
+      toast.success('AI Agent created')
+      if (!setupSteps) {
+        // The caller carries on with the new Agent, so its lists hold it before the dialog
+        // closes
+        setRefreshing(true)
+        await client
+          .refetchQueries({ include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'] })
+          .catch(() => undefined)
+        setRefreshing(false)
+        setName(generateAgentName())
+        setHarnessType(initialHarness)
+        dialogRef.current?.closeModal()
+        onCreated?.(created.agent.id, created.defaultWorkflow.id)
+        return
+      }
       // No token is made here: the CLI's login is approved in the browser as this Agent
       setCreatedAgent({ id: created.agent.id, name: created.agent.name })
-      toast.success('AI Agent created')
     } catch (error) {
+      setRefreshing(false)
       showError(error)
     }
   }
@@ -355,92 +387,96 @@ export function CreateAgentDialog({
     return <PlanLimitUpsell plan={organisation?.plan} label="Create Agent" noun="Agents" />
 
   return (
-    <GenericDialog
-      ref={dialogRef}
-      title={dialogTitle}
-      dialogTitle={
-        <div className="flex min-w-0 items-center gap-2.5">
-          {SelectedHarnessIcon && selectedHarness && (
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-neutral-500/20 bg-neutral-500/5">
-              <SelectedHarnessIcon
-                role="img"
-                aria-label={`${selectedHarness.label} harness`}
-                className={`size-[18px] ${selectedHarness.iconClass}`}
-              />
-            </span>
-          )}
-          <h3 className="break-words text-sm font-medium leading-6 text-zinc-800 dark:text-zinc-200">
-            {dialogTitle}
-          </h3>
-        </div>
-      }
-      size="md"
-      buttonContent="Create Agent"
-      buttonProps={{ icon: FaPlus }}
-      onClose={() => {
-        // Keep an unfinished draft when the dialog is dismissed. Only prepare
-        // a fresh form after the Agent creation flow has completed.
-        if (createdAgent) {
-          setCreatedAgent(null)
-          setName(generateAgentName())
-          setHarnessType('')
-          // Refresh the inventory only now: an earlier refetch swaps the page
-          // out of its empty state and unmounts this dialog, which would hide
-          // the setup steps before they were read.
-          client
-            .refetchQueries({ include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'] })
-            .catch(() => undefined)
+    <>
+      {children?.(() => dialogRef.current?.openModal())}
+      <GenericDialog
+        ref={dialogRef}
+        title={dialogTitle}
+        dialogTitle={
+          <div className="flex min-w-0 items-center gap-2.5">
+            {SelectedHarnessIcon && selectedHarness && (
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-neutral-500/20 bg-neutral-500/5">
+                <SelectedHarnessIcon
+                  role="img"
+                  aria-label={`${selectedHarness.label} harness`}
+                  className={`size-[18px] ${selectedHarness.iconClass}`}
+                />
+              </span>
+            )}
+            <h3 className="break-words text-sm font-medium leading-6 text-zinc-800 dark:text-zinc-200">
+              {dialogTitle}
+            </h3>
+          </div>
         }
-      }}
-    >
-      {createdAgent ? (
-        <div className="space-y-4 pt-4">
-          <AgentSignInSteps agentName={createdAgent.name} harnessType={harnessType} />
-          <p className="text-xs text-neutral-500">
-            To paste a token instead, generate one from the Agent&apos;s Tokens tab.
-          </p>
-          <div className="flex items-center justify-end gap-3">
-            <Button
-              type="button"
-              icon={FaArrowRight}
-              iconPosition="right"
-              onClick={() => {
-                const agentId = createdAgent.id
-                dialogRef.current?.closeModal()
-                onCreated?.(agentId)
-              }}
-            >
-              Continue to Agent
-            </Button>
+        size="md"
+        buttonContent={children ? undefined : 'Create Agent'}
+        buttonProps={{ icon: FaPlus }}
+        onClose={() => {
+          // Keep an unfinished draft when the dialog is dismissed. Only prepare
+          // a fresh form after the Agent creation flow has completed.
+          if (createdAgent) {
+            setCreatedAgent(null)
+            setName(generateAgentName())
+            setHarnessType('')
+            // Refresh the inventory only now: an earlier refetch swaps the page
+            // out of its empty state and unmounts this dialog, which would hide
+            // the setup steps before they were read.
+            client
+              .refetchQueries({ include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'] })
+              .catch(() => undefined)
+          }
+        }}
+      >
+        {createdAgent ? (
+          <div className="space-y-4 pt-4">
+            <AgentSignInSteps agentName={createdAgent.name} harnessType={harnessType} />
+            <p className="text-xs text-neutral-500">
+              To paste a token instead, generate one from the Agent&apos;s Tokens tab.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <Button
+                type="button"
+                icon={FaArrowRight}
+                iconPosition="right"
+                onClick={() => {
+                  const agentId = createdAgent.id
+                  dialogRef.current?.closeModal()
+                  // The steps name the Agent only: its page lists the Workflow
+                  onCreated?.(agentId, '')
+                }}
+              >
+                Continue to Agent
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : (
-        <form onSubmit={submit} className="space-y-4 pt-4">
-          <Input
-            id="agent-name"
-            label="Name"
-            value={name}
-            setValue={setName}
-            required
-            maxLength={64}
-          />
-          <div>
-            <FieldLabel required>Harness</FieldLabel>
-            <AgentHarnessPicker value={harnessType} onChange={setHarnessType} />
-          </div>
-          <div className="flex justify-end pt-2">
-            <Button
-              type="submit"
-              icon={FaPlus}
-              isLoading={loading}
-              disabled={!name.trim() || !harnessType}
-            >
-              Create
-            </Button>
-          </div>
-        </form>
-      )}
-    </GenericDialog>
+        ) : (
+          <form onSubmit={submit} className="space-y-4 pt-4">
+            <Input
+              id="agent-name"
+              label="Name"
+              value={name}
+              setValue={setName}
+              required
+              maxLength={64}
+            />
+            <div>
+              <FieldLabel required>Harness</FieldLabel>
+              <AgentHarnessPicker value={harnessType} onChange={setHarnessType} />
+            </div>
+            <div className="flex justify-end pt-2">
+              <Button
+                type="submit"
+                icon={FaPlus}
+                isLoading={loading || refreshing}
+                disabled={!name.trim() || !harnessType}
+              >
+                Create
+              </Button>
+            </div>
+          </form>
+        )}
+      </GenericDialog>
+    </>
   )
 }
 

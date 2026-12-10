@@ -91,6 +91,20 @@ jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
     <div data-testid="unlock-keyring" data-organisation={organisation.id} />
   ),
 }))
+// The real dialog is tested by itself. This one shows what it was given and, when its control
+// is pressed, answers as the dialog does once an Agent has been made.
+jest.mock('@/components/agents/AgentDialogs', () => ({
+  CreateAgentDialog: ({ children, onCreated, organisationId, setupSteps, initialHarness }: any) => (
+    <span
+      data-testid="create-agent"
+      data-organisation={organisationId}
+      data-setup-steps={String(setupSteps)}
+      data-harness={initialHarness}
+    >
+      {children(() => onCreated('agent-new', 'wf-new'))}
+    </span>
+  ),
+}))
 jest.mock('@/components/common/Avatar', () => ({
   Avatar: ({ user, serviceAccount }: any) => (
     <span data-testid="avatar" data-email={user?.email} data-account={serviceAccount?.name} />
@@ -1398,6 +1412,97 @@ describe('the CLI login approval form', () => {
       const mark = container.querySelector('[data-option-mark="webauth-agent:agent-1"] svg')!
       expect(firstPath(mark.outerHTML)).toBe(await markPath(expected))
       expect(mark.getAttribute('aria-hidden')).toBe('true')
+    })
+
+    describe('making a new Agent from here', () => {
+      const createPermissions = JSON.stringify({
+        permissions: { Agents: ['read', 'create'] },
+        app_permissions: {},
+        agent_permissions: { AgentTokens: ['create'] },
+        global_access: false,
+      })
+      const creator = organisation({
+        role: { name: 'Developer', description: '', color: '', permissions: createPermissions },
+      })
+      const made = {
+        id: 'agent-new',
+        name: 'fresh-agent',
+        harnessType: 'CLAUDE_CODE',
+        status: 'ACTIVE',
+        workflows: [{ id: 'wf-new', name: 'Default' }],
+      }
+      const dialog = () => container.querySelector<HTMLElement>('[data-testid="create-agent"]')
+
+      test('is not offered to a member who may not make Agents', async () => {
+        await mountAsAgent()
+        expect(dialog()).toBeNull()
+        expect(button('New Agent')).toBeUndefined()
+      })
+
+      test('is offered beside the label, for this organisation, with no setup steps', async () => {
+        queries.GetAgents = { agents }
+        await mount({
+          organisations: [creator],
+          session: pendingSession({ requestedType: 'agent' }),
+        })
+        expect(button('New Agent')).toBeTruthy()
+        expect(dialog()!.dataset.organisation).toBe('org-1')
+        expect(dialog()!.dataset.setupSteps).toBe('false')
+        // Opening it does not answer the request
+        expect(button('New Agent').getAttribute('type')).toBe('button')
+      })
+
+      test.each([
+        ['claude-code', 'claude_code'],
+        ['codex', 'codex'],
+        ['opencode', 'opencode'],
+        ['cursor', ''],
+        ['goose', ''],
+        ['', ''],
+      ])('opens on the AI tool the CLI reports: %s', async (aiTool, harness) => {
+        queries.GetAgents = { agents }
+        const session = pendingSession({ requestedType: 'agent' })
+        session.client = { ...session.client, aiTool }
+        await mount({ organisations: [creator], session })
+        expect(dialog()!.dataset.harness).toBe(harness)
+      })
+
+      test('the new Agent and its Workflow are chosen, ready to approve', async () => {
+        queries.GetAgents = { agents: [...agents, made] }
+        await mount({
+          organisations: [creator],
+          session: pendingSession({ requestedType: 'agent' }),
+        })
+        await click(button('New Agent'))
+        expect(byId<HTMLSelectElement>('webauth-agent')!.value).toBe('agent-new')
+        expect(byId<HTMLSelectElement>('webauth-workflow')!.value).toBe('wf-new')
+        expect(button('Approve').disabled).toBe(false)
+        expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+        await approve()
+        expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables).toMatchObject({
+          agentId: 'agent-new',
+          workflowId: 'wf-new',
+        })
+      })
+
+      test('with no Agents yet it is the one thing offered, in the middle', async () => {
+        queries.GetAgents = { agents: [] }
+        await mount({
+          organisations: [creator],
+          session: pendingSession({ requestedType: 'agent' }),
+        })
+        expect(text()).toContain('There are no Agents you can sign in as in this organisation.')
+        expect(button('Create Agent')).toBeTruthy()
+        expect(button('New Agent')).toBeUndefined()
+        expect(byId('webauth-agent')).toBeNull()
+      })
+
+      test('with no Agents and no right to make one, there is only the sentence', async () => {
+        queries.GetAgents = { agents: [] }
+        await mount({ session: pendingSession({ requestedType: 'agent' }) })
+        expect(text()).toContain('There are no Agents you can sign in as in this organisation.')
+        expect(dialog()).toBeNull()
+      })
     })
 
     test('no link to an Agent until one is chosen', async () => {

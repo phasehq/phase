@@ -5,7 +5,14 @@ import { useMutation, useQuery } from '@apollo/client'
 import { RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
 import { useRouter } from 'next/navigation'
-import { FaBuilding, FaCheck, FaCheckCircle, FaExternalLinkAlt, FaTimes } from 'react-icons/fa'
+import {
+  FaBuilding,
+  FaCheck,
+  FaCheckCircle,
+  FaExternalLinkAlt,
+  FaPlus,
+  FaTimes,
+} from 'react-icons/fa'
 import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
@@ -39,6 +46,7 @@ import {
 } from '@/apollo/graphql'
 import UnlockKeyringDialog from '@/components/auth/UnlockKeyringDialog'
 import { agentHarnessMeta, agentHarnessOptions } from '@/components/agents/AgentBrandIcons'
+import { CreateAgentDialog } from '@/components/agents/AgentDialogs'
 import { isAgentActive } from '@/components/agents/AgentEnums'
 import { AgentSelect } from '@/components/agents/AgentSelect'
 import { AgentBadge, agentCardSurface } from '@/components/agents/AgentUI'
@@ -206,6 +214,15 @@ function MarkTile({ children, title }: { children: React.ReactNode; title?: stri
 // service account has.
 const AGENT_MARKS = agentHarnessOptions('').filter((meta) => meta.value !== 'other')
 
+/**
+ * The harness of a new Agent for the AI tool the CLI says it runs under ("claude-code"), or
+ * none when the CLI names no tool or one an Agent is not made for.
+ */
+const harnessForAITool = (aiTool: string | null | undefined): string => {
+  const value = (aiTool ?? '').trim().toLowerCase().replace(/-/g, '_')
+  return AGENT_MARKS.some((meta) => meta.value === value) ? value : ''
+}
+
 /** What a kind of login is, at a glance: a person, a machine, or the AI tools. */
 function KindMarks({
   kind,
@@ -371,6 +388,11 @@ export function WebAuthApproval({
     !!permissions &&
     userHasPermission(permissions, 'Agents', 'read') &&
     userHasPermission(permissions, 'AgentTokens', 'create')
+  // A member who may make Agents can make one here, without leaving the login
+  const canCreateAgents =
+    canMintAgentTokens && !!permissions && userHasPermission(permissions, 'Agents', 'create')
+  // The AI tool the CLI says it runs under, when it is one an Agent can be made for
+  const reportedHarness = harnessForAITool(session.client?.aiTool)
 
   const { data: accountsData, loading: accountsLoading } = useQuery<
     GetWebAuthServiceAccountsQuery,
@@ -441,6 +463,12 @@ export function WebAuthApproval({
   const agent = agents.find((item) => item.id === agentId) ?? null
   const workflows = (agent?.workflows ?? []).flatMap((item) => (item ? [item] : []))
   const workflow = workflows.find((item) => item.id === workflowId) ?? null
+
+  // A new Agent comes back with its Default Workflow: both are chosen for the login
+  const chooseNewAgent = (id: string, newWorkflowId: string) => {
+    setAgentId(id)
+    setWorkflowId(newWorkflowId)
+  }
 
   const chooseAgent = (id: string) => {
     setAgentId(id)
@@ -921,27 +949,71 @@ export function WebAuthApproval({
                   ) : agentsLoading && !agentsData ? (
                     <Spinner size="sm" />
                   ) : agents.length === 0 ? (
-                    <p className="text-xs text-neutral-500">
-                      There are no Agents you can sign in as in this organisation.
-                    </p>
+                    <div className="flex flex-col items-center gap-2 text-center">
+                      <p className="text-xs text-neutral-500">
+                        There are no Agents you can sign in as in this organisation.
+                      </p>
+                      {/* The one thing to do here, so it sits in the middle */}
+                      {canCreateAgents && (
+                        <CreateAgentDialog
+                          organisationId={organisation.id}
+                          setupSteps={false}
+                          initialHarness={reportedHarness}
+                          onCreated={chooseNewAgent}
+                        >
+                          {(open) => (
+                            <Button
+                              type="button"
+                              icon={FaPlus}
+                              disabled={working !== null}
+                              onClick={open}
+                            >
+                              Create Agent
+                            </Button>
+                          )}
+                        </CreateAgentDialog>
+                      )}
+                    </div>
                   ) : (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div className="min-w-0">
                         <FieldLabel
                           htmlFor="webauth-agent"
                           action={
-                            agent && (
-                              <a
-                                href={agentPath(organisation.name, agent.id)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={VIEW_LINK}
-                              >
-                                View Agent
-                                <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
-                                <span className="sr-only">(opens in a new tab)</span>
-                              </a>
-                            )
+                            <span className="flex items-center gap-3">
+                              {agent && (
+                                <a
+                                  href={agentPath(organisation.name, agent.id)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={VIEW_LINK}
+                                >
+                                  View Agent
+                                  <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
+                                  <span className="sr-only">(opens in a new tab)</span>
+                                </a>
+                              )}
+                              {canCreateAgents && (
+                                <CreateAgentDialog
+                                  organisationId={organisation.id}
+                                  setupSteps={false}
+                                  initialHarness={reportedHarness}
+                                  onCreated={chooseNewAgent}
+                                >
+                                  {(open) => (
+                                    <button
+                                      type="button"
+                                      className={VIEW_LINK}
+                                      disabled={working !== null}
+                                      onClick={open}
+                                    >
+                                      <FaPlus aria-hidden="true" className="size-2.5" />
+                                      New Agent
+                                    </button>
+                                  )}
+                                </CreateAgentDialog>
+                              )}
+                            </span>
                           }
                         >
                           Agent
