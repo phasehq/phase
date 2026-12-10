@@ -81,9 +81,7 @@ import {
   getDevicePassword,
   getMemberDeviceKey,
   getWebAuthExpiry,
-  getWebAuthOrganisation,
   setWebAuthExpiry,
-  setWebAuthOrganisation,
 } from '@/utils/localStorage'
 import { deviceKeyKindLabel } from '@/utils/tokens'
 import { pinnedDeviceLabel } from '@/utils/tokens'
@@ -270,6 +268,7 @@ const choiceCard = ({
 export function WebAuthApproval({
   link,
   session,
+  lastOrganisationId = null,
   organisations,
   recheck,
   onEnded,
@@ -278,6 +277,8 @@ export function WebAuthApproval({
 }: {
   link: WebAuthLink
   session: WebAuthSessionType
+  /** The organisation the user last made a token in, as the backend reads it from their tokens. */
+  lastOrganisationId?: string | null
   organisations: OrganisationType[]
   /** Load the request again and say where it stands. Null when it could not be loaded. */
   recheck: () => Promise<WebAuthRequestState | null>
@@ -304,20 +305,16 @@ export function WebAuthApproval({
   const memberId = organisation?.memberId ?? null
   const permissions = organisation?.role?.permissions ?? null
 
-  // With no organisation active the page opens on one: the one chosen here last time, else one
-  // the user owns. Once, so a later choice is never overridden.
-  const userId = user?.userId ?? null
+  // With no organisation active the page opens on one: the one the user last made a token in,
+  // else one they own. Once, so a later choice is never overridden. Nothing is kept in the
+  // browser for this: approving here makes a token, which is what the backend reads next time.
   const openedOn = useRef(false)
   useEffect(() => {
     if (openedOn.current || activeOrganisation || organisations.length === 0) return
     openedOn.current = true
-    const first = defaultWebAuthOrganisation(
-      organisations,
-      user,
-      userId ? getWebAuthOrganisation(userId) : null
-    )
+    const first = defaultWebAuthOrganisation(organisations, user, lastOrganisationId)
     if (first) setActiveOrganisation(first)
-  }, [activeOrganisation, organisations, user, userId, setActiveOrganisation])
+  }, [activeOrganisation, organisations, user, lastOrganisationId, setActiveOrganisation])
 
   // A member whose account keys were never set up in this organisation does that first, then
   // comes back to this link
@@ -616,7 +613,6 @@ export function WebAuthApproval({
 
       const approved = () => {
         if (memberId && shouldSaveWebAuthExpiry(expiry)) setWebAuthExpiry(memberId, expiry.lifetime)
-        if (userId) setWebAuthOrganisation(userId, organisation.id)
         onDone({
           result: 'approved',
           kind,
@@ -717,9 +713,7 @@ export function WebAuthApproval({
                 value={organisation?.id ?? ''}
                 onChange={(id) => {
                   const next = organisations.find((item) => item.id === id)
-                  if (!next) return
-                  setActiveOrganisation(next)
-                  if (userId) setWebAuthOrganisation(userId, next.id)
+                  if (next) setActiveOrganisation(next)
                 }}
                 placeholder="Choose an organisation"
                 disabled={working !== null}

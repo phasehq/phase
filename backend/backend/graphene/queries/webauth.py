@@ -3,6 +3,7 @@ import logging
 import graphene
 from graphql import GraphQLError
 
+from api.models import AgentToken, ServiceAccountToken, UserToken
 from api.utils import webauth
 from api.utils.access.ip import get_client_ip
 
@@ -62,6 +63,43 @@ def require_signed_in(info):
     user = getattr(info.context, "user", None)
     if not user or not getattr(user, "is_authenticated", False):
         raise GraphQLError("Authentication required")
+
+
+def resolve_web_auth_last_organisation_id(root, info):
+    """The organisation the signed-in user last made a token in, of any kind,
+    so the approval page can open on it. Read from the tokens themselves:
+    nothing is stored to remember it. None when they have made none."""
+    require_signed_in(info)
+    user = info.context.user
+
+    newest = None
+    for tokens, organisation in (
+        (
+            UserToken.objects.filter(user__user=user, user__deleted_at__isnull=True),
+            "user__organisation_id",
+        ),
+        (
+            ServiceAccountToken.objects.filter(
+                created_by__user=user, created_by__deleted_at__isnull=True
+            ),
+            "created_by__organisation_id",
+        ),
+        (
+            AgentToken.objects.filter(
+                created_by__user=user, created_by__deleted_at__isnull=True
+            ),
+            "created_by__organisation_id",
+        ),
+    ):
+        made = (
+            tokens.exclude(created_at__isnull=True)
+            .order_by("-created_at")
+            .values_list("created_at", organisation)
+            .first()
+        )
+        if made is not None and (newest is None or made[0] > newest[0]):
+            newest = made
+    return str(newest[1]) if newest else None
 
 
 def unavailable(error):

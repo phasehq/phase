@@ -116,6 +116,14 @@ describe('a CLI login link', () => {
     expect(approval()!.textContent).toBe(SESSION_ID)
     expect(mockApproval.props.link).toEqual(link)
     expect(mockApproval.props.organisations).toEqual([organisation])
+    // Nothing known about a last organisation is passed on as null
+    expect(mockApproval.props.lastOrganisationId).toBeNull()
+  })
+
+  test('the organisation the backend names as last used is passed to the form', async () => {
+    answer({ data: { webAuthSession: session(), webAuthLastOrganisationId: 'org-9' } })
+    await mount()
+    expect(mockApproval.props.lastOrganisationId).toBe('org-9')
   })
 
   test('waits while the request loads', async () => {

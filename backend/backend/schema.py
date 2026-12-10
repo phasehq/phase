@@ -318,7 +318,11 @@ from .graphene.mutations.webauth import (
     DenyWebAuthSessionMutation,
     SubmitWebAuthTokenMutation,
 )
-from .graphene.queries.webauth import WebAuthSessionType, resolve_web_auth_session
+from .graphene.queries.webauth import (
+    WebAuthSessionType,
+    resolve_web_auth_last_organisation_id,
+    resolve_web_auth_session,
+)
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
     CreateAWSSecretsManagerSync,
@@ -620,6 +624,9 @@ class Query(graphene.ObjectType):
     web_auth_session = graphene.Field(
         WebAuthSessionType, session_id=graphene.ID(required=True)
     )
+    # The organisation the signed-in user last made a token in, for the
+    # approval page to open on. Null when they have made none.
+    web_auth_last_organisation_id = graphene.ID()
 
     service_accounts = graphene.List(
         ServiceAccountType,
@@ -1397,6 +1404,7 @@ class Query(graphene.ObjectType):
         ).select_related("device")
 
     resolve_web_auth_session = resolve_web_auth_session
+    resolve_web_auth_last_organisation_id = resolve_web_auth_last_organisation_id
 
     resolve_service_accounts = resolve_service_accounts
     resolve_service_account_handlers = resolve_service_account_handlers

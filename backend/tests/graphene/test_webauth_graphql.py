@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from django.core.cache import cache
+from django.test import Client
 from graphene_django.settings import graphene_settings
 from graphql import GraphQLNonNull
 
@@ -856,3 +857,174 @@ def test_the_graphql_endpoint_refuses_a_signed_out_browser():
         assert b"webAuthSession" not in response.content
 
     assert _poll(session_id, poll_secret) == ("pending", None)
+
+
+# ---------------------------------------------------------------------------
+# webAuthLastOrganisationId
+# ---------------------------------------------------------------------------
+
+LAST_ORGANISATION = "query { webAuthLastOrganisationId }"
+
+
+def _second_membership(account, suffix):
+    """Another organisation the same user belongs to."""
+    from api.models import Organisation, OrganisationMember, Role
+
+    organisation = Organisation.objects.create(
+        name=f"Last organisation {suffix}", identity_key="00" * 32
+    )
+    role = Role.objects.create(
+        organisation=organisation, name="Owner", is_default=True, managed_key="owner"
+    )
+    member = OrganisationMember.objects.create(
+        user=account.user, organisation=organisation, role=role
+    )
+    return organisation, member
+
+
+def _made_at(model, token, when):
+    # created_at is set on insert, so it is moved afterwards
+    model.objects.filter(pk=token.pk).update(created_at=when)
+
+
+def _ask(client, query):
+    """Through the real endpoint, with the browser's session."""
+    response = client.post(
+        "/graphql/",
+        data=json.dumps({"query": query, "variables": {}}),
+        content_type="application/json",
+    )
+    assert response.status_code in (200, 400), response.content
+    return response.json()
+
+
+def _last_organisation(client):
+    body = _ask(client, LAST_ORGANISATION)
+    assert "errors" not in body, body
+    return body["data"]["webAuthLastOrganisationId"]
+
+
+def test_the_last_organisation_is_null_before_any_token_is_made(db):
+    from tests.webauth_fixtures import make_member
+
+    account = make_member("last-none")
+    client = Client()
+    client.force_login(account.user)
+
+    assert _last_organisation(client) is None
+
+
+def test_the_last_organisation_is_where_the_newest_token_of_any_kind_was_made(db):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from api.models import ServiceAccount, ServiceAccountToken, UserToken
+    from tests.webauth_fixtures import make_member
+
+    account = make_member("last-newest")
+    other, other_member = _second_membership(account, "newest")
+    client = Client()
+    client.force_login(account.user)
+    now = timezone.now()
+
+    personal = UserToken.objects.create(
+        user=account.member,
+        name="laptop",
+        identity_key="bb" * 32,
+        token="a1" * 32,
+        wrapped_key_share="cc" * 32,
+    )
+    _made_at(UserToken, personal, now - timedelta(days=2))
+    assert _last_organisation(client) == str(account.organisation.id)
+
+    service_account = ServiceAccount.objects.create(
+        organisation=other, name="deploy bot", role=other_member.role
+    )
+    newer = ServiceAccountToken.objects.create(
+        service_account=service_account,
+        name="ci",
+        identity_key="bb" * 32,
+        token="a2" * 32,
+        wrapped_key_share="cc" * 32,
+        created_by=other_member,
+    )
+    _made_at(ServiceAccountToken, newer, now - timedelta(days=1))
+    assert _last_organisation(client) == str(other.id)
+
+    newest = UserToken.objects.create(
+        user=account.member,
+        name="desktop",
+        identity_key="bb" * 32,
+        token="a3" * 32,
+        wrapped_key_share="cc" * 32,
+    )
+    _made_at(UserToken, newest, now)
+    assert _last_organisation(client) == str(account.organisation.id)
+
+
+def test_the_last_organisation_counts_an_agent_token(db):
+    from tests.api.agents.test_runtime_authorization import _runtime
+
+    runtime = _runtime("last-agent", ["read"])
+    client = Client()
+    client.force_login(runtime["member"].user)
+
+    assert _last_organisation(client) == str(runtime["organisation"].id)
+
+
+def test_the_last_organisation_is_only_ever_the_callers_own(db):
+    from api.models import UserToken
+    from tests.webauth_fixtures import make_member
+
+    account = make_member("last-own")
+    stranger = make_member("last-stranger")
+    UserToken.objects.create(
+        user=stranger.member,
+        name="theirs",
+        identity_key="bb" * 32,
+        token="b1" * 32,
+        wrapped_key_share="cc" * 32,
+    )
+    client = Client()
+    client.force_login(account.user)
+
+    assert _last_organisation(client) is None
+
+
+def test_a_membership_that_was_removed_is_not_the_last_organisation(db):
+    from django.utils import timezone
+
+    from api.models import OrganisationMember, UserToken
+    from tests.webauth_fixtures import make_member
+
+    account = make_member("last-removed")
+    other, other_member = _second_membership(account, "removed")
+    UserToken.objects.create(
+        user=other_member,
+        name="laptop",
+        identity_key="bb" * 32,
+        token="c1" * 32,
+        wrapped_key_share="cc" * 32,
+    )
+    client = Client()
+    client.force_login(account.user)
+    assert _last_organisation(client) == str(other.id)
+
+    OrganisationMember.objects.filter(pk=other_member.pk).update(deleted_at=timezone.now())
+
+    assert _last_organisation(client) is None
+
+
+def test_the_last_organisation_needs_a_signed_in_user(db):
+    # The endpoint turns a signed-out browser away before any resolver runs
+    response = Client().post(
+        "/graphql/",
+        data=json.dumps({"query": LAST_ORGANISATION, "variables": {}}),
+        content_type="application/json",
+    )
+    assert response.status_code in (401, 403), response.content
+
+    # And the resolver refuses by itself, for a caller that reaches it
+    result = _execute(LAST_ORGANISATION, user=SIGNED_OUT)
+    assert [str(error.message) for error in result.errors] == ["Authentication required"]

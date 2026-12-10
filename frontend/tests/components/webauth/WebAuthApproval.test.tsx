@@ -6,11 +6,7 @@ import { toast } from 'react-toastify'
 import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
-import {
-  getWebAuthOrganisation,
-  setMemberDeviceKey,
-  setWebAuthOrganisation,
-} from '@/utils/localStorage'
+import { setMemberDeviceKey } from '@/utils/localStorage'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   OrganisationKeyring,
@@ -328,6 +324,7 @@ describe('the CLI login approval form', () => {
     organisations?: any[]
     active?: any
     keyring?: OrganisationKeyring | null
+    lastOrganisationId?: string | null
   }
 
   const mount = async ({
@@ -335,6 +332,7 @@ describe('the CLI login approval form', () => {
     organisations = [organisation()],
     active = organisations.length === 1 ? organisations[0] : null,
     keyring = userKeyring,
+    lastOrganisationId = null,
   }: Mounted = {}) => {
     await act(async () => {
       root.render(
@@ -350,6 +348,7 @@ describe('the CLI login approval form', () => {
             <WebAuthApproval
               link={{ sessionId: SESSION_ID, publicKey: cli.publicKey }}
               session={session}
+              lastOrganisationId={lastOrganisationId}
               organisations={organisations}
               recheck={recheck}
               onEnded={onEnded}
@@ -867,38 +866,28 @@ describe('the CLI login approval form', () => {
         expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
       })
 
-      test('the one chosen last time in this browser, over one the user owns', async () => {
-        mockUser.current = { ...mockUser.current, userId: 'user-1' }
-        setWebAuthOrganisation('user-1', 'org-1')
-        await mount({ organisations: [acme, owned] })
+      test('the one the user last made a token in, over one they own', async () => {
+        await mount({ organisations: [acme, owned], lastOrganisationId: 'org-1' })
+        expect(setActiveOrganisation).toHaveBeenCalledTimes(1)
         expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
       })
 
-      test("not another user's choice", async () => {
-        mockUser.current = { ...mockUser.current, userId: 'user-1' }
-        setWebAuthOrganisation('user-2', 'org-1')
-        await mount({ organisations: [acme, owned] })
+      test('one they own, when the last one is no longer theirs', async () => {
+        await mount({ organisations: [acme, owned], lastOrganisationId: 'org-gone' })
         expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
       })
 
       test('an organisation that is already active is left alone', async () => {
-        await mount({ organisations: [acme, owned], active: acme })
+        await mount({ organisations: [acme, owned], active: acme, lastOrganisationId: 'org-2' })
         expect(setActiveOrganisation).not.toHaveBeenCalled()
       })
 
-      test('choosing one in the list is remembered', async () => {
-        mockUser.current = { ...mockUser.current, userId: 'user-1' }
+      test('nothing about the organisation is kept in the browser', async () => {
         await mount({ organisations: [acme, owned], active: acme })
         await setValue(picker()!, 'org-2')
         expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
-        expect(getWebAuthOrganisation('user-1')).toBe('org-2')
-      })
-
-      test('so is the one a login was approved in', async () => {
-        mockUser.current = { ...mockUser.current, userId: 'user-1' }
-        await mount()
         await approve()
-        expect(getWebAuthOrganisation('user-1')).toBe('org-1')
+        expect(Object.keys(localStorage).filter((key) => /organisation/i.test(key))).toEqual([])
       })
     })
 

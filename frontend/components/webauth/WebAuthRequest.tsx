@@ -111,6 +111,7 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
     <WebAuthApproval
       link={link}
       session={data.webAuthSession}
+      lastOrganisationId={data.webAuthLastOrganisationId ?? null}
       organisations={organisations}
       recheck={recheck}
       onEnded={setEnded}

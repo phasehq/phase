@@ -32,4 +32,6 @@ query GetWebAuthSession($sessionId: ID!) {
       fingerprint
     }
   }
+  # The organisation the user last made a token in, for the page to open on
+  webAuthLastOrganisationId
 }

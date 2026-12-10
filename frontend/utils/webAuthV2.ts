@@ -189,9 +189,9 @@ export const organisationSignInBlock = (
 }
 
 /**
- * The organisation the page opens on when none is active: the one chosen last time in this
- * browser, else the first the user owns, else the first they can sign in to. Null when there
- * is none they can sign in to.
+ * The organisation the page opens on when none is active: the one the user last made a token
+ * in (`savedId`, which the backend reads from their tokens), else the first they own, else the
+ * first they can sign in to. Null when there is none they can sign in to.
  */
 export const defaultWebAuthOrganisation = <
   T extends OrganisationLike & { role?: { name?: string | null } | null },
