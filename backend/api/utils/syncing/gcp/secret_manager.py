@@ -423,8 +423,7 @@ class _SyncRun:
         }
         self.kms_key_name = kms_key_name
         # Called with another sync's label value; False means that sync was
-        # deleted, so its secrets can be taken over (recreating a sync is the
-        # only way to change its options).
+        # deleted, so its secrets can be taken over.
         self._owner_is_active = owner_is_active
         self._owner_cache = {}
         self.created = 0
