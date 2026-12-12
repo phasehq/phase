@@ -16,6 +16,7 @@ order is arbitrary but consistent).
 """
 
 from datetime import timedelta
+from uuid import UUID
 
 from django.apps import apps
 from django.db.models import Q
@@ -172,12 +173,8 @@ class SecretReadLogSource(LogSource):
         )
 
     def _cursor_id(self, cursor):
-        # A new stream's cursor has "" for an id
-        return int(cursor.get("id") or 0)
-
-    def cursor_of(self, event):
-        # Padded: the engine compares cursor ids as text
-        return {"ts": event.timestamp.isoformat(), "id": f"{event.id:020d}"}
+        # A new stream's cursor has "" for an id, which is no UUID
+        return cursor.get("id") or UUID(int=0)
 
     def fetch(self, organisation, cursor, limit):
         return self._with_secrets(super().fetch(organisation, cursor, limit))

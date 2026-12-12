@@ -1457,7 +1457,8 @@ class SecretReadEvent(models.Model):
     load relations with `select_related`, which gives None for a missing row.
     """
 
-    id = models.BigAutoField(primary_key=True)
+    # Version 7, from `api.utils.secret_read_log.event_id`: it holds the timestamp
+    id = models.UUIDField(primary_key=True, editable=False)
     environment = models.ForeignKey(
         Environment,
         on_delete=models.DO_NOTHING,

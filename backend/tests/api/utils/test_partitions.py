@@ -11,7 +11,6 @@ from django.db import IntegrityError, ProgrammingError
 from api.utils import partitions
 from api.utils.partitions import (
     DAY,
-    MONTH,
     SECRET_READ_EVENTS,
     SECRET_READ_SETS,
     SECRET_READ_TABLES,
@@ -68,15 +67,11 @@ class TestWindows:
         )
         assert partitions.window(WEEK, date(2026, 12, 7))[0] == date(2026, 12, 7)
 
-    @pytest.mark.parametrize(
-        "day, start, end",
-        [
-            (date(2026, 12, 31), date(2026, 12, 1), date(2027, 1, 1)),
-            (date(2028, 2, 29), date(2028, 2, 1), date(2028, 3, 1)),
-        ],
-    )
-    def test_a_month_ends_where_the_next_begins(self, day, start, end):
-        assert partitions.window(MONTH, day) == (start, end)
+    def test_a_week_runs_across_a_year_end(self):
+        assert partitions.window(WEEK, date(2027, 1, 1)) == (
+            date(2026, 12, 28),
+            date(2027, 1, 4),
+        )
 
     def test_the_day_is_taken_in_utc(self):
         ist = timezone(timedelta(hours=5, minutes=30))
@@ -84,26 +79,30 @@ class TestWindows:
         with _host("cloud"):
             assert partitions.window_of("FR", late)[0] == date(2026, 12, 11)
 
-    def test_on_cloud_the_window_follows_the_plan(self):
+    def test_on_cloud_every_plan_gets_a_partition_a_day(self):
         with _host("cloud"):
-            assert [partitions.window_kind(c) for c in ("FR", "PR", "EN")] == [
-                DAY,
-                WEEK,
-                MONTH,
-            ]
+            assert {partitions.window_kind(c) for c in ("FR", "PR", "EN")} == {DAY}
 
     @pytest.mark.parametrize("app_host", ["self", None])
-    def test_self_hosted_uses_months_for_every_plan(self, app_host):
+    def test_self_hosted_gets_a_partition_a_week(self, app_host):
         with _host(app_host):
-            assert {partitions.window_kind(c) for c in ("FR", "PR", "EN")} == {MONTH}
+            assert {partitions.window_kind(c) for c in ("FR", "PR", "EN")} == {WEEK}
 
-    def test_windows_between_covers_a_week_that_spans_two_months(self):
+    def test_windows_between_lists_each_window_that_holds_a_day_of_the_range(self):
         with _host("cloud"):
             assert partitions.windows_between(
-                "EN", date(2026, 11, 30), date(2026, 12, 6)
+                "PR", date(2026, 12, 30), date(2027, 1, 1)
             ) == [
-                (date(2026, 11, 1), date(2026, 12, 1)),
-                (date(2026, 12, 1), date(2027, 1, 1)),
+                (date(2026, 12, 30), date(2026, 12, 31)),
+                (date(2026, 12, 31), date(2027, 1, 1)),
+                (date(2027, 1, 1), date(2027, 1, 2)),
+            ]
+        with _host("self"):
+            assert partitions.windows_between(
+                "PR", date(2026, 12, 6), date(2026, 12, 7)
+            ) == [
+                (date(2026, 11, 30), date(2026, 12, 7)),
+                (date(2026, 12, 7), date(2026, 12, 14)),
             ]
 
 
@@ -252,22 +251,16 @@ class TestEnsurePartitions:
     def test_on_cloud_it_creates_the_current_window_and_those_ahead(self):
         windows = self._windows("cloud")
 
-        free = [w[1] for w in windows if w[0] == "FR"]
-        assert free == [date(2026, 12, d) for d in (11, 12, 13, 14)]
-        assert [w[1] for w in windows if w[0] == "PR"] == [
-            date(2026, 12, 7),
-            date(2026, 12, 14),
-        ]
-        assert [w[1] for w in windows if w[0] == "EN"] == [
-            date(2026, 12, 1),
-            date(2027, 1, 1),
-        ]
+        for plan in ("FR", "PR", "EN"):
+            assert [w[1] for w in windows if w[0] == plan] == [
+                date(2026, 12, d) for d in (11, 12, 13, 14)
+            ]
 
-    def test_self_hosted_creates_this_month_and_the_next_for_each_plan(self):
+    def test_self_hosted_creates_this_week_and_the_next_for_each_plan(self):
         windows = self._windows("self")
 
         assert len(windows) == 6
-        assert {w[1] for w in windows} == {date(2026, 12, 1), date(2027, 1, 1)}
+        assert {w[1] for w in windows} == {date(2026, 12, 7), date(2026, 12, 14)}
 
 
 class TestLeaves:
@@ -395,10 +388,28 @@ class TestExpiry:
         assert self._expired(_leaf("FR", date(2026, 12, 9), date(2026, 12, 10)), {"FR": 0})
 
     def test_the_whole_window_must_be_past_retention(self):
-        ended_26_days_ago = _leaf("PR", date(2026, 11, 9), date(2026, 11, 16))
-        ended_33_days_ago = _leaf("PR", date(2026, 11, 2), date(2026, 11, 9))
-        assert not self._expired(ended_26_days_ago, {"PR": 30})
-        assert self._expired(ended_33_days_ago, {"PR": 30})
+        # A day is past a 30-day retention once its last moment is 30 days old
+        last_read_29_days_ago = _leaf("PR", date(2026, 11, 11), date(2026, 11, 12))
+        last_read_30_days_ago = _leaf("PR", date(2026, 11, 10), date(2026, 11, 11))
+        assert not self._expired(last_read_29_days_ago, {"PR": 30})
+        assert self._expired(last_read_30_days_ago, {"PR": 30})
+
+    def test_a_free_day_goes_at_the_first_run_after_its_last_read_is_a_day_old(self):
+        monday = _leaf("FR", date(2026, 12, 7), date(2026, 12, 8))
+        with _host("cloud"):
+            just_before = partitions.is_expired(
+                monday, datetime(2026, 12, 8, 23, 59, tzinfo=timezone.utc), {"FR": 1}
+            )
+            just_after = partitions.is_expired(
+                monday, datetime(2026, 12, 9, 0, 5, tzinfo=timezone.utc), {"FR": 1}
+            )
+        assert (just_before, just_after) == (False, True)
+
+    def test_self_hosted_weeks_follow_the_same_rule(self):
+        week = _leaf("FR", date(2026, 11, 2), date(2026, 11, 9))
+        with _host("self"):
+            assert partitions.is_expired(week, self.now, {"FR": 30})
+            assert not partitions.is_expired(week, self.now, {"FR": 60})
 
     @pytest.mark.parametrize("retain_days", [{}, {"EN": None}])
     def test_a_class_with_no_retention_never_expires(self, retain_days):

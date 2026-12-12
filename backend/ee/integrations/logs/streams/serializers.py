@@ -15,8 +15,6 @@ URLs — a baked hostname rots in the destination's records when a self-hosted
 console moves or serves multiple origins.
 """
 
-from api.utils.secret_read_log import event_ref
-
 SCHEMA_VERSION = 1
 
 EVENT_TYPE_NAMES = {
@@ -252,7 +250,7 @@ def secret_read_event_to_envelope(event, organisation):
     envelope = {
         "schema_version": SCHEMA_VERSION,
         "event": {
-            "id": event_ref(event),
+            "id": str(event.id),
             "category": "secrets",
             "type": EVENT_TYPE_NAMES["R"],
         },

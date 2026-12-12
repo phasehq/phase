@@ -11,6 +11,7 @@ from django.db.models import Q
 from graphql import GraphQLNonNull, parse, validate
 
 from api.models import SecretEvent
+from api.utils.secret_read_log import event_id
 from backend.graphene import types
 from backend.graphene.types import ReadLogEntry, SecretLogEntryType
 from backend.schema import Query, schema
@@ -93,7 +94,7 @@ class TestReadLogEntry:
         entry = ReadLogEntry(_read_event())
 
         assert entry.event_type == SecretEvent.READ
-        assert entry.id.startswith("re-") and entry.id.endswith("-7")
+        assert entry.id == "7"
         assert (entry.secret_count, entry.timestamp) == (3, _NOW)
         assert (entry.key, entry.value, entry.comment) == ("", "", "")
         assert entry.service_token is None
@@ -456,7 +457,8 @@ class _FetchSecrets:
 
 
 class TestSecretsOfOneFetch:
-    ref = "re-1796985000123456-42"
+    moment = _NOW.replace(microsecond=123456)
+    ref = str(event_id(moment))
 
     def test_the_event_is_found_through_its_primary_key(self):
         fetch = _FetchSecrets()
@@ -464,7 +466,7 @@ class TestSecretsOfOneFetch:
         assert fetch(self.ref) == ["a secret"]
         lookup = fetch.read_events.objects.filter.call_args.kwargs
         assert lookup["environment_id"] == "env-1"
-        assert lookup["id"] == 42
+        assert lookup["id"] == self.ref
         assert lookup["timestamp"].microsecond == 123456
 
     def test_the_viewer_needs_a_key_to_that_environment(self):
