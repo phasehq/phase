@@ -1,6 +1,7 @@
 import { ApiEnvironmentSyncStatusChoices, EnvironmentSyncType } from '@/apollo/graphql'
 import { relativeTimeFromDates } from '@/utils/time'
 import clsx from 'clsx'
+import { useEffect, useRef } from 'react'
 import { FaAngleDoubleRight, FaCog, FaExclamationTriangle } from 'react-icons/fa'
 import { SyncStatusIndicator } from './SyncStatusIndicator'
 import { Button } from '../common/Button'
@@ -12,11 +13,19 @@ export const SyncCard = (props: {
   sync: EnvironmentSyncType
   showAppName?: boolean
   showManageButton?: boolean
+  /** A link led here: the card is brought into view and its history opened */
+  linked?: boolean
 }) => {
-  const { sync, showAppName, showManageButton } = props
+  const { sync, showAppName, showManageButton, linked } = props
+
+  const cardRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (linked) cardRef.current?.scrollIntoView({ block: 'center' })
+  }, [linked])
 
   return (
     <div
+      ref={cardRef}
       className={clsx(
         'grid grid-cols-1 sm:grid-cols-2 gap-4 items-center justify-between py-1.5 px-4 rounded-lg border border-neutral-500/40 bg-zinc-100 dark:bg-zinc-800 text-xs font-medium',
         showManageButton ? 'xl:grid-cols-6' : 'xl:grid-cols-4'
@@ -90,6 +99,7 @@ export const SyncCard = (props: {
           )}
           <ManageSyncDialog
             sync={sync}
+            openAtHistory={linked}
             button={
               <Button type="button" variant="secondary" title="Manage sync">
                 <FaCog /> Manage
