@@ -1,116 +1,77 @@
 import { ApiEnvironmentSyncEventStatusChoices, EnvironmentSyncEventType } from '@/apollo/graphql'
 import { relativeTimeFromDates } from '@/utils/time'
 import { SyncStatusIndicator } from './SyncStatusIndicator'
-import { Disclosure, Transition } from '@headlessui/react'
+import { Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/react'
 import clsx from 'clsx'
-import Link from 'next/link'
-import { FaChevronRight, FaExternalLinkAlt } from 'react-icons/fa'
-import { Button } from '../common/Button'
+import { FaChevronRight } from 'react-icons/fa'
 
-const FormattedJSON = (props: { jsonData: string }) => {
-  const parseJSON = (jsonString: string) => {
-    try {
-      return JSON.parse(jsonString)
-    } catch (e) {
-      return jsonString // Return original string if parsing fails
-    }
+const logText = (meta: string) => {
+  let parsed
+  try {
+    parsed = JSON.parse(meta)
+  } catch (e) {
+    return meta
   }
+  if (!parsed) return 'No logs available'
+  return parsed.message || parsed.error || JSON.stringify(parsed, null, 2)
+}
 
-  // Safely parse the JSON string
-  const jsonData = parseJSON(props.jsonData)
+const isPending = (event: EnvironmentSyncEventType) =>
+  event.status === ApiEnvironmentSyncEventStatusChoices.InProgress ||
+  event.status === ApiEnvironmentSyncEventStatusChoices.Queued
 
-  // Format the JSON (or keep the original string if it's not valid JSON)
-  const formattedJSON = jsonData
-    ? jsonData.message || jsonData.error || JSON.stringify(jsonData, null, 2)
-    : 'No logs available'
-
-  return (
-    <div className="overflow-auto py-3">
-      <code className="block whitespace-pre-wrap break-words text-2xs font-medium">
-        <pre className="whitespace-pre-wrap break-words">{formattedJSON}</pre>
-      </code>
-    </div>
-  )
+const duration = (event: EnvironmentSyncEventType) => {
+  if (!event.completedAt || isPending(event)) return null
+  const ms = new Date(event.completedAt).getTime() - new Date(event.createdAt).getTime()
+  if (!(ms >= 0)) return null
+  const seconds = Math.round(ms / 1000)
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
 const SyncLogRow = (props: { event: EnvironmentSyncEventType; defaultOpen?: boolean }) => {
   const { event, defaultOpen } = props
+  const took = duration(event)
 
   return (
-    <Disclosure defaultOpen={defaultOpen}>
+    <Disclosure as="li" defaultOpen={defaultOpen}>
       {({ open }) => (
         <>
-          <Disclosure.Button
-            as="tr"
+          <DisclosureButton
             className={clsx(
-              'py-2 border-neutral-500/20 transition duration-300 ease-in-out cursor-pointer text-sm text-black dark:text-white',
+              'flex w-full items-center gap-3 px-3 py-2 text-left text-xs transition-colors focus:outline-none data-[focus]:bg-zinc-200/70 dark:data-[focus]:bg-zinc-700/50',
               open
-                ? 'bg-neutral-200 dark:bg-neutral-800 border-r'
-                : 'border-b hover:bg-neutral-200 dark:hover:bg-neutral-800'
+                ? 'bg-zinc-200/70 dark:bg-zinc-700/40'
+                : 'hover:bg-zinc-200/50 dark:hover:bg-zinc-700/30'
             )}
           >
-            <td
+            <FaChevronRight
+              aria-hidden
               className={clsx(
-                'px-4 py-2 border-l',
-                open ? 'border-l-emerald-500 ' : 'border-l-transparent'
+                'shrink-0 text-[9px] text-neutral-500 transition-transform duration-200',
+                open && 'rotate-90'
               )}
+            />
+            <span className="w-24 shrink-0">
+              <SyncStatusIndicator status={event.status} showLabel />
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate text-zinc-700 dark:text-zinc-300"
+              title={new Date(event.createdAt).toLocaleString()}
             >
-              <FaChevronRight
-                className={clsx(
-                  'transform transition-all duration-300 text-xs',
-                  open && 'rotate-90 text-emerald-500'
-                )}
-              />
-            </td>
-
-            <td className="whitespace-nowrap px-4 py-2">
-              <div className="flex items-center gap-2">
-                <SyncStatusIndicator status={event.status} showLabel />
-              </div>
-            </td>
-
-            <td className="whitespace-nowrap px-4 py-2 text-xs">
-              <div>{relativeTimeFromDates(new Date(event.createdAt))}</div>
-            </td>
-
-            <td className="whitespace-nowrap px-4 py-2 text-xs">
-              {event.completedAt &&
-                event.status !== ApiEnvironmentSyncEventStatusChoices.InProgress &&
-                event.status !== ApiEnvironmentSyncEventStatusChoices.Queued && (
-                  <div>{relativeTimeFromDates(new Date(event.completedAt))}</div>
-                )}
-            </td>
-          </Disclosure.Button>
-          <Transition
-            as="tr"
-            enter="transition duration-100 ease-out"
-            enterFrom="transform scale-95 opacity-0"
-            enterTo="transform scale-100 opacity-100"
-            leave="transition duration-75 ease-out"
-            leaveFrom="transform scale-100 opacity-100"
-            leaveTo="transform scale-95 opacity-0"
-          >
-            <td
-              colSpan={6}
-              className={clsx(
-                'p-3 w-full space-y-4 bg-neutral-200 dark:bg-neutral-800 border-neutral-500/20 text-black dark:text-white border-l',
-                open ? 'border-b  border-l-emerald-500 border-r shadow-xl' : 'border-l-transparent'
-              )}
-            >
-              <Disclosure.Panel>
-                <div className="text-2xs font-mono border-b border-dashed border-neutral-500/20">
-                  <span className="text-neutral-500">Event ID: </span>
-                  <span className="font-semibold">{event.id}</span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 w-full gap-3 text-sm">
-                  <div className="col-span-2">
-                    <FormattedJSON jsonData={event.meta} />
-                  </div>
-                </div>
-              </Disclosure.Panel>
-            </td>
-          </Transition>
+              {relativeTimeFromDates(new Date(event.createdAt))}
+            </span>
+            {took && (
+              <span className="shrink-0 tabular-nums text-neutral-500" title="Time taken">
+                {took}
+              </span>
+            )}
+          </DisclosureButton>
+          <DisclosurePanel className="border-t border-neutral-500/15 bg-zinc-200/40 px-3 py-2.5 dark:bg-zinc-900/40">
+            <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs leading-5 text-zinc-800 dark:text-zinc-200">
+              {logText(event.meta)}
+            </pre>
+            <div className="mt-2 font-mono text-3xs text-neutral-500">Run {event.id}</div>
+          </DisclosurePanel>
         </>
       )}
     </Disclosure>
@@ -124,25 +85,14 @@ export const SyncHistory = (props: {
 }) => {
   const { history, openLatest } = props
 
+  if (history.length === 0)
+    return <p className="py-6 text-center text-sm text-neutral-500">This sync hasn&apos;t run yet.</p>
+
   return (
-    <table className="table-auto w-full text-left text-sm font-light">
-      <thead className="border-b-2 font-medium border-neutral-500/20 z-10 bg-neutral-300/50 dark:bg-neutral-900/60 backdrop-blur-lg shadow-xl">
-        <tr className="text-neutral-500 text-2xs uppercase tracking-wider">
-          <th></th>
-          <th className="px-4 py-2">Status</th>
-          <th className="px-4 py-2">Created</th>
-          <th className="px-4 py-2">Completed</th>
-        </tr>
-      </thead>
-      <tbody className="h-full max-h-96 overflow-y-auto">
-        {history.map((syncEvent, index) => (
-          <SyncLogRow
-            key={syncEvent.id}
-            event={syncEvent}
-            defaultOpen={openLatest && index === 0}
-          />
-        ))}
-      </tbody>
-    </table>
+    <ul className="max-h-[60vh] divide-y divide-neutral-500/15 overflow-y-auto rounded-lg bg-zinc-100 ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800/60">
+      {history.map((syncEvent, index) => (
+        <SyncLogRow key={syncEvent.id} event={syncEvent} defaultOpen={openLatest && index === 0} />
+      ))}
+    </ul>
   )
 }

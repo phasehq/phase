@@ -5,6 +5,8 @@ query GetOrganisationSyncs($orgId: ID!) {
       id
       name
       envType
+      index
+      color
       app {
         id
         name

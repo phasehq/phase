@@ -17,19 +17,21 @@ jest.mock('@/contexts/organisationContext', () => {
   const React = require('react')
   return { organisationContext: React.createContext({ activeOrganisation: null }) }
 })
-jest.mock('@/components/common/Card', () => ({
-  Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
 jest.mock('@/components/syncing/ProviderIcon', () => ({ ProviderIcon: () => null }))
-jest.mock('@/components/syncing/CreateSyncDialog', () => ({
-  CreateSyncDialog: (props: { userCanReadEnvs: boolean; userCanCreateIntegrations: boolean }) => (
-    <div
-      data-testid="create-sync-dialog"
-      data-read-envs={String(props.userCanReadEnvs)}
-      data-create-integrations={String(props.userCanCreateIntegrations)}
-    />
-  ),
-}))
+jest.mock('@/components/syncing/CreateSyncDialog', () => {
+  const React = require('react')
+  return {
+    CreateSyncDialog: React.forwardRef(
+      (props: { userCanReadEnvs: boolean; userCanCreateIntegrations: boolean }, _ref: unknown) => (
+        <div
+          data-testid="create-sync-dialog"
+          data-read-envs={String(props.userCanReadEnvs)}
+          data-create-integrations={String(props.userCanCreateIntegrations)}
+        />
+      )
+    ),
+  }
+})
 
 import { SyncOptions } from '@/components/syncing/SyncOptions'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -77,7 +79,7 @@ const renderDialogProps = async () => {
           } as never
         }
       >
-        <SyncOptions appId={APP_ID} defaultOpen={true} />
+        <SyncOptions appId={APP_ID} showServices />
       </organisationContext.Provider>
     )
   })

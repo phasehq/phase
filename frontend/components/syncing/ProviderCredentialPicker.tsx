@@ -65,10 +65,8 @@ export const ProviderCredentialPicker = (props: {
     <Link
       href={`/${organisation!.name}/integrations/credentials${providerFilter ? `?provider=${providerFilter}` : ''}`}
     >
-      <Button variant="secondary" onClick={newCredentialCallback}>
-        <div className="flex items-center gap-2">
-          <FaPlus /> Add service credentials
-        </div>
+      <Button type="button" variant="secondary" icon={FaPlus} onClick={newCredentialCallback}>
+        Add service credentials
       </Button>
     </Link>
   )
