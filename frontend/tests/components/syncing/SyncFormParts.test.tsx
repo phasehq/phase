@@ -45,7 +45,12 @@ jest.mock('react-toastify', () => ({
 }))
 
 import { EnvironmentSyncType } from '@/apollo/graphql'
-import { SyncCombobox, SyncFormFooter } from '@/components/syncing/SyncFormParts'
+import {
+  SyncCombobox,
+  SyncDestinationBar,
+  SyncFormFooter,
+  SyncTextField,
+} from '@/components/syncing/SyncFormParts'
 import {
   SyncVariables,
   storedOptions,
@@ -244,6 +249,71 @@ describe('sync form parts', () => {
         (option) => option.getAttribute('aria-selected') === 'true'
       )
       expect(selected.map((option) => option.textContent)).toEqual(['docs'])
+    })
+  })
+
+  describe('SyncTextField', () => {
+    const renderField = (props: Partial<React.ComponentProps<typeof SyncTextField>> = {}) =>
+      act(async () =>
+        root.render(
+          <SyncTextField label="Secret path" value="app/dev" onChange={() => {}} {...props} />
+        )
+      )
+    const input = () => container.querySelector('input') as HTMLInputElement
+    const description = () =>
+      document.getElementById(input().getAttribute('aria-describedby') ?? '')?.textContent
+
+    it('labels the field and passes on what is typed', async () => {
+      const onChange = jest.fn()
+      await renderField({ onChange, required: true })
+
+      const label = container.querySelector('label') as HTMLLabelElement
+      expect(label.textContent).toBe('Secret path *')
+      expect(label.htmlFor).toBe(input().id)
+      expect(input().required).toBe(true)
+
+      // React tracks the value it set, so type through the native setter
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setValue.call(input(), 'app/prod')
+        input().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(onChange).toHaveBeenCalledWith('app/prod')
+    })
+
+    it('shows an error in place of the hint', async () => {
+      await renderField({ hint: 'Where the secrets go' })
+      expect(description()).toBe('Where the secrets go')
+      expect(input().getAttribute('aria-invalid')).toBeNull()
+
+      await renderField({ hint: 'Where the secrets go', error: 'Not a valid path' })
+      expect(description()).toBe('Not a valid path')
+      expect(input().getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe('SyncDestinationBar', () => {
+    it("shows where the credentials were checked, and changing it doesn't submit the form", async () => {
+      const onChange = jest.fn()
+      const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+      await act(async () =>
+        root.render(
+          <form onSubmit={onSubmit}>
+            <SyncDestinationBar
+              fields={[
+                { label: 'Project', value: 'my-project' },
+                { label: 'Location', value: 'global' },
+              ]}
+              onChange={onChange}
+            />
+          </form>
+        )
+      )
+      expect(container.textContent).toBe('Projectmy-projectLocationglobalChange')
+
+      await act(async () => (container.querySelector('button') as HTMLButtonElement).click())
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onSubmit).not.toHaveBeenCalled()
     })
   })
 

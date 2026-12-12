@@ -1,22 +1,20 @@
 import TestVaultAuth from '@/graphql/queries/syncing/vault/testAuth.gql'
 import CreateNewVaultSync from '@/graphql/mutations/syncing/vault/createVaultSync.gql'
 import { useLazyQuery } from '@apollo/client'
-import { FormEvent, useContext, useEffect, useId, useState } from 'react'
+import { FormEvent, useContext, useEffect, useState } from 'react'
 import { EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
 import { toast } from 'react-toastify'
 import { organisationContext } from '@/contexts/organisationContext'
-import { Input } from '@/components/common/Input'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import type { SyncFormProps } from '../SyncForm'
 import {
-  Required,
-  SYNC_LABEL,
   SyncCredentialBar,
   SyncFlowDivider,
   SyncFormFooter,
   SyncFormLoading,
   SyncFormSection,
   SyncSourceFields,
+  SyncTextField,
 } from '../SyncFormParts'
 import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 
@@ -24,26 +22,6 @@ const DEFAULT_ENGINE = 'phase-console-kv-sync/'
 
 const defaultVaultPath = (env: EnvironmentType) =>
   `${env.app.name.replace(/ /g, '-')}/${env.name}`.toLowerCase()
-
-const TextField = (props: {
-  label: string
-  value: string
-  setValue: (value: string) => void
-  required?: boolean
-}) => {
-  const { label, required, ...inputProps } = props
-  const id = useId()
-
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className={SYNC_LABEL}>
-        {label}
-        {required && <Required />}
-      </label>
-      <Input id={id} required={required} autoComplete="off" spellCheck={false} {...inputProps} />
-    </div>
-  )
-}
 
 export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -137,11 +115,16 @@ export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
 
           <SyncFormSection title="Destination">
             <div className="grid gap-4 sm:grid-cols-2">
-              <TextField label="KV secret engine" value={engine} setValue={setEngine} required />
-              <TextField
+              <SyncTextField
+                label="KV secret engine"
+                value={engine}
+                onChange={setEngine}
+                required
+              />
+              <SyncTextField
                 label="Secret path"
                 value={vaultPath}
-                setValue={handleUpdatePath}
+                onChange={handleUpdatePath}
                 required
               />
             </div>

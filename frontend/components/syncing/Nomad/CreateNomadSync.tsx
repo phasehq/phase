@@ -1,22 +1,20 @@
 import TestNomadAuth from '@/graphql/queries/syncing/nomad/testAuth.gql'
 import CreateNewNomadSync from '@/graphql/mutations/syncing/nomad/createNomadSync.gql'
 import { useLazyQuery } from '@apollo/client'
-import { FormEvent, useContext, useEffect, useId, useState } from 'react'
+import { FormEvent, useContext, useEffect, useState } from 'react'
 import { EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
 import { toast } from 'react-toastify'
 import { organisationContext } from '@/contexts/organisationContext'
-import { Input } from '@/components/common/Input'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import type { SyncFormProps } from '../SyncForm'
 import {
-  Required,
-  SYNC_LABEL,
   SyncCredentialBar,
   SyncFlowDivider,
   SyncFormFooter,
   SyncFormLoading,
   SyncFormSection,
   SyncSourceFields,
+  SyncTextField,
 } from '../SyncFormParts'
 import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 
@@ -24,27 +22,6 @@ const DEFAULT_NAMESPACE = 'default'
 
 const defaultNomadPath = (env: EnvironmentType) =>
   `${env.app.name.replace(/ /g, '-')}/${env.name}`.toLowerCase()
-
-const TextField = (props: {
-  label: string
-  value: string
-  setValue: (value: string) => void
-  required?: boolean
-  placeholder?: string
-}) => {
-  const { label, required, ...inputProps } = props
-  const id = useId()
-
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className={SYNC_LABEL}>
-        {label}
-        {required && <Required />}
-      </label>
-      <Input id={id} required={required} autoComplete="off" spellCheck={false} {...inputProps} />
-    </div>
-  )
-}
 
 export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -140,16 +117,16 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
 
           <SyncFormSection title="Destination">
             <div className="grid gap-4 sm:grid-cols-2">
-              <TextField
+              <SyncTextField
                 label="Variable path"
                 value={nomadPath}
-                setValue={handleUpdatePath}
+                onChange={handleUpdatePath}
                 required
               />
-              <TextField
+              <SyncTextField
                 label="Namespace"
                 value={nomadNamespace}
-                setValue={setNomadNamespace}
+                onChange={setNomadNamespace}
                 placeholder={DEFAULT_NAMESPACE}
               />
             </div>

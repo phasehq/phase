@@ -8,13 +8,15 @@ import {
   ComboboxInput,
   ComboboxOption,
   ComboboxOptions,
+  Description,
   Field,
+  Input,
   Label,
   Radio,
   RadioGroup,
 } from '@headlessui/react'
 import clsx from 'clsx'
-import { ReactNode, useState } from 'react'
+import { InputHTMLAttributes, ReactNode, useState } from 'react'
 import {
   FaArrowDown,
   FaArrowRight,
@@ -89,6 +91,50 @@ export const SyncPills = <T extends string | boolean>(props: {
     </Field>
   )
 }
+
+/** A text field, as tall as the pickers beside it */
+export const SyncTextField = ({
+  label,
+  value,
+  onChange,
+  required,
+  hint,
+  error,
+  ...inputProps
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  required?: boolean
+  hint?: ReactNode
+  /** Shown in place of the hint */
+  error?: ReactNode
+} & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'required'>) => (
+  <Field className="min-w-0 space-y-1.5">
+    <Label className={SYNC_LABEL}>
+      {label}
+      {required && <Required />}
+    </Label>
+    <Input
+      autoComplete="off"
+      spellCheck={false}
+      {...inputProps}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      required={required}
+      invalid={Boolean(error)}
+      className="w-full data-[invalid]:!ring-red-500"
+    />
+    {(error || hint) && (
+      <Description
+        as="div"
+        className={clsx('text-2xs', error ? 'text-red-500' : 'text-neutral-500')}
+      >
+        {error || hint}
+      </Description>
+    )}
+  </Field>
+)
 
 /** Picks one of a list fetched from the service, filtering it as you type */
 export const SyncCombobox = <T,>(props: {
@@ -246,6 +292,29 @@ export const SyncCredentialBar = ({
       <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
         {credential?.name}
       </span>
+    </div>
+    <Button type="button" variant="secondary" size="sm" icon={FaExchangeAlt} onClick={onChange}>
+      Change
+    </Button>
+  </div>
+)
+
+/** Where the credentials were checked, such as a vault or a project */
+export const SyncDestinationBar = ({
+  fields,
+  onChange,
+}: {
+  fields: { label: string; value: string }[]
+  onChange: () => void
+}) => (
+  <div className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 ring-1 ring-inset ring-neutral-500/20">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+      {fields.map(({ label, value }) => (
+        <span key={label} className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 text-neutral-500">{label}</span>
+          <span className="truncate font-mono text-zinc-900 dark:text-zinc-100">{value}</span>
+        </span>
+      ))}
     </div>
     <Button type="button" variant="secondary" size="sm" icon={FaExchangeAlt} onClick={onChange}>
       Change
