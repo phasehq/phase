@@ -254,9 +254,13 @@ const EnvValueCellBase = ({
     const prevType = prevTypeRef.current
     prevTypeRef.current = nextType
     if (prevType == null || nextType == null || prevType === nextType || isSealedAndSaved) return
-    if (nextType === ApiSecretTypeChoices.Config) setIsRevealed(true)
-    else if (!isBoolean) setIsRevealed(false)
-  }, [secret?.type, isSealedAndSaved, isBoolean])
+    if (nextType === ApiSecretTypeChoices.Config) {
+      // Showing a saved value that was masked reads it, as Reveal does
+      if (!isRevealed && serverSecret && serverSecret.type !== ApiSecretTypeChoices.Config)
+        logReads([serverSecret.id])
+      setIsRevealed(true)
+    } else if (!isBoolean) setIsRevealed(false)
+  }, [secret?.type, isSealedAndSaved, isBoolean, isRevealed, serverSecret, logReads])
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menu = useCellMenu()

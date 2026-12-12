@@ -180,6 +180,46 @@ describe('EnvValueCell', () => {
       expect(container.querySelector('button[title="Reveal value"]')).not.toBeNull()
       expect(typeButton('Config')).toBeNull()
     })
+
+    it('logs a read of a masked value that Config shows', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      expect(masked()).toBe(true)
+
+      await render(saved('s3cret', ApiSecretTypeChoices.Config), saved('s3cret'))
+      expect(masked()).toBe(false)
+      expect(logReads).toHaveBeenCalledTimes(1)
+      expect(logReads).toHaveBeenCalledWith(['s1'])
+    })
+
+    it('logs no second read of a value already revealed', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await openMenu()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('button[title="Reveal value"]')!.click()
+      )
+      expect(logReads).toHaveBeenCalledTimes(1)
+
+      await render(saved('s3cret', ApiSecretTypeChoices.Config), saved('s3cret'))
+      expect(logReads).toHaveBeenCalledTimes(1)
+    })
+
+    it('logs no read of a value saved as Config, as a fresh load would not', async () => {
+      // Deployed elsewhere: the saved copy turns Config with the one on screen
+      await render(saved('s3cret'), saved('s3cret'))
+      await render(
+        saved('s3cret', ApiSecretTypeChoices.Config),
+        saved('s3cret', ApiSecretTypeChoices.Config)
+      )
+      expect(masked()).toBe(false)
+
+      // Masked as a Secret, then back to its saved type
+      const config = saved('info', ApiSecretTypeChoices.Config)
+      await render(saved('info'), config)
+      expect(masked()).toBe(true)
+      await render(config, config)
+      expect(masked()).toBe(false)
+      expect(logReads).not.toHaveBeenCalled()
+    })
   })
 
   describe("the value's tags and comment", () => {
