@@ -30,7 +30,7 @@ export const ProviderCredentialPicker = (props: {
 
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
-  const { data: credentialsData } = useQuery(GetSavedCredentials, {
+  const { data: credentialsData, loading } = useQuery(GetSavedCredentials, {
     variables: { orgId },
   })
 
@@ -70,6 +70,15 @@ export const ProviderCredentialPicker = (props: {
       </Button>
     </Link>
   )
+
+  // A placeholder, not the empty state, while credentials load
+  if (loading && !credentialsData)
+    return (
+      <div aria-busy>
+        <span className="mb-1 block text-2xs text-neutral-500">Service credentials</span>
+        <div className="h-[2.125rem] animate-pulse rounded-md bg-zinc-200 dark:bg-zinc-800/60" />
+      </div>
+    )
 
   if (filteredCredentials.length === 0)
     return (
