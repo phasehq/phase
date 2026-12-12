@@ -181,7 +181,7 @@ describe('links to a sync', () => {
     expect(scrolledIntoView).toEqual([])
   })
 
-  it("opens a sync from its row at its settings", async () => {
+  it('opens a sync from its row at its settings', async () => {
     await render(<SyncList syncs={[makeSync('sync-1', { history: failedHistory })]} />)
 
     await click(row('sync-1').querySelector('button[title="Manage sync"]')!)
@@ -202,6 +202,28 @@ describe('links to a sync', () => {
     )
 
     expect(dialog()).toBeNull()
+  })
+
+  it('keeps a sync open when a change moves it to another environment', async () => {
+    const staging = { id: 'staging', name: 'Staging', index: 1 }
+    const sync = makeSync('sync-1')
+    await render(<SyncList syncs={[sync, makeSync('sync-2')]} />)
+    await click(row('sync-1').querySelector('button[title="Manage sync"]')!)
+    const opened = dialog()
+    expect(opened).not.toBeNull()
+
+    await render(
+      <SyncList
+        syncs={[
+          { ...sync, environment: { ...staging, app: sync.environment.app } as never },
+          makeSync('sync-2'),
+        ]}
+      />
+    )
+
+    expect(row('sync-1').closest('section')?.querySelector('h3')?.textContent).toBe('Staging')
+    expect(dialog()).toBe(opened)
+    expect(selectedTab()).toBe('Settings')
   })
 
   it("lists an app's syncs by environment, in the environments' order", async () => {

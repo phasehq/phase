@@ -25,12 +25,13 @@ const SyncListRow = ({
   sync,
   showEnv,
   linked,
+  onOpen,
 }: {
   sync: EnvironmentSyncType
   showEnv: boolean
   linked: boolean
+  onOpen: () => void
 }) => {
-  const dialogRef = useRef<ManageSyncDialogHandle>(null)
   const rowRef = useRef<HTMLLIElement>(null)
 
   useEffect(() => {
@@ -41,7 +42,7 @@ const SyncListRow = ({
     <li ref={rowRef} data-sync-id={sync.id}>
       <button
         type="button"
-        onClick={() => dialogRef.current?.openModal()}
+        onClick={onOpen}
         title="Manage sync"
         className={clsx(
           'group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors focus:outline-none',
@@ -107,7 +108,6 @@ const SyncListRow = ({
           className="shrink-0 text-[10px] text-neutral-400 transition-colors group-hover:text-zinc-700 dark:text-neutral-600 dark:group-hover:text-zinc-300"
         />
       </button>
-      <ManageSyncDialog ref={dialogRef} sync={sync} openAtHistory={linked} />
     </li>
   )
 }
@@ -129,7 +129,7 @@ const groupSyncs = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app'): SyncG
       id,
       label: groupBy === 'env' ? env.name : env.app.name,
       color: groupBy === 'env' ? envColor(env) : undefined,
-      order: groupBy === 'env' ? (env.index ?? position) : position,
+      order: groupBy === 'env' ? env.index ?? position : position,
       syncs: [],
     }
     group.syncs.push(sync)
@@ -151,47 +151,68 @@ export const SyncList = ({
   linkedSyncId?: string | null
   /** Where an app's group header links to, when grouped by app */
   appHref?: (appId: string) => string
-}) => (
-  <div className="space-y-4">
-    {groupSyncs(syncs, groupBy).map((group) => {
-      const detail = syncsDetail(group.syncs)
-      return (
-        <section
-          key={group.id}
-          className="overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-neutral-500/30 dark:bg-zinc-800"
-        >
-          <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-zinc-200/70 px-4 py-1.5 text-xs dark:bg-zinc-900/50">
-            {group.color && (
-              <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color: group.color }} />
-            )}
-            <h3 className="min-w-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
-              {group.label}
-            </h3>
-            <span className="shrink-0 text-neutral-500">
-              {plural(group.syncs.length, 'sync')}
-              {detail && ` · ${detail}`}
-            </span>
-            {groupBy === 'app' && appHref && (
-              <Link
-                href={appHref(group.id)}
-                className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-emerald-600 hover:underline dark:text-emerald-400"
-              >
-                App syncs <FaArrowRight aria-hidden className="text-[9px]" />
-              </Link>
-            )}
-          </header>
-          <ul className="divide-y divide-neutral-500/15">
-            {group.syncs.map((sync) => (
-              <SyncListRow
-                key={sync.id}
-                sync={sync}
-                showEnv={groupBy === 'app'}
-                linked={sync.id === linkedSyncId}
-              />
-            ))}
-          </ul>
-        </section>
-      )
-    })}
-  </div>
-)
+}) => {
+  const dialogs = useRef(new Map<string, ManageSyncDialogHandle>())
+
+  return (
+    <div className="space-y-4">
+      {groupSyncs(syncs, groupBy).map((group) => {
+        const detail = syncsDetail(group.syncs)
+        return (
+          <section
+            key={group.id}
+            className="overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-neutral-500/30 dark:bg-zinc-800"
+          >
+            <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-zinc-200/70 px-4 py-1.5 text-xs dark:bg-zinc-900/50">
+              {group.color && (
+                <FaCircle
+                  aria-hidden
+                  className="shrink-0 text-[7px]"
+                  style={{ color: group.color }}
+                />
+              )}
+              <h3 className="min-w-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
+                {group.label}
+              </h3>
+              <span className="shrink-0 text-neutral-500">
+                {plural(group.syncs.length, 'sync')}
+                {detail && ` · ${detail}`}
+              </span>
+              {groupBy === 'app' && appHref && (
+                <Link
+                  href={appHref(group.id)}
+                  className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  App syncs <FaArrowRight aria-hidden className="text-[9px]" />
+                </Link>
+              )}
+            </header>
+            <ul className="divide-y divide-neutral-500/15">
+              {group.syncs.map((sync) => (
+                <SyncListRow
+                  key={sync.id}
+                  sync={sync}
+                  showEnv={groupBy === 'app'}
+                  linked={sync.id === linkedSyncId}
+                  onOpen={() => dialogs.current.get(sync.id)?.openModal()}
+                />
+              ))}
+            </ul>
+          </section>
+        )
+      })}
+      {/* Outside the groups, so a sync that moves to another environment keeps its dialog open */}
+      {syncs.map((sync) => (
+        <ManageSyncDialog
+          key={sync.id}
+          ref={(dialog) => {
+            if (dialog) dialogs.current.set(sync.id, dialog)
+            else dialogs.current.delete(sync.id)
+          }}
+          sync={sync}
+          openAtHistory={sync.id === linkedSyncId}
+        />
+      ))}
+    </div>
+  )
+}
