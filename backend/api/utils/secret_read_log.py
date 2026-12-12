@@ -55,7 +55,11 @@ LEAF_STARTS_SECONDS = 60
 SERIALIZATION_FAILURE = "40001"
 DELETE_ATTEMPTS = 3
 
-# Primary keys of the sets this process has already stored
+# How long a set this process stored is taken to be there still. Not the
+# whole day: if its row is lost meanwhile, as when a database is restored,
+# events would point at nothing until then.
+STORED_SET_SECONDS = 600
+# Primary key of each set this process stored -> time.monotonic() then
 _STORED_SETS_MAX = 20_000
 _stored_sets = OrderedDict()
 # (retention class, window start) -> time.monotonic() of a failed creation
@@ -143,8 +147,13 @@ def read_set(secrets):
     )
 
 
+def _stored(key):
+    stored_at = _stored_sets.get(key)
+    return stored_at is not None and time.monotonic() - stored_at < STORED_SET_SECONDS
+
+
 def _remember(key):
-    _stored_sets[key] = True
+    _stored_sets[key] = time.monotonic()
     _stored_sets.move_to_end(key)
     while len(_stored_sets) > _STORED_SETS_MAX:
         _stored_sets.popitem(last=False)
@@ -160,7 +169,7 @@ def _write(environment_id, secrets, actor, now, written):
                 raise Environment.DoesNotExist(environment_id)
             retention_class = written["retention_class"] = row[0]
             key = (environment_id, digest, utc_date(now), retention_class)
-            if key not in _stored_sets:
+            if not _stored(key):
                 cursor.execute(_INSERT_SET, [*key, secret_ids, versions])
                 # Once the outermost transaction commits, not before
                 transaction.on_commit(lambda: _remember(key))

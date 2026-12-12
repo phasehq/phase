@@ -275,6 +275,19 @@ class TestLogSecretRead:
         assert len(log.set_inserts()) == 1
         assert len(log.stored) == 1
 
+    def test_after_ten_minutes_the_list_is_stored_again(self):
+        # Its row may have been lost meanwhile, as when a database is restored
+        log = _log()
+        with patch.object(srl.time, "monotonic", return_value=1000):
+            log([_secret(S1)])
+        with patch.object(srl.time, "monotonic", return_value=1000 + 599):
+            log([_secret(S1)])
+        assert len(log.set_inserts()) == 1
+
+        with patch.object(srl.time, "monotonic", return_value=1000 + 601):
+            log([_secret(S1)])
+        assert len(log.set_inserts()) == 2
+
     def test_a_set_is_only_remembered_once_its_write_succeeded(self):
         log = _log()
         log.create_effect = RuntimeError("database gone")
