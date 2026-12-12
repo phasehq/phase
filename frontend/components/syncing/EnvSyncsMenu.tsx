@@ -52,6 +52,20 @@ export const syncFolderLabel = (path?: string | null) => (!path || path === '/' 
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+/** What needs saying about a set of syncs, e.g. "1 failing · 2 paused"; empty when all is well */
+export const syncsDetail = (syncs: EnvironmentSyncType[]) => {
+  const failing = syncs.filter(isFailing).length
+  const running = syncs.filter(isRunning).length
+  const paused = syncs.filter((sync) => !sync.isActive).length
+  return [
+    failing > 0 && `${failing} failing`,
+    running > 0 && `${running} syncing`,
+    paused > 0 && `${paused} paused`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 /** Up to `max` provider icons, overlapping, then one dot if any sync needs a look */
 export const SyncProviderIcons = ({
   syncs,
@@ -90,7 +104,7 @@ const SyncCount = ({ syncs }: { syncs: EnvironmentSyncType[] }) => (
   </span>
 )
 
-const lastRun = (sync: EnvironmentSyncType) =>
+export const lastRun = (sync: EnvironmentSyncType) =>
   isRunning(sync)
     ? 'now'
     : sync.lastSync
@@ -181,16 +195,7 @@ export const EnvSyncsMenu = ({
   syncs: EnvironmentSyncType[]
   manageHref: string
 }) => {
-  const failing = syncs.filter(isFailing).length
-  const running = syncs.filter(isRunning).length
-  const paused = syncs.filter((sync) => !sync.isActive).length
-  const details = [
-    failing > 0 && `${failing} failing`,
-    running > 0 && `${running} syncing`,
-    paused > 0 && `${paused} paused`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const details = syncsDetail(syncs)
   const label = `${plural(syncs.length, 'sync')} from ${envName}${details ? ` · ${details}` : ''}`
 
   return (

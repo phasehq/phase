@@ -1,111 +1,106 @@
 import GetCoolifyApplications from '@/graphql/queries/syncing/coolify/getApplications.gql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
 import CreateNewCoolifySync from '@/graphql/mutations/syncing/coolify/CreateCoolifySync.gql'
-import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
-import { Fragment, useContext, useEffect, useState } from 'react'
-import { Button } from '../../common/Button'
-import { EnvironmentType, ProviderCredentialsType, CoolifyApplicationType } from '@/apollo/graphql'
-import { Combobox, RadioGroup, Transition } from '@headlessui/react'
-import clsx from 'clsx'
-import {
-  FaAngleDoubleDown,
-  FaArrowLeft,
-  FaArrowRight,
-  FaCheck,
-  FaChevronDown,
-  FaCircle,
-  FaDotCircle,
-} from 'react-icons/fa'
+import { useLazyQuery } from '@apollo/client'
+import { FormEvent, useContext, useState } from 'react'
+import { CoolifyApplicationType, ProviderCredentialsType } from '@/apollo/graphql'
+import { Description, Field, Label } from '@headlessui/react'
 import { toast } from 'react-toastify'
 import { organisationContext } from '@/contexts/organisationContext'
-import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { Alert } from '@/components/common/Alert'
+import { Checkbox } from '@/components/common/Checkbox'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
-import { CoolifyIcon } from './CoolifyIcon'
-import { SyncPathInput } from '@/components/syncing/SyncPathInput'
+import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
+import type { SyncFormProps } from '../SyncForm'
+import {
+  Required,
+  SYNC_LABEL,
+  SyncCombobox,
+  SyncCredentialBar,
+  SyncFlowDivider,
+  SyncFormFooter,
+  SyncFormLoading,
+  SyncFormSection,
+  SyncSourceFields,
+} from '../SyncFormParts'
+import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 
-export const CreateCoolifySync = (props: { appId: string; closeModal: () => void }) => {
+export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const stored = storedOptions(sync)
 
-  const { appId, closeModal } = props
-
-  const { data: appEnvsData } = useQuery(GetAppEnvironments, {
-    variables: {
-      appId,
-    },
+  const source = useSyncSource(appId, sync)
+  const { save, saving } = useSaveSync({
+    appId,
+    sync,
+    createMutation: CreateNewCoolifySync,
+    closeModal,
   })
 
   const [getCoolifyApplications, { loading }] = useLazyQuery(GetCoolifyApplications)
 
-  const [createCoolifySync, { loading: creating }] = useMutation(CreateNewCoolifySync)
+  const [credential, setCredential] = useState<ProviderCredentialsType | null>(
+    sync?.authentication ?? null
+  )
+  const [credentialsValid, setCredentialsValid] = useState(false)
 
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
   const [applications, setApplications] = useState<CoolifyApplicationType[]>([])
   const [application, setApplication] = useState<CoolifyApplicationType | null>(null)
-  const [query, setQuery] = useState('')
-  const [phaseEnv, setPhaseEnv] = useState<EnvironmentType | null>(null)
-  const [path, setPath] = useState('/')
-  const [credentialsValid, setCredentialsValid] = useState(false)
-  const [syncPreview, setSyncPreview] = useState(false)
+  const [syncPreview, setSyncPreview] = useState<boolean>(stored.sync_preview ?? false)
+  // Unticked when editing too: changes to a sync are confirmed again
   const [consentGiven, setConsentGiven] = useState(false)
 
-  // Preselect the first available env
-  useEffect(() => {
-    if (appEnvsData?.appEnvironments.length > 0) {
-      const defaultEnv: EnvironmentType = appEnvsData.appEnvironments[0]
-      setPhaseEnv(defaultEnv)
+  const checkCredentials = async () => {
+    if (!credential) {
+      toast.error('Please select a credential to use for this sync')
+      return
     }
-  }, [appEnvsData])
+    const { data } = await getCoolifyApplications({ variables: { credentialId: credential.id } })
+    const available: CoolifyApplicationType[] | undefined = data?.coolifyApplications
+    if (!available) return
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
+    const applicationUuid = application ? application.id : stored.application_uuid
+    setApplications(available)
+    setApplication(available.find((a) => a.id === applicationUuid) ?? null)
+    setCredentialsValid(true)
+  }
+
+  const opening = useOpenOnSettings(sync, checkCredentials)
+
+  const changeCredentials = () => {
+    setCredentialsValid(false)
+    setConsentGiven(false)
+  }
+
+  const toggleSyncPreview = () => {
+    setSyncPreview(!syncPreview)
+    // The consent text changes with this toggle, so ask again
+    setConsentGiven(false)
+  }
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
-    if (credential === null) {
-      toast.error('Please select a credential to use for this sync')
-      return false
-    } else if (!credentialsValid) {
-      const { data: applicationsData } = await getCoolifyApplications({
-        variables: {
-          credentialId: credential.id,
-        },
-      })
-      if (applicationsData?.coolifyApplications) {
-        const availableApplications: CoolifyApplicationType[] = applicationsData.coolifyApplications
-        setApplications(availableApplications)
-        // Clear a selection left over from a different credential
-        if (application && !availableApplications.some((a) => a.id === application.id))
-          setApplication(null)
-        setCredentialsValid(true)
-      }
-    } else {
-      if (!application) {
-        toast.error('Please select a Coolify application')
-        return false
-      }
-      await createCoolifySync({
-        variables: {
-          envId: phaseEnv?.id,
-          path,
-          applicationUuid: application?.id,
-          applicationName: application?.name,
-          credentialId: credential.id,
-          syncPreview,
-        },
-        refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
-      })
+    if (!credentialsValid) return checkCredentials()
 
-      toast.success('Created new Sync!')
-      closeModal()
+    if (!credential || !source.env) {
+      toast.error('Please select an environment to sync')
+    } else if (!application) {
+      toast.error('Please select a Coolify application')
+    } else if (!consentGiven) {
+      toast.error('Please confirm that you understand what this sync does')
+    } else {
+      await save({
+        envId: source.env.id,
+        path: source.path,
+        credentialId: credential.id,
+        applicationUuid: application.id,
+        applicationName: application.name,
+        syncPreview,
+      })
     }
   }
 
-  const filteredApplications =
-    query === ''
-      ? applications
-      : applications.filter((application) =>
-          application.name?.toLowerCase().includes(query.toLowerCase())
-        )
+  if (opening) return <SyncFormLoading />
 
   const consentPoints = [
     `Phase will delete ${syncPreview ? 'production and preview' : 'production'} variables in this Coolify application that aren't in this environment and path, including ones created in Coolify. Deleted variables can't be restored`,
@@ -113,226 +108,83 @@ export const CreateCoolifySync = (props: { appId: string; closeModal: () => void
   ]
 
   return (
-    <div className="p-4 space-y-6">
-      <div>
-        <div className="text-sm font-semibold text-black dark:text-white flex items-center gap-1">
-          <CoolifyIcon className="text-[#8C52FF]" />
-          Coolify
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {!credentialsValid ? (
+        <div className="space-y-2">
+          <ProviderCredentialPicker
+            credential={credential}
+            setCredential={setCredential}
+            orgId={organisation!.id}
+            providerFilter="coolify"
+            setDefault={!sync}
+          />
+          <p className="text-xs text-neutral-500">
+            The Coolify API must be enabled, and the API token needs read and write access.
+          </p>
         </div>
-        <div className="text-neutral-500 text-2xs">
-          Sync an environment with the environment variables of a Coolify application. The Coolify
-          API must be enabled, and the API token needs read and write access.
-        </div>
-      </div>
+      ) : (
+        <>
+          <SyncCredentialBar credential={credential} onChange={changeCredentials} />
 
-      <form onSubmit={handleSubmit}>
-        {!credentialsValid && (
-          <div className="space-y-4">
-            <div className="font-medium text-black dark:text-white">
-              Step 1: Choose authentication credentials
-            </div>
-            <div className="flex items-end gap-2 justify-between">
-              <div className="w-full">
-                <ProviderCredentialPicker
-                  credential={credential}
-                  setCredential={(cred) => setCredential(cred)}
-                  orgId={organisation!.id}
-                  providerFilter={'coolify'}
-                  setDefault={true}
-                />
-              </div>
-            </div>
-          </div>
-        )}
+          <SyncSourceFields appId={appId} source={source} />
 
-        {credentialsValid && (
-          <div className="space-y-6">
-            <div className="font-medium text-black dark:text-white">
-              Step 2: Select source and destination for Secrets
-            </div>
-            <div className="space-y-4">
-              <RadioGroup value={phaseEnv} onChange={setPhaseEnv}>
-                <RadioGroup.Label as={Fragment}>
-                  <label className="block text-neutral-500 text-sm mb-2">Phase Environment</label>
-                </RadioGroup.Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {appEnvsData?.appEnvironments.map((env: EnvironmentType) => (
-                    <RadioGroup.Option key={env.id} value={env} as={Fragment}>
-                      {({ active, checked }) => (
-                        <div
-                          className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full capitalize',
-                            active && 'border-zinc-700',
-                            checked && 'bg-zinc-700'
-                          )}
-                        >
-                          {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          <span>{env.name}</span>
-                        </div>
-                      )}
-                    </RadioGroup.Option>
-                  ))}
-                </div>
-              </RadioGroup>
+          <SyncFlowDivider />
 
-              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
-            </div>
-
-            <div className="flex justify-between items-center gap-4 py-8">
-              <div className="border-b border-neutral-500/40 w-full"></div>
-              <FaAngleDoubleDown className="shrink-0 text-neutral-500 text-xl" />
-              <div className="border-b border-neutral-500/40 w-full"></div>
-            </div>
-
-            <div className="space-y-4">
-              <div className="relative">
-                <Combobox as="div" value={application} onChange={setApplication}>
-                  {({ open }) => (
-                    <>
-                      <div className="space-y-2">
-                        <Combobox.Label as={Fragment}>
-                          <label className="block text-neutral-500 text-sm" htmlFor="name">
-                            Coolify Application
-                          </label>
-                        </Combobox.Label>
-                        <div className="w-full relative flex items-center">
-                          <Combobox.Input
-                            className="w-full"
-                            onChange={(event) => {
-                              setQuery(event.target.value)
-                              if (event.target.value === '') setApplication(null)
-                            }}
-                            required
-                            displayValue={(application: CoolifyApplicationType | null) =>
-                              application?.name ?? ''
-                            }
-                          />
-                          <div className="absolute inset-y-0 right-2 flex items-center">
-                            <Combobox.Button>
-                              <FaChevronDown
-                                className={clsx(
-                                  'text-neutral-500 transform transition ease cursor-pointer',
-                                  open ? 'rotate-180' : 'rotate-0'
-                                )}
-                              />
-                            </Combobox.Button>
-                          </div>
-                        </div>
-                      </div>
-                      <Transition
-                        enter="transition duration-100 ease-out"
-                        enterFrom="transform scale-95 opacity-0"
-                        enterTo="transform scale-100 opacity-100"
-                        leave="transition duration-75 ease-out"
-                        leaveFrom="transform scale-100 opacity-100"
-                        leaveTo="transform scale-95 opacity-0"
-                      >
-                        <Combobox.Options as={Fragment}>
-                          <div className="bg-zinc-300 dark:bg-zinc-800 p-2 rounded-b-md shadow-2xl z-20 absolute max-h-80 overflow-y-auto w-full border border-t-none border-neutral-500/20 divide-y divide-neutral-500/20">
-                            {filteredApplications.map((application: CoolifyApplicationType) => (
-                              <Combobox.Option as="div" key={application.id} value={application}>
-                                {({ active, selected }) => (
-                                  <div
-                                    className={clsx(
-                                      'flex flex-col gap-1 p-2 cursor-pointer rounded-md w-full',
-                                      active && 'bg-zinc-400 dark:bg-zinc-700'
-                                    )}
-                                  >
-                                    <div className="font-semibold text-black dark:text-white">
-                                      {application.name}
-                                    </div>
-                                    <div className="text-neutral-500 text-2xs">
-                                      {application.fqdn || application.id}
-                                    </div>
-                                  </div>
-                                )}
-                              </Combobox.Option>
-                            ))}
-                          </div>
-                        </Combobox.Options>
-                      </Transition>
-                    </>
-                  )}
-                </Combobox>
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="font-medium text-sm text-black dark:text-white">
-                    Sync preview deployments
-                  </div>
-                  <div className="text-neutral-500 text-2xs">
+          <SyncFormSection title="Destination">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <SyncCombobox
+                label="Application"
+                items={applications}
+                value={application}
+                onChange={setApplication}
+                itemKey={(a) => a.id}
+                itemLabel={(a) => a.name}
+                itemDetail={(a) => a.fqdn || a.id}
+              />
+              <Field className="space-y-1.5">
+                <Label className={SYNC_LABEL}>Sync preview deployments</Label>
+                <div className="flex items-start gap-3">
+                  <ToggleSwitch value={syncPreview} onToggle={toggleSyncPreview} />
+                  <Description className="text-2xs text-neutral-500">
                     Also overwrite the preview copy of each variable, so pull request previews get
                     these values too.
-                  </div>
+                  </Description>
                 </div>
-                <ToggleSwitch
-                  value={syncPreview}
-                  onToggle={() => {
-                    setSyncPreview(!syncPreview)
-                    // The consent text changes with this toggle, so ask again
-                    setConsentGiven(false)
-                  }}
-                />
-              </div>
-
-              <Alert variant="info" size="sm" icon={true}>
-                Coolify doesn&apos;t redeploy on sync. New values apply on the application&apos;s
-                next deployment.
-              </Alert>
+              </Field>
             </div>
+            <p className="text-xs text-neutral-500">
+              Coolify doesn&apos;t redeploy on sync. New values apply on the application&apos;s next
+              deployment.
+            </p>
+          </SyncFormSection>
 
-            <Alert variant="warning" size="sm">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={consentGiven}
-                  onChange={(e) => setConsentGiven(e.target.checked)}
-                  className="accent-emerald-500 mt-1"
-                />
-                <span className="block space-y-1">
-                  <span className="block">
-                    I understand that:<span className="text-red-500 ml-0.5">*</span>
-                  </span>
-                  {consentPoints.map((point) => (
-                    <span key={point} className="flex gap-2 pl-1">
-                      <span aria-hidden="true">•</span>
-                      {point}
-                    </span>
-                  ))}
+          <Alert variant="warning" size="sm">
+            <label className="flex cursor-pointer items-start gap-2">
+              <span className="mt-1 shrink-0">
+                <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
+              </span>
+              <span className="block space-y-1">
+                <span className="block">
+                  I understand that:
+                  <Required />
                 </span>
-              </label>
-            </Alert>
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-8">
-          <div>
-            {credentialsValid && (
-              <Button
-                variant="secondary"
-                type="button"
-                icon={FaArrowLeft}
-                onClick={() => {
-                  setCredentialsValid(false)
-                  setConsentGiven(false)
-                }}
-              >
-                Back
-              </Button>
-            )}
-          </div>
-          <Button
-            isLoading={loading || creating}
-            variant="primary"
-            type="submit"
-            icon={credentialsValid ? FaCheck : FaArrowRight}
-            iconPosition={credentialsValid ? 'left' : 'right'}
-            disabled={credentialsValid && !consentGiven}
-          >
-            {credentialsValid ? 'Create' : 'Next'}
-          </Button>
-        </div>
-      </form>
-    </div>
+                {consentPoints.map((point) => (
+                  <span key={point} className="flex gap-2 pl-1">
+                    <span aria-hidden>•</span>
+                    {point}
+                  </span>
+                ))}
+              </span>
+            </label>
+          </Alert>
+        </>
+      )}
+
+      <SyncFormFooter
+        onSettings={credentialsValid}
+        editing={Boolean(sync)}
+        loading={loading || saving}
+      />
+    </form>
   )
 }

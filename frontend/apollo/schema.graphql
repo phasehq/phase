@@ -1928,6 +1928,13 @@ type Mutation {
   triggerSync(syncId: ID): TriggerSync
   toggleSyncActive(syncId: ID): ToggleSyncActive
   updateSyncAuthentication(credentialId: ID, syncId: ID): UpdateSyncAuthentication
+
+  """
+  Edits a sync: its environment, folder, credentials and service options. The
+  options are the arguments of the service's create mutation, by GraphQL name.
+  Values left out keep what the sync has.
+  """
+  updateSync(credentialId: ID, envId: ID, options: GenericScalar, path: String, syncId: ID!): UpdateSync
   createProviderCredentials(credentials: JSONString, name: String, orgId: ID, provider: String): CreateProviderCredentials
   updateProviderCredentials(credentialId: ID, credentials: JSONString, name: String): UpdateProviderCredentials
   deleteProviderCredentials(credentialId: ID): DeleteProviderCredentials
@@ -2562,6 +2569,15 @@ type ToggleSyncActive {
 }
 
 type UpdateSyncAuthentication {
+  sync: EnvironmentSyncType
+}
+
+"""
+Edits a sync: its environment, folder, credentials and service options. The
+options are the arguments of the service's create mutation, by GraphQL name.
+Values left out keep what the sync has.
+"""
+type UpdateSync {
   sync: EnvironmentSyncType
 }
 

@@ -1,88 +1,107 @@
 import GetGitLabResources from '@/graphql/queries/syncing/gitlab/getResources.gql'
 import GetGitLabEnvironments from '@/graphql/queries/syncing/gitlab/getEnvironments.gql'
 import GetGitLabGroupEnvironmentScopes from '@/graphql/queries/syncing/gitlab/getGroupEnvironmentScopes.gql'
-import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
 import CreateNewGitlabCiSync from '@/graphql/mutations/syncing/gitlab/createGitlabCISync.gql'
-import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
-import { Fragment, useContext, useEffect, useState } from 'react'
-import { Button } from '../../common/Button'
-import {
-  EnvironmentType,
-  GitLabGroupType,
-  GitLabProjectType,
-  ProviderCredentialsType,
-} from '@/apollo/graphql'
-import { Combobox, Popover, RadioGroup, Tab, Transition } from '@headlessui/react'
-import clsx from 'clsx'
-import {
-  FaAngleDoubleDown,
-  FaCheckCircle,
-  FaChevronDown,
-  FaCircle,
-  FaDotCircle,
-  FaExclamationTriangle,
-  FaExternalLinkSquareAlt,
-  FaInfoCircle,
-} from 'react-icons/fa'
+import { useLazyQuery, useQuery } from '@apollo/client'
+import { FormEvent, ReactNode, useContext, useState } from 'react'
+import { GitLabGroupType, GitLabProjectType, ProviderCredentialsType } from '@/apollo/graphql'
+import { Description, Field, Label } from '@headlessui/react'
+import { FaExternalLinkAlt } from 'react-icons/fa'
 import { toast } from 'react-toastify'
-
 import { organisationContext } from '@/contexts/organisationContext'
-import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
-import { ProviderIcon } from '../ProviderIcon'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
-import Link from 'next/link'
-import { Alert } from '@/components/common/Alert'
 import {
   GITLAB_ALL_ENVIRONMENTS_SCOPE,
   isValidGitLabEnvironmentScope,
 } from '@/utils/syncing/gitlab'
+import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
+import type { SyncFormProps } from '../SyncForm'
+import {
+  SYNC_LABEL,
+  SyncCombobox,
+  SyncCredentialBar,
+  SyncFlowDivider,
+  SyncFormFooter,
+  SyncFormLoading,
+  SyncFormSection,
+  SyncPills,
+  SyncSourceFields,
+} from '../SyncFormParts'
+import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 import { GitLabEnvironmentScopePicker } from './GitLabEnvironmentScopePicker'
-import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
-export const CreateGitLabCISync = (props: { appId: string; closeModal: () => void }) => {
+const RESOURCE_TYPES = [
+  { value: false, label: 'Project' },
+  { value: true, label: 'Group' },
+]
+
+type GitLabResource = { id?: string | null }
+
+const projectLabel = (project: GitLabProjectType) =>
+  project.namespace?.name ? `${project.namespace.name}/${project.name}` : project.name ?? ''
+
+/** A toggle for how GitLab treats the synced variables */
+const VariableToggle = (props: {
+  label: string
+  value: boolean
+  onChange: (value: boolean) => void
+  docsUrl: string
+  children: ReactNode
+}) => {
+  const { label, value, onChange, docsUrl, children } = props
+
+  return (
+    <Field className="flex items-start justify-between gap-4">
+      <div className="min-w-0 flex-1 space-y-1">
+        <Label className={SYNC_LABEL}>{label}</Label>
+        <Description className="text-2xs text-neutral-500">
+          {children}{' '}
+          <a
+            href={docsUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-500"
+          >
+            GitLab docs
+            <FaExternalLinkAlt className="text-[9px]" />
+          </a>
+        </Description>
+      </div>
+      <ToggleSwitch value={value} onToggle={() => onChange(!value)} />
+    </Field>
+  )
+}
+
+export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const stored = storedOptions(sync)
+  const storedIsGroup = Boolean(stored.is_group)
+  // Older syncs have no scope: saving them stores all environments
+  const storedScope: string = stored.environment_scope || GITLAB_ALL_ENVIRONMENTS_SCOPE
 
-  const { appId, closeModal } = props
-
-  const { data: appEnvsData } = useQuery(GetAppEnvironments, {
-    variables: {
-      appId,
-    },
-  })
-  const { data: credentialsData } = useQuery(GetSavedCredentials, {
-    variables: { orgId: organisation!.id },
+  const source = useSyncSource(appId, sync)
+  const { save, saving } = useSaveSync({
+    appId,
+    sync,
+    createMutation: CreateNewGitlabCiSync,
+    closeModal,
   })
 
   const [getGitLabResources, { loading }] = useLazyQuery(GetGitLabResources)
 
-  const [createGitlabCiSync, { data: syncData, loading: creating }] =
-    useMutation(CreateNewGitlabCiSync)
-
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
+  const [credential, setCredential] = useState<ProviderCredentialsType | null>(
+    sync?.authentication ?? null
+  )
+  const [credentialsValid, setCredentialsValid] = useState(false)
 
   const [projects, setProjects] = useState<GitLabProjectType[]>([])
   const [groups, setGroups] = useState<GitLabGroupType[]>([])
-
+  const [isGroup, setIsGroup] = useState(storedIsGroup)
   const [selectedProject, setSelectedProject] = useState<GitLabProjectType | null>(null)
-
   const [selectedGroup, setSelectedGroup] = useState<GitLabGroupType | null>(null)
-
-  const [isGroup, setIsGroup] = useState(false)
-
-  const [projectsQuery, setProjectsQuery] = useState('')
-  const [groupsQuery, setGroupsQuery] = useState('')
-
-  const [phaseEnv, setPhaseEnv] = useState<EnvironmentType | null>(null)
-  const [path, setPath] = useState('/')
-
-  const [isMasked, setMasked] = useState(false)
-  const [isProtected, setProtected] = useState(false)
-
-  const [environmentScope, setEnvironmentScope] = useState(GITLAB_ALL_ENVIRONMENTS_SCOPE)
-
-  const [credentialsValid, setCredentialsValid] = useState(false)
+  const [environmentScope, setEnvironmentScope] = useState(storedScope)
+  const [isMasked, setMasked] = useState<boolean>(Boolean(stored.masked))
+  const [isProtected, setProtected] = useState<boolean>(Boolean(stored.protected))
 
   // Environments only exist on projects. For groups, suggest the scopes already used
   // by the group's variables, like GitLab does.
@@ -109,482 +128,189 @@ export const CreateGitLabCISync = (props: { appId: string; closeModal: () => voi
     ? groupScopesData?.gitlabGroupEnvironmentScopes || []
     : environmentsData?.gitlabEnvironments || []
 
-  // Preselect the first available env
-  useEffect(() => {
-    if (appEnvsData?.appEnvironments.length > 0) {
-      const defaultEnv: EnvironmentType = appEnvsData.appEnvironments[0]
-      setPhaseEnv(defaultEnv)
-    }
-  }, [appEnvsData])
+  const findStored = <T extends GitLabResource>(
+    items: T[],
+    pathOf: (item: T) => string | null | undefined
+  ) =>
+    items.find((item) => item.id === stored.resource_id) ??
+    // Older syncs only stored the path
+    items.find((item) => pathOf(item) === stored.resource_path)
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
+  const checkCredentials = async () => {
+    if (!credential) {
+      toast.error('Please select a credential to use for this sync')
+      return
+    }
+    const { data } = await getGitLabResources({
+      variables: { credentialId: credential.id },
+      fetchPolicy: 'network-only',
+    })
+    if (!data) return
+    const fetchedProjects: GitLabProjectType[] = data.gitlabProjects ?? []
+    const fetchedGroups: GitLabGroupType[] = data.gitlabGroups ?? []
+
+    // Keep what's chosen, or what the sync uses, wherever these credentials can still see it
+    const project = selectedProject
+      ? fetchedProjects.find((p) => p.id === selectedProject.id)
+      : !storedIsGroup && findStored(fetchedProjects, (p) => p.pathWithNamespace)
+    const group = selectedGroup
+      ? fetchedGroups.find((g) => g.id === selectedGroup.id)
+      : storedIsGroup && findStored(fetchedGroups, (g) => g.fullPath)
+
+    setProjects(fetchedProjects)
+    setGroups(fetchedGroups)
+    setSelectedProject(project || null)
+    setSelectedGroup(group || null)
+    setCredentialsValid(true)
+  }
+
+  const opening = useOpenOnSettings(sync, checkCredentials)
+
+  const handleCredentialChange = (cred: ProviderCredentialsType) => {
+    // Projects and groups belong to the GitLab instance of the credential
+    if (cred.id !== credential?.id) {
+      setSelectedProject(null)
+      setSelectedGroup(null)
+      setEnvironmentScope(storedScope)
+    }
+    setCredential(cred)
+  }
+
+  const handleResourceTypeChange = (group: boolean) => {
+    setIsGroup(group)
+    setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
+  }
+
+  const handleProjectChange = (project: GitLabProjectType | null) => {
+    // A scope chosen for another project may not apply to this one
+    if (selectedProject && project && project.id !== selectedProject.id)
+      setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
+    setSelectedProject(project)
+  }
+
+  const handleGroupChange = (group: GitLabGroupType | null) => {
+    // A scope chosen for another group may not apply to this one
+    if (selectedGroup && group && group.id !== selectedGroup.id)
+      setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
+    setSelectedGroup(group)
+  }
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
-    if (credential === null) {
-      toast.error('Please select a credential to use for this sync')
-      return false
-    } else if (!credentialsValid) {
-      const { data: gitlabData } = await getGitLabResources({
-        variables: {
-          credentialId: credential.id,
-        },
-        fetchPolicy: 'network-only',
-      })
-      if (gitlabData) {
-        setProjects(gitlabData?.gitlabProjects || [])
-        setGroups(gitlabData?.gitlabGroups || [])
-        setCredentialsValid(true)
-      }
-    } else if (isGroup && !selectedGroup) {
-      toast.error('Please select a group to sync with!')
-      return false
-    } else if (!isGroup && !selectedProject) {
-      toast.error('Please select a project to sync with!')
-      return false
+    if (!credentialsValid) return checkCredentials()
+
+    const resource = isGroup
+      ? selectedGroup && { id: selectedGroup.id, path: selectedGroup.fullPath }
+      : selectedProject && { id: selectedProject.id, path: selectedProject.pathWithNamespace }
+
+    if (!credential || !source.env) {
+      toast.error('Please select an environment to sync')
+    } else if (!resource) {
+      toast.error(`Please select a ${isGroup ? 'group' : 'project'} to sync with!`)
     } else if (!isValidGitLabEnvironmentScope(environmentScope)) {
       toast.error('Please enter a valid GitLab environment scope!')
-      return false
     } else {
-      try {
-        await createGitlabCiSync({
-          variables: {
-            envId: phaseEnv?.id,
-            path,
-            credentialId: credential.id,
-            resourceId: isGroup ? selectedGroup?.id : selectedProject?.id,
-            resourcePath: isGroup ? selectedGroup?.fullPath : selectedProject?.pathWithNamespace,
-            isGroup,
-            isMasked,
-            isProtected,
-            environmentScope,
-          },
-          refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
-        })
-      } catch {
-        // Errors are surfaced as toasts by the Apollo error link
-        return false
-      }
-      toast.success('Created new Sync!')
-      closeModal()
+      await save({
+        envId: source.env.id,
+        path: source.path,
+        credentialId: credential.id,
+        resourcePath: resource.path,
+        resourceId: resource.id,
+        isGroup,
+        masked: isMasked,
+        protected: isProtected,
+        environmentScope,
+      })
     }
   }
 
-  const filteredProjects = projects.filter((project) => {
-    if (projectsQuery === '') {
-      return true // If the query is empty, include all projects
-    }
-
-    const queryLower = projectsQuery.toLowerCase()
-    const nameMatches = project.name?.toLowerCase().includes(queryLower) || false
-    const namespaceMatches = project.namespace?.name?.toLowerCase().includes(queryLower) || false
-
-    return nameMatches || namespaceMatches
-  })
-
-  const filteredGroups = groups.filter((group) => {
-    if (groupsQuery === '') {
-      return true // If the query is empty, include all groups
-    }
-
-    const queryLower = groupsQuery.toLowerCase()
-    const nameMatches = group.fullName?.toLowerCase().includes(queryLower) || false
-
-    return nameMatches
-  })
+  if (opening) return <SyncFormLoading />
 
   return (
-    <div className="space-y-6">
-      <div>
-        <div className="text-sm font-semibold text-black dark:text-white flex items-center gap-2">
-          <ProviderIcon providerId="gitlab" />
-          GitLab CI
-        </div>
-        <div className="text-neutral-500 text-2xs">Sync an environment with GitLab CI.</div>
-      </div>
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {!credentialsValid ? (
+        <ProviderCredentialPicker
+          credential={credential}
+          setCredential={handleCredentialChange}
+          orgId={organisation!.id}
+          providerFilter="gitlab"
+          setDefault={!sync}
+        />
+      ) : (
+        <>
+          <SyncCredentialBar credential={credential} onChange={() => setCredentialsValid(false)} />
 
-      <form onSubmit={handleSubmit}>
-        {!credentialsValid && (
-          <div className="space-y-4">
-            <div className="font-medium text-black dark:text-white">
-              Step 1: Choose authentication credentials
-            </div>
-            <div className="flex items-end gap-2 justify-between">
-              <div className="w-full">
-                <ProviderCredentialPicker
-                  credential={credential}
-                  setCredential={(cred) => {
-                    // Projects and groups belong to the GitLab instance of the credential
-                    if (cred?.id !== credential?.id) {
-                      setSelectedProject(null)
-                      setSelectedGroup(null)
-                      setProjectsQuery('')
-                      setGroupsQuery('')
-                      setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
-                    }
-                    setCredential(cred)
-                  }}
-                  orgId={organisation!.id}
-                  providerFilter={'gitlab'}
-                  setDefault={true}
+          <SyncSourceFields appId={appId} source={source} />
+
+          <SyncFlowDivider />
+
+          <SyncFormSection title="Destination">
+            <SyncPills
+              label="Resource type"
+              value={isGroup}
+              onChange={handleResourceTypeChange}
+              options={RESOURCE_TYPES}
+              required
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              {isGroup ? (
+                <SyncCombobox
+                  key="group"
+                  label="Group"
+                  items={groups}
+                  value={selectedGroup}
+                  onChange={handleGroupChange}
+                  itemKey={(group) => group.id ?? ''}
+                  itemLabel={(group) => group.fullName ?? ''}
+                  itemDetail={(group) => group.fullPath}
                 />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {credentialsValid && (
-          <div className="space-y-6">
-            <div className="font-medium text-black dark:text-white">
-              Step 2: Select source and destination for Secrets
-            </div>
-            <div className="space-y-4">
-              <RadioGroup value={phaseEnv} onChange={setPhaseEnv}>
-                <RadioGroup.Label as={Fragment}>
-                  <label className="block text-neutral-500 text-sm mb-2">Phase Environment</label>
-                </RadioGroup.Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {appEnvsData.appEnvironments.map((env: EnvironmentType) => (
-                    <RadioGroup.Option key={env.id} value={env} as={Fragment}>
-                      {({ active, checked }) => (
-                        <div
-                          className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full capitalize',
-                            active && 'border-zinc-700',
-                            checked && 'bg-zinc-700'
-                          )}
-                        >
-                          {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          <span>{env.name}</span>
-                        </div>
-                      )}
-                    </RadioGroup.Option>
-                  ))}
-                </div>
-              </RadioGroup>
-
-              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
-            </div>
-
-            <div className="flex justify-between items-center gap-4 py-4">
-              <div className="border-b border-neutral-500/40 w-full"></div>
-              <FaAngleDoubleDown className="shrink-0 text-neutral-500 text-xl" />
-              <div className="border-b border-neutral-500/40 w-full"></div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-8">
-              <div className="relative col-span-2">
-                <Tab.Group
-                  selectedIndex={isGroup ? 1 : 0}
-                  onChange={(index: number) => {
-                    setIsGroup(index === 0 ? false : true)
-                    setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
-                  }}
-                >
-                  <Tab.List className="flex gap-2 w-full border-b border-neutral-500/20 text-zinc-900 dark:text-zinc-100">
-                    <Tab as={Fragment}>
-                      {({ selected }) => (
-                        <div
-                          className={clsx(
-                            'p-2 text-xs font-medium border-b focus:outline-none',
-                            selected
-                              ? 'border-emerald-500 font-semibold'
-                              : ' border-transparent cursor-pointer'
-                          )}
-                        >
-                          GitLab Projects
-                        </div>
-                      )}
-                    </Tab>
-                    <Tab as={Fragment}>
-                      {({ selected }) => (
-                        <div
-                          className={clsx(
-                            'p-2 text-xs font-medium border-b focus:outline-none',
-                            selected
-                              ? 'border-emerald-500 font-semibold'
-                              : ' border-transparent cursor-pointer'
-                          )}
-                        >
-                          GitLab Groups
-                        </div>
-                      )}
-                    </Tab>
-                  </Tab.List>
-                  <Tab.Panels className="py-4">
-                    <Tab.Panel>
-                      <Combobox
-                        as="div"
-                        value={selectedProject}
-                        onChange={(project: GitLabProjectType | null) => {
-                          // A scope chosen for another project may not apply to this one
-                          if (selectedProject && project && project.id !== selectedProject.id)
-                            setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
-                          setSelectedProject(project)
-                        }}
-                      >
-                        {({ open }) => (
-                          <>
-                            <div className="space-y-2">
-                              <Combobox.Label as={Fragment}>
-                                <label
-                                  className="block text-neutral-500 text-sm font-bold"
-                                  htmlFor="name"
-                                >
-                                  GitLab Project
-                                </label>
-                              </Combobox.Label>
-                              <div className="w-full relative flex items-center">
-                                <Combobox.Input
-                                  className="w-full"
-                                  onChange={(event) => setProjectsQuery(event.target.value)}
-                                  required
-                                  displayValue={(project: GitLabProjectType) =>
-                                    project
-                                      ? `${project?.namespace?.name}/${project?.name}`
-                                      : projectsQuery || ''
-                                  }
-                                />
-                                <div className="absolute inset-y-0 right-2 flex items-center">
-                                  <Combobox.Button>
-                                    <FaChevronDown
-                                      className={clsx(
-                                        'text-neutral-500 transform transition ease cursor-pointer',
-                                        open ? 'rotate-180' : 'rotate-0'
-                                      )}
-                                    />
-                                  </Combobox.Button>
-                                </div>
-                              </div>
-                            </div>
-                            <Transition
-                              enter="transition duration-100 ease-out"
-                              enterFrom="transform scale-95 opacity-0"
-                              enterTo="transform scale-100 opacity-100"
-                              leave="transition duration-75 ease-out"
-                              leaveFrom="transform scale-100 opacity-100"
-                              leaveTo="transform scale-95 opacity-0"
-                            >
-                              <Combobox.Options as={Fragment}>
-                                <div className="bg-zinc-200 dark:bg-zinc-800 p-2 rounded-b-md shadow-2xl z-20 absolute max-h-96 w-full overflow-y-auto border border-t-none border-neutral-500/20 divide-y divide-neutral-500/20">
-                                  {filteredProjects.map((project: GitLabProjectType) => (
-                                    <Combobox.Option
-                                      as="div"
-                                      key={`${project.namespace?.fullPath}/${project.name}`}
-                                      value={project}
-                                    >
-                                      {({ active, selected }) => (
-                                        <div
-                                          className={clsx(
-                                            'flex items-center justify-between gap-2 p-2 cursor-pointer  w-full border-b border-neutral-500/20',
-                                            active && 'bg-zinc-300 dark:bg-zinc-700'
-                                          )}
-                                        >
-                                          <div className="flex items-center gap-2">
-                                            <ProviderIcon providerId="gitlab" />
-                                            <div>
-                                              <div className="font-semibold text-black dark:text-white">
-                                                {project.name}{' '}
-                                              </div>
-                                              <div className="text-neutral-500 text-2xs">
-                                                {project.namespace?.fullPath}
-                                              </div>
-                                            </div>
-                                          </div>
-                                          {selected && (
-                                            <FaCheckCircle className="shrink-0 text-emerald-500" />
-                                          )}
-                                        </div>
-                                      )}
-                                    </Combobox.Option>
-                                  ))}
-                                </div>
-                              </Combobox.Options>
-                            </Transition>
-                          </>
-                        )}
-                      </Combobox>
-                    </Tab.Panel>
-                    <Tab.Panel>
-                      <Combobox
-                        value={selectedGroup}
-                        onChange={(group: GitLabGroupType | null) => {
-                          // A scope chosen for another group may not apply to this one
-                          if (selectedGroup && group && group.id !== selectedGroup.id)
-                            setEnvironmentScope(GITLAB_ALL_ENVIRONMENTS_SCOPE)
-                          setSelectedGroup(group)
-                        }}
-                      >
-                        {({ open }) => (
-                          <>
-                            <div className="space-y-2">
-                              <Combobox.Label as={Fragment}>
-                                <label className="block text-neutral-500 text-sm" htmlFor="name">
-                                  GitLab Group
-                                </label>
-                              </Combobox.Label>
-                              <div className="w-full relative flex items-center">
-                                <Combobox.Input
-                                  className="w-full"
-                                  onChange={(event) => setGroupsQuery(event.target.value)}
-                                  required
-                                  displayValue={(group: GitLabGroupType) =>
-                                    group ? group?.fullName! : groupsQuery || ''
-                                  }
-                                />
-                                <div className="absolute inset-y-0 right-2 flex items-center">
-                                  <Combobox.Button>
-                                    <FaChevronDown
-                                      className={clsx(
-                                        'text-neutral-500 transform transition ease cursor-pointer',
-                                        open ? 'rotate-180' : 'rotate-0'
-                                      )}
-                                    />
-                                  </Combobox.Button>
-                                </div>
-                              </div>
-                            </div>
-                            <Transition
-                              enter="transition duration-100 ease-out"
-                              enterFrom="transform scale-95 opacity-0"
-                              enterTo="transform scale-100 opacity-100"
-                              leave="transition duration-75 ease-out"
-                              leaveFrom="transform scale-100 opacity-100"
-                              leaveTo="transform scale-95 opacity-0"
-                            >
-                              <Combobox.Options as={Fragment}>
-                                <div className="bg-zinc-200 dark:bg-zinc-800 p-2 rounded-md w-full shadow-2xl z-20 absolute max-h-96 overflow-y-auto">
-                                  {filteredGroups.map((group: GitLabGroupType) => (
-                                    <Combobox.Option key={group.fullName} value={group}>
-                                      {({ active, selected }) => (
-                                        <div
-                                          className={clsx(
-                                            'flex items-center justify-between gap-2 p-2 cursor-pointer  w-full border-b border-neutral-500/20',
-                                            active && 'bg-zinc-300 dark:bg-zinc-700'
-                                          )}
-                                        >
-                                          <div className="flex items-center gap-2">
-                                            <ProviderIcon providerId="gitlab" />
-                                            <div>
-                                              <div className="font-semibold text-black dark:text-white">
-                                                {group.fullName}{' '}
-                                              </div>
-                                            </div>
-                                          </div>
-                                          {selected && (
-                                            <FaCheckCircle className="shrink-0 text-emerald-500" />
-                                          )}
-                                        </div>
-                                      )}
-                                    </Combobox.Option>
-                                  ))}
-                                </div>
-                              </Combobox.Options>
-                            </Transition>
-                          </>
-                        )}
-                      </Combobox>
-                    </Tab.Panel>
-                  </Tab.Panels>
-                </Tab.Group>
-
-                <GitLabEnvironmentScopePicker
-                  value={environmentScope}
-                  onChange={setEnvironmentScope}
-                  environments={environments}
-                  loading={isGroup ? loadingGroupScopes : loadingEnvironments}
-                  isGroup={isGroup}
+              ) : (
+                <SyncCombobox
+                  key="project"
+                  label="Project"
+                  items={projects}
+                  value={selectedProject}
+                  onChange={handleProjectChange}
+                  itemKey={(project) => project.id ?? ''}
+                  itemLabel={projectLabel}
+                  itemDetail={(project) => project.pathWithNamespace}
                 />
-              </div>
-
-              <div className="col-span-2 space-y-4 divide-y divide-neutral-500/20">
-                <div className="flex items-center justify-between">
-                  <div
-                    className={clsx(
-                      'flex items-center gap-2 font-medium text-sm',
-                      isProtected ? 'text-zinc-900 dark:text-zinc-100' : 'text-neutral-500'
-                    )}
-                  >
-                    Protect variables
-                    <Popover className="relative">
-                      <Popover.Button>
-                        <FaInfoCircle />
-                      </Popover.Button>
-                      <Popover.Panel className="absolute top-0 left-6 w-96 rounded-lg shadow-xl dark:bg-zinc-900">
-                        <Alert variant="info" size="sm">
-                          <div className="text-2xs">
-                            Optional. If selected, the variable is only available in pipelines that
-                            run on protected branches or protected tags on GitLab.
-                            <Link
-                              href="https://docs.gitlab.com/ee/ci/variables/"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <div className="flex items-center gap-1 underline">
-                                GitLab Docs <FaExternalLinkSquareAlt />
-                              </div>
-                            </Link>
-                          </div>
-                        </Alert>
-                      </Popover.Panel>
-                    </Popover>
-                  </div>
-
-                  <ToggleSwitch value={isProtected} onToggle={() => setProtected(!isProtected)} />
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between pt-3">
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 space-y-1 font-medium text-sm',
-                        isMasked ? 'text-zinc-900 dark:text-zinc-100' : 'text-neutral-500'
-                      )}
-                    >
-                      Mask variables
-                      <Popover className="relative">
-                        <Popover.Button>
-                          <FaExclamationTriangle />
-                        </Popover.Button>
-                        <Popover.Panel className="absolute top-0 left-6 w-96 rounded-lg shadow-xl">
-                          <Alert variant="warning" size="sm">
-                            <div className="text-2xs">
-                              Optional. If selected, the variable&apos;s Value is masked in GitLab
-                              job logs. The variable will fail to sync if the value does not meet
-                              the masking requirements in GitLab.
-                              <Link
-                                href="https://docs.gitlab.com/ee/ci/variables/#mask-a-cicd-variable"
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <div className="flex items-center gap-1 underline">
-                                  GitLab Docs <FaExternalLinkSquareAlt />
-                                </div>
-                              </Link>
-                            </div>
-                          </Alert>
-                        </Popover.Panel>
-                      </Popover>
-                    </div>
-                    <ToggleSwitch value={isMasked} onToggle={() => setMasked(!isMasked)} />
-                  </div>
-                </div>
-              </div>
+              )}
+              <GitLabEnvironmentScopePicker
+                value={environmentScope}
+                onChange={setEnvironmentScope}
+                environments={environments}
+                loading={isGroup ? loadingGroupScopes : loadingEnvironments}
+                isGroup={isGroup}
+              />
+              <VariableToggle
+                label="Protect variables"
+                value={isProtected}
+                onChange={setProtected}
+                docsUrl="https://docs.gitlab.com/ee/ci/variables/"
+              >
+                Only available in pipelines that run on protected branches or protected tags.
+              </VariableToggle>
+              <VariableToggle
+                label="Mask variables"
+                value={isMasked}
+                onChange={setMasked}
+                docsUrl="https://docs.gitlab.com/ee/ci/variables/#mask-a-cicd-variable"
+              >
+                Values are masked in job logs. A variable fails to sync if its value doesn&apos;t
+                meet GitLab&apos;s masking requirements.
+              </VariableToggle>
             </div>
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-8">
-          <div>
-            {credentialsValid && (
-              <Button variant="secondary" type="button" onClick={() => setCredentialsValid(false)}>
-                Back
-              </Button>
-            )}
-          </div>
-          <Button isLoading={loading || creating} variant="primary" type="submit">
-            {credentialsValid ? 'Create' : 'Next'}
-          </Button>
-        </div>
-      </form>
-    </div>
+          </SyncFormSection>
+        </>
+      )}
+
+      <SyncFormFooter
+        onSettings={credentialsValid}
+        editing={Boolean(sync)}
+        loading={loading || saving}
+      />
+    </form>
   )
 }

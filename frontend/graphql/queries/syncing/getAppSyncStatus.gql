@@ -7,6 +7,7 @@ query GetAppSyncStatus($appId: ID!) {
       name
       envType
       index
+      color
       app {
         id
         name
