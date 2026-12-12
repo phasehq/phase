@@ -55,7 +55,7 @@ def test_the_first_windows_are_created_once_the_tables_exist():
     executed, ensure = _create()
 
     ensure.assert_called_once_with(tables.SECRET_READ_TABLES, using="default")
-    assert len(executed) == 10
+    assert len(executed) == 8
 
 
 def test_there_are_no_foreign_keys_and_no_default_partition():
@@ -89,13 +89,24 @@ def test_reversing_drops_the_tables():
 
 
 def test_the_model_has_the_tables_columns():
-    declared = re.findall(r'^\s+"?(\w+)"? (?:bigint|text|bytea|integer|timestamptz|inet|varchar)', tables.EVENTS, re.M)
+    declared = re.findall(r'^\s+"?(\w+)"? (?:uuid|text|bytea|integer|timestamptz|inet|varchar)', tables.EVENTS, re.M)
 
     assert sorted(declared) == sorted(
         field.column for field in SecretReadEvent._meta.concrete_fields
     )
     assert SecretReadEvent._meta.managed is False
     assert SecretReadEvent._meta.db_table == "api_secretreadevent"
+
+
+def test_ids_are_uuids_the_app_supplies_not_a_counter():
+    # A counter shared by every organisation would tell each of them how
+    # many fetches the others make
+    executed, _ = _create()
+
+    assert "id uuid NOT NULL," in " ".join(tables.EVENTS.split())
+    assert not any("SEQUENCE" in s.upper() or "NEXTVAL" in s.upper() for s in executed)
+    assert SecretReadEvent._meta.pk.get_internal_type() == "UUIDField"
+    assert not SecretReadEvent._meta.pk.has_default()
 
 
 def test_the_model_declares_no_database_constraint_or_cascade():

@@ -54,7 +54,7 @@ from api.models import (
 from types import SimpleNamespace
 from django.db.models import Count
 from django.utils import timezone
-from api.utils.secret_read_log import event_ref, read_sets, set_key
+from api.utils.secret_read_log import read_sets, set_key
 from api.utils.access.roles import OWNER_ROLE_KEY, get_default_role_template, prune_retired_permissions
 from graphql import GraphQLError
 from itertools import chain
@@ -647,7 +647,7 @@ class ReadLogEntry:
 
     def __init__(self, event):
         self.event = event
-        self.id = event_ref(event)
+        self.id = str(event.id)
         self.timestamp = event.timestamp
         self.ip_address = event.ip_address
         self.user_agent = event.user_agent

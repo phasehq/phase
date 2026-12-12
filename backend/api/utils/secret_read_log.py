@@ -49,6 +49,47 @@ _stored_sets = OrderedDict()
 _create_failed = {}
 _failure_logged_at = None
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
+_RANDOM_BITS = (1 << 62) - 1
+
+
+def _microseconds(moment):
+    since = moment - _EPOCH
+    return (since.days * 86_400 + since.seconds) * 1_000_000 + since.microseconds
+
+
+def event_id(moment):
+    """A version 7 UUID (RFC 9562) for a read at `moment`: the timestamp to
+    the microsecond, then 62 random bits."""
+    milliseconds, microseconds = divmod(_microseconds(moment), 1000)
+    return uuid.UUID(
+        int=(milliseconds << 80)
+        | (7 << 76)
+        # The fraction of the millisecond, in the 12 bits after the version
+        | ((microseconds * 4096 // 1000) << 64)
+        | (0b10 << 62)
+        | (uuid.uuid4().int & _RANDOM_BITS)
+    )
+
+
+def event_time(value):
+    """The timestamp in a read event's id, or None if `value` isn't one. A
+    SecretEvent's id is a version 4 UUID, so it is told apart."""
+    try:
+        value = uuid.UUID(str(value))
+    except ValueError:
+        return None
+    if value.version != 7:
+        return None
+    fraction = (value.int >> 64) & 0xFFF
+    microseconds = -(-fraction * 1000 // 4096)
+    try:
+        return _EPOCH + timedelta(
+            microseconds=(value.int >> 80) * 1000 + microseconds
+        )
+    except OverflowError:
+        return None
+
 
 def _plan_sql():
     # KEY SHARE, as a foreign key check takes: a purge of the environment
@@ -109,6 +150,7 @@ def _write(environment_id, secrets, actor, now, written):
                 # Once the outermost transaction commits, not before
                 transaction.on_commit(lambda: _remember(key))
         SecretReadEvent.objects.create(
+            id=event_id(now),
             environment_id=environment_id,
             digest=digest,
             secret_count=len(secret_ids),
@@ -212,31 +254,6 @@ def log_secret_read(
             log_per_secret(fetched)
 
 
-EVENT_REF_PREFIX = "re"
-
-
-def event_ref(event):
-    """The event's id on the logs page and in log streams. Carries the
-    timestamp, which the primary key lookup needs."""
-    microseconds = (
-        int(event.timestamp.timestamp()) * 1_000_000 + event.timestamp.microsecond
-    )
-    return f"{EVENT_REF_PREFIX}-{microseconds}-{event.id}"
-
-
-def parse_event_ref(ref):
-    """The (timestamp, row id) an `event_ref` stands for, or None."""
-    try:
-        prefix, microseconds, row_id = str(ref).split("-")
-        if prefix != EVENT_REF_PREFIX:
-            return None
-        seconds, microsecond = divmod(int(microseconds), 1_000_000)
-        moment = datetime.fromtimestamp(seconds, tz=dt_timezone.utc)
-        return moment.replace(microsecond=microsecond), int(row_id)
-    except (OSError, OverflowError, TypeError, ValueError):
-        return None
-
-
 def page_after(before, before_id):
     """Filters for the (SecretEvent, SecretReadEvent) rows that follow the
     entry with that timestamp and id in the logs list. The list is ordered
@@ -244,9 +261,8 @@ def page_after(before, before_id):
     each kind is ordered by id, descending."""
     older = Q(timestamp__lt=before)
     not_newer = Q(timestamp__lte=before)
-    ref = parse_event_ref(before_id)
-    if ref is not None:
-        same_instant = Q(timestamp=before, id__lt=ref[1])
+    if event_time(before_id) is not None:
+        same_instant = Q(timestamp=before, id__lt=before_id)
         return not_newer, (older | same_instant) & not_newer
     if before_id:
         same_instant = Q(timestamp=before, id__lt=before_id)

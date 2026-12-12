@@ -5,6 +5,7 @@ comment) and the key digest must never appear in an exported envelope.
 """
 
 import json
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -230,7 +231,7 @@ def _read_event(**overrides):
     )
     account = SimpleNamespace(name="ci-deploy")
     defaults = dict(
-        id=42,
+        id=uuid.UUID("0199e3a2-5b7b-7d3f-9c1a-2f6e6a0f3b52"),
         timestamp=_TS,
         environment=environment,
         secret_count=3,
@@ -274,8 +275,7 @@ def test_a_fetch_is_one_read_event_listing_its_secrets():
 def test_a_fetch_is_known_by_the_id_the_console_shows():
     envelope = secret_read_event_to_envelope(_read_event(), _org())
 
-    assert envelope["event"]["id"].startswith("re-")
-    assert envelope["event"]["id"].endswith("-42")
+    assert envelope["event"]["id"] == "0199e3a2-5b7b-7d3f-9c1a-2f6e6a0f3b52"
 
 
 def test_a_fetch_by_a_service_account_names_its_token():

@@ -11,7 +11,7 @@ from api.models import AuditEvent
 from api.utils.syncing.azure.key_vault import AzureKeyVaultSecretType
 from api.utils.syncing.gcp.secret_manager import GCPSecretType
 from api.utils.database import get_approximate_count
-from api.utils.secret_read_log import page_after, parse_event_ref
+from api.utils.secret_read_log import event_time, page_after
 from ee.integrations.secrets.dynamic.graphene.mutations import (
     DeleteDynamicSecretMutation,
     LeaseDynamicSecret,
@@ -1550,12 +1550,12 @@ class Query(graphene.ObjectType):
         ):
             return []
 
-        parts = parse_event_ref(log_id)
-        if parts is None:
+        # The id holds the timestamp, which finds the event's partition
+        timestamp = event_time(log_id)
+        if timestamp is None:
             return []
-        timestamp, row_id = parts
         event = SecretReadEvent.objects.filter(
-            environment_id=environment_id, timestamp=timestamp, id=row_id
+            environment_id=environment_id, timestamp=timestamp, id=log_id
         ).first()
         if event is None:
             return []

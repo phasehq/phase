@@ -6,10 +6,13 @@ Cloud-only operational script: cull secret read logs per plan tier.
   Pro orgs    →  retain 90 days
   Enterprise  →  skipped, unless --enterprise-retain-days is given
 
-One run culls both stores of reads with the same retention: SecretEvent READ
-rows, deleted per organisation in batches, and the read log's expired
-partitions, which are dropped. Before a partition is dropped, the reads of
-organisations now on a plan with longer retention are moved to that plan's.
+One run culls both stores of reads with the same retention. First the read
+log's expired partitions are dropped, which takes seconds; before a partition
+is dropped, the reads of organisations now on a plan with longer retention
+are moved to that plan's. Then SecretEvent READ rows are deleted per
+organisation, in batches.
+
+Only one --apply run works at a time. A second one exits with code 3.
 
 Usage (run from /app inside the container):
     python ee/scripts/cull_log_retention.py                  # discover only
@@ -53,8 +56,8 @@ from api.utils.partitions import (  # noqa: E402
     drop_leaf,
     is_expired,
     leaves,
-    release_drop_lock,
-    try_drop_lock,
+    release_retention_run_lock,
+    try_retention_run_lock,
 )
 from api.utils.secret_read_log import (  # noqa: E402
     rescue_upgraded_reads,
@@ -67,6 +70,9 @@ PLAN_LABEL = {
     Organisation.PRO_PLAN: "Pro",
     Organisation.ENTERPRISE_PLAN: "Enterprise",
 }
+
+# For the scheduler's wrapper: not a failure, a run that found one under way
+EXIT_ALREADY_RUNNING = 3
 
 PLANS = {
     "free": [Organisation.FREE_PLAN],
@@ -361,9 +367,6 @@ def report_partitions(pairs, leftovers, args):
 
 def drop_partitions(pairs, leftovers, args):
     """Returns False if any partition could not be dropped."""
-    if not try_drop_lock():
-        print("\nAnother run is dropping read log partitions; skipping them.")
-        return True
     dropped, failures = 0, []
 
     def failed(name, error):
@@ -374,37 +377,32 @@ def drop_partitions(pairs, leftovers, args):
         )
         failures.append(name)
 
-    try:
-        for name in leftovers:
-            try:
-                drop_detached_leaf(name)
+    for name in leftovers:
+        try:
+            drop_detached_leaf(name)
+            dropped += 1
+            print(f"  Dropped {name}", flush=True)
+        except Exception as e:
+            failed(name, e)
+    for event_leaf, set_leaf in pairs:
+        try:
+            upgraded = _upgraded(event_leaf, args)
+            if upgraded:
+                moved = rescue_upgraded_reads(event_leaf, upgraded, retain_days(args))
+                print(
+                    f"  Moved {moved:,} read(s) out of {event_leaf.name} to "
+                    f"{', '.join(PLAN_LABEL[plan] for plan in upgraded)}",
+                    flush=True,
+                )
+            # Events before the sets they point at
+            for leaf in (event_leaf, set_leaf):
+                if leaf is None:
+                    continue
+                drop_leaf(leaf)
                 dropped += 1
-                print(f"  Dropped {name}", flush=True)
-            except Exception as e:
-                failed(name, e)
-        for event_leaf, set_leaf in pairs:
-            try:
-                upgraded = _upgraded(event_leaf, args)
-                if upgraded:
-                    moved = rescue_upgraded_reads(
-                        event_leaf, upgraded, retain_days(args)
-                    )
-                    print(
-                        f"  Moved {moved:,} read(s) out of {event_leaf.name} to "
-                        f"{', '.join(PLAN_LABEL[plan] for plan in upgraded)}",
-                        flush=True,
-                    )
-                # Events before the sets they point at
-                for leaf in (event_leaf, set_leaf):
-                    if leaf is None:
-                        continue
-                    drop_leaf(leaf)
-                    dropped += 1
-                    print(f"  Dropped {leaf.name}", flush=True)
-            except Exception as e:
-                failed((event_leaf or set_leaf).name, e)
-    finally:
-        release_drop_lock()
+                print(f"  Dropped {leaf.name}", flush=True)
+        except Exception as e:
+            failed((event_leaf or set_leaf).name, e)
     print(f"\nDropped {dropped} read log partition(s)")
     if failures:
         print(f"Failures ({len(failures)}): {', '.join(failures)}")
@@ -440,20 +438,39 @@ def main():
         )
         return 2
 
+    if not args.apply:
+        cull(args)
+        print("\nReport-only run. Pass --apply to execute the purge.")
+        return 0
+
+    if not try_retention_run_lock():
+        print(
+            "Another purge run is still in progress; this one does nothing.",
+            file=sys.stderr,
+        )
+        return EXIT_ALREADY_RUNNING
+    try:
+        return 0 if cull(args) else 1
+    finally:
+        release_retention_run_lock()
+
+
+def cull(args):
+    """Returns False if any partition could not be dropped."""
+    # Partitions first: dropping them is quick, and must not wait for the
+    # row deletes, which are throttled and can run for hours
+    dropped_all = cull_partitions(args)
+
     orgs = select_orgs(args)
     if not orgs:
-        print("No orgs match the filter.")
+        print("\nNo orgs match the filter.")
     else:
+        print()
         report(orgs, args)
         if args.apply:
             print()
             apply_purge(orgs, args)
-
-    dropped_all = cull_partitions(args)
-
-    if not args.apply:
-        print("\nReport-only run. Pass --apply to execute the purge.")
-    return 0 if dropped_all else 1
+    return dropped_all
 
 
 if __name__ == "__main__":

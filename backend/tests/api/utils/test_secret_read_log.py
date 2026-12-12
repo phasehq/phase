@@ -1,6 +1,7 @@
 """The read log: one event per fetch, and the per-secret fallback."""
 
 import hashlib
+import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -43,32 +44,56 @@ class TestReadSet:
         assert srl.read_set([_secret(S1, 3)])[2] != srl.read_set([_secret(S1, 4)])[2]
 
 
-class TestEventRef:
-    event = SimpleNamespace(id=42, timestamp=_NOW)
+class TestEventId:
+    def test_it_is_a_version_7_uuid_that_holds_the_timestamp(self):
+        value = srl.event_id(_NOW)
 
-    def test_round_trips_to_the_microsecond(self):
-        ref = srl.event_ref(self.event)
+        assert isinstance(value, uuid.UUID)
+        assert (value.version, value.variant) == (7, uuid.RFC_4122)
+        # The first 48 bits are Unix milliseconds, as RFC 9562 lays them out
+        assert value.int >> 80 == 1796985000123
+        assert srl.event_time(value) == _NOW
+        assert srl.event_time(str(value)) == _NOW
 
-        assert ref.startswith("re-") and ref.endswith("-42")
-        assert srl.parse_event_ref(ref) == (_NOW, 42)
+    def test_every_microsecond_of_a_millisecond_round_trips(self):
+        start = _NOW.replace(microsecond=0)
+        for microsecond in list(range(2000)) + [999_000, 999_999]:
+            moment = start.replace(microsecond=microsecond)
+            assert srl.event_time(srl.event_id(moment)) == moment
+
+    def test_ids_sort_by_time(self):
+        earlier = srl.event_id(_NOW)
+        later = srl.event_id(_NOW + timedelta(microseconds=1))
+
+        assert earlier < later
+        assert str(earlier) < str(later)
+
+    def test_two_reads_at_one_instant_get_different_ids(self):
+        # A reveal across environments writes one event each, with one timestamp
+        assert len({srl.event_id(_NOW) for _ in range(1000)}) == 1000
+
+    def test_nothing_in_it_counts_events(self):
+        # Beyond the timestamp it is random: consecutive ids are unrelated
+        low_bits = [srl.event_id(_NOW).int & ((1 << 62) - 1) for _ in range(50)]
+
+        assert len(set(low_bits)) == 50
+        assert sorted(low_bits) != low_bits
 
     @pytest.mark.parametrize(
-        "ref",
+        "value",
         [
             "",
             None,
             "nope",
-            "re-x-1",
-            "xx-1-1",
-            "re-1",
+            42,
             S1,
-            "re-1-2-3",
-            "re-9223372036854775807000000-1",
-            "re-99999999999999999999999-1",
+            "re-1796985000123456-42",
+            "ffffffff-ffff-7fff-bfff-ffffffffffff",
         ],
     )
-    def test_anything_else_is_refused(self, ref):
-        assert srl.parse_event_ref(ref) is None
+    def test_anything_else_has_no_event_time(self, value):
+        # A SecretEvent's id (version 4), and a version 7 past year 9999
+        assert srl.event_time(value) is None
 
 
 class _Transaction:
@@ -186,6 +211,7 @@ class TestLogSecretRead:
         assert event["environment_id"] == ENV
         assert event["secret_count"] == 3
         assert event["timestamp"] == _NOW
+        assert srl.event_time(event["id"]) == _NOW
         assert event["retention_class"] == "FR"
         assert (event["user_id"], event["service_account_id"]) == ("member-1", None)
         assert (event["ip_address"], event["user_agent"]) == ("10.0.0.1", "phase-cli")
@@ -359,7 +385,7 @@ class TestMissingPartition:
         log([_secret(S1)])
 
         log.ensure.assert_called_once_with(
-            SECRET_READ_TABLES, "FR", date(2026, 12, 1), date(2027, 1, 1)
+            SECRET_READ_TABLES, "FR", date(2026, 12, 7), date(2026, 12, 14)
         )
         assert len(log.created()) == 2
         log.per_secret.assert_not_called()
@@ -571,7 +597,7 @@ class TestPlanChanges:
 
         assert moved == 7
         ensure.assert_called_once_with(
-            SECRET_READ_TABLES, "PR", date(2026, 12, 7), date(2026, 12, 14)
+            SECRET_READ_TABLES, "PR", date(2026, 12, 8), date(2026, 12, 9)
         )
         sets, events = cursor.execute.call_args_list
         assert sets.args[0].startswith("INSERT INTO api_secretreadset")
@@ -594,20 +620,21 @@ class TestPlanChanges:
             ["env-up"],
         ]
 
-    def test_a_week_that_spans_two_months_moves_in_two_steps(self):
-        pro_week = _event_leaf("PR", date(2026, 10, 26), date(2026, 11, 2))
+    def test_a_leaf_wider_than_the_new_plans_windows_moves_window_by_window(self):
+        # A two-day leaf, as an install that changed its window size can have
+        two_days = _event_leaf("PR", date(2026, 10, 31), date(2026, 11, 2))
         moved, cursor, ensure = self._rescue(
-            pro_week, {"EN": {"env-ent": 5}}, rowcounts=[3, 2]
+            two_days, {"EN": {"env-ent": 5}}, rowcounts=[3, 2]
         )
 
         assert moved == 5
         assert [c.args[1:] for c in ensure.call_args_list] == [
-            ("EN", date(2026, 10, 1), date(2026, 11, 1)),
-            ("EN", date(2026, 11, 1), date(2026, 12, 1)),
+            ("EN", date(2026, 10, 31), date(2026, 11, 1)),
+            ("EN", date(2026, 11, 1), date(2026, 11, 2)),
         ]
         updates = _statements(cursor, "UPDATE")
         assert [u.args[1][2:4] for u in updates] == [
-            ["2026-10-26 00:00:00+00", "2026-11-01 00:00:00+00"],
+            ["2026-10-31 00:00:00+00", "2026-11-01 00:00:00+00"],
             ["2026-11-01 00:00:00+00", "2026-11-02 00:00:00+00"],
         ]
 
@@ -674,12 +701,11 @@ class TestPageAfter:
     last = _NOW.replace(microsecond=442865)
 
     def test_after_a_fetch_come_older_fetches_and_secret_events_of_that_instant(self):
-        events, reads = srl.page_after(self.last, srl.event_ref(
-            SimpleNamespace(id=36, timestamp=self.last)
-        ))
+        last_id = str(srl.event_id(self.last))
+        events, reads = srl.page_after(self.last, last_id)
 
         assert str(events) == str(srl.Q(timestamp__lte=self.last))
-        assert "('id__lt', 36)" in str(reads)
+        assert f"('id__lt', '{last_id}')" in str(reads)
         assert "timestamp__lte" in str(reads)
 
     def test_after_a_secret_event_fetches_of_that_instant_are_already_shown(self):

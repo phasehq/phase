@@ -14,16 +14,14 @@ logger = logging.getLogger(__name__)
 
 RETENTION_CLASSES = ("FR", "PR", "EN")
 
-DAY, WEEK, MONTH = "day", "week", "month"
-
-CLOUD_WINDOWS = {"FR": DAY, "PR": WEEK, "EN": MONTH}
+DAY, WEEK = "day", "week"
 
 # Windows created ahead of the current one
-WINDOWS_AHEAD = {DAY: 3, WEEK: 1, MONTH: 1}
+WINDOWS_AHEAD = {DAY: 3, WEEK: 1}
 
 # Advisory lock ids
 CREATE_LOCK_ID = 7441922001
-DROP_LOCK_ID = 7441922002
+RETENTION_RUN_LOCK_ID = 7441922002
 
 CREATE_LOCK_TIMEOUT = "3s"
 DROP_LOCK_TIMEOUT = "30s"
@@ -81,9 +79,9 @@ PARTITIONED_GROUPS = (SECRET_READ_TABLES,)
 
 
 def window_kind(retention_class):
-    if settings.APP_HOST == "cloud":
-        return CLOUD_WINDOWS[retention_class]
-    return MONTH
+    """Days on cloud, where expired leaves are dropped every day. Weeks
+    elsewhere: nothing drops them, so their number has to stay small."""
+    return DAY if settings.APP_HOST == "cloud" else WEEK
 
 
 def window(kind, day):
@@ -93,9 +91,6 @@ def window(kind, day):
     if kind == WEEK:
         start = day - timedelta(days=day.weekday())
         return start, start + timedelta(days=7)
-    if kind == MONTH:
-        start = day.replace(day=1)
-        return start, (start + timedelta(days=32)).replace(day=1)
     raise ValueError(f"Unknown window '{kind}'")
 
 
@@ -312,13 +307,15 @@ def drop_leaf(leaf, using="default"):
             cursor.execute("RESET lock_timeout")
 
 
-def try_drop_lock(using="default"):
-    """Take the session lock for a drop run. False if another run holds it."""
+def try_retention_run_lock(using="default"):
+    """Take the lock that makes retention runs exclusive. False if another
+    run holds it. It belongs to the session: Postgres releases it when the
+    connection closes, however the run ended."""
     with connections[using].cursor() as cursor:
-        cursor.execute("SELECT pg_try_advisory_lock(%s)", [DROP_LOCK_ID])
+        cursor.execute("SELECT pg_try_advisory_lock(%s)", [RETENTION_RUN_LOCK_ID])
         return cursor.fetchone()[0]
 
 
-def release_drop_lock(using="default"):
+def release_retention_run_lock(using="default"):
     with connections[using].cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_unlock(%s)", [DROP_LOCK_ID])
+        cursor.execute("SELECT pg_advisory_unlock(%s)", [RETENTION_RUN_LOCK_ID])
