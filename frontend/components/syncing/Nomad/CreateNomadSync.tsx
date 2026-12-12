@@ -1,206 +1,167 @@
 import TestNomadAuth from '@/graphql/queries/syncing/nomad/testAuth.gql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
-import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
 import CreateNewNomadSync from '@/graphql/mutations/syncing/nomad/createNomadSync.gql'
-import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
-import { Fragment, useContext, useEffect, useState } from 'react'
-import { Button } from '../../common/Button'
+import { useLazyQuery } from '@apollo/client'
+import { FormEvent, useContext, useEffect, useId, useState } from 'react'
 import { EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
-import { RadioGroup } from '@headlessui/react'
-import clsx from 'clsx'
-import { FaAngleDoubleDown, FaCircle, FaDotCircle } from 'react-icons/fa'
 import { toast } from 'react-toastify'
-
 import { organisationContext } from '@/contexts/organisationContext'
-import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
-import { ProviderIcon } from '../ProviderIcon'
 import { Input } from '@/components/common/Input'
-import { SyncPathInput } from '@/components/syncing/SyncPathInput'
+import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
+import type { SyncFormProps } from '../SyncForm'
+import {
+  Required,
+  SYNC_LABEL,
+  SyncCredentialBar,
+  SyncFlowDivider,
+  SyncFormFooter,
+  SyncFormLoading,
+  SyncFormSection,
+  SyncSourceFields,
+} from '../SyncFormParts'
+import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 
-export const CreateNomadSync = (props: { appId: string; closeModal: () => void }) => {
+const DEFAULT_NAMESPACE = 'default'
+
+const defaultNomadPath = (env: EnvironmentType) =>
+  `${env.app.name.replace(/ /g, '-')}/${env.name}`.toLowerCase()
+
+const TextField = (props: {
+  label: string
+  value: string
+  setValue: (value: string) => void
+  required?: boolean
+  placeholder?: string
+}) => {
+  const { label, required, ...inputProps } = props
+  const id = useId()
+
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <label htmlFor={id} className={SYNC_LABEL}>
+        {label}
+        {required && <Required />}
+      </label>
+      <Input id={id} required={required} autoComplete="off" spellCheck={false} {...inputProps} />
+    </div>
+  )
+}
+
+export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const stored = storedOptions(sync)
 
-  const { appId, closeModal } = props
-
-  const { data: appEnvsData } = useQuery(GetAppEnvironments, {
-    variables: {
-      appId,
-    },
-  })
-  const { data: credentialsData } = useQuery(GetSavedCredentials, {
-    variables: { orgId: organisation!.id },
+  const source = useSyncSource(appId, sync)
+  const { save, saving } = useSaveSync({
+    appId,
+    sync,
+    createMutation: CreateNewNomadSync,
+    closeModal,
   })
 
-  const [testCreds, { loading: credentialTestPending }] = useLazyQuery(TestNomadAuth)
+  const [testNomadAuth, { loading }] = useLazyQuery(TestNomadAuth, {
+    // Each check tests the credentials again, and shows its own error
+    fetchPolicy: 'network-only',
+    context: { suppressGlobalErrorToast: true },
+  })
 
-  const [createNomadSync, { data: syncData, loading: creating }] = useMutation(CreateNewNomadSync)
-
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
-
-  const [phaseEnv, setPhaseEnv] = useState<EnvironmentType | null>(null)
-
-  const [path, setPath] = useState('/')
-
-  const [nomadPath, setNomadPath] = useState<string>('')
-  const [nomadNamespace, setNomadNamespace] = useState('default')
-
-  const [pathIsCustom, setPathIsCustom] = useState(false)
-
+  const [credential, setCredential] = useState<ProviderCredentialsType | null>(
+    sync?.authentication ?? null
+  )
   const [credentialsValid, setCredentialsValid] = useState(false)
 
+  const [nomadPath, setNomadPath] = useState<string>(stored.path ?? '')
+  const [nomadNamespace, setNomadNamespace] = useState<string>(
+    stored.namespace ?? DEFAULT_NAMESPACE
+  )
+  // The path follows the environment until it's edited; a sync keeps its own
+  const [pathIsCustom, setPathIsCustom] = useState(Boolean(sync))
+
   useEffect(() => {
-    if (appEnvsData?.appEnvironments.length > 0) {
-      const defaultEnv: EnvironmentType = appEnvsData.appEnvironments[0]
-      setPhaseEnv(defaultEnv)
-      setNomadPath(`${defaultEnv.app.name.replace(/ /g, '-')}/${defaultEnv.name}`.toLowerCase())
+    if (source.env && !pathIsCustom) setNomadPath(defaultNomadPath(source.env))
+  }, [source.env, pathIsCustom])
+
+  const checkCredentials = async () => {
+    if (!credential) {
+      toast.error('Please select a credential to use for this sync')
+      return
     }
-  }, [appEnvsData])
-
-  useEffect(() => {
-    if (phaseEnv && !pathIsCustom)
-      setNomadPath(`${phaseEnv.app.name.replace(/ /g, '-')}/${phaseEnv.name}`.toLowerCase())
-  }, [phaseEnv, pathIsCustom])
-
-  useEffect(() => {
-    if (credentialsData && credentialsData.savedCredentials.length > 0) {
-      setCredential(credentialsData.savedCredentials[0])
+    const { data, error } = await testNomadAuth({ variables: { credentialId: credential.id } })
+    if (error || !data?.testNomadCreds) {
+      toast.error(error?.message ?? 'Failed to connect to HashiCorp Nomad. Check your credentials.')
+      return
     }
-  }, [credentialsData])
+    setCredentialsValid(true)
+  }
 
-  const handleUpdatePath = (pathValue: string) => {
-    setNomadPath(pathValue)
+  const opening = useOpenOnSettings(sync, checkCredentials)
+
+  const handleUpdatePath = (value: string) => {
+    setNomadPath(value)
     setPathIsCustom(true)
   }
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
-    if (credential === null) {
-      toast.error('Please select a credential to use for this sync')
-      return false
-    } else if (!credentialsValid) {
-      const { data: credsTestData } = await testCreds({
-        variables: { credentialId: credential.id },
-      })
-      if (credsTestData) {
-        setCredentialsValid(true)
-      }
+    if (!credentialsValid) return checkCredentials()
+
+    if (!credential || !source.env) {
+      toast.error('Please select an environment to sync')
     } else {
-      await createNomadSync({
-        variables: {
-          envId: phaseEnv?.id,
-          path,
-          nomadPath,
-          nomadNamespace,
-          credentialId: credential.id,
-        },
-        refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
+      await save({
+        envId: source.env.id,
+        path: source.path,
+        credentialId: credential.id,
+        nomadPath,
+        nomadNamespace,
       })
-      toast.success('Created new Sync!')
-      closeModal()
     }
   }
 
+  if (opening) return <SyncFormLoading />
+
   return (
-    <div className="p-4 space-y-6">
-      <div>
-        <div className="text-sm font-semibold text-black dark:text-white flex items-center gap-2">
-          <ProviderIcon providerId="hashicorp_nomad" />
-          HashiCorp Nomad
-        </div>
-        <div className="text-neutral-500 text-2xs">Sync an environment with HashiCorp Nomad.</div>
-      </div>
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {!credentialsValid ? (
+        <ProviderCredentialPicker
+          credential={credential}
+          setCredential={setCredential}
+          orgId={organisation!.id}
+          providerFilter="hashicorp_nomad"
+          setDefault={!sync}
+        />
+      ) : (
+        <>
+          <SyncCredentialBar credential={credential} onChange={() => setCredentialsValid(false)} />
 
-      <form onSubmit={handleSubmit}>
-        {!credentialsValid && (
-          <div className="space-y-4">
-            <div className="font-medium text-black dark:text-white">
-              Step 1: Choose authentication credentials
-            </div>
-            <div className="flex items-end gap-2 justify-between">
-              <div className="w-full">
-                <ProviderCredentialPicker
-                  credential={credential}
-                  setCredential={(cred) => setCredential(cred)}
-                  orgId={organisation!.id}
-                  providerFilter={'hashicorp_nomad'}
-                  setDefault={true}
-                />
-              </div>
-            </div>
-          </div>
-        )}
+          <SyncSourceFields appId={appId} source={source} />
 
-        {credentialsValid && (
-          <div className="space-y-6">
-            <div className="font-medium text-black dark:text-white">
-              Step 2: Select source and destination for Secrets
-            </div>
-            <div className="space-y-4">
-              <RadioGroup value={phaseEnv} onChange={setPhaseEnv}>
-                <RadioGroup.Label as={Fragment}>
-                  <label className="block text-gray-700 text-sm font-bold mb-2">
-                    Phase Environment
-                  </label>
-                </RadioGroup.Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {appEnvsData.appEnvironments.map((env: EnvironmentType) => (
-                    <RadioGroup.Option key={env.id} value={env} as={Fragment}>
-                      {({ active, checked }) => (
-                        <div
-                          className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full capitalize',
-                            active && 'border-zinc-700',
-                            checked && 'bg-zinc-700'
-                          )}
-                        >
-                          {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          <span>{env.name}</span>
-                        </div>
-                      )}
-                    </RadioGroup.Option>
-                  ))}
-                </div>
-              </RadioGroup>
+          <SyncFlowDivider />
 
-              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
-            </div>
-
-            <div className="flex justify-between items-center gap-4 py-4">
-              <div className="border-b border-neutral-500/40 w-full"></div>
-              <FaAngleDoubleDown className="shrink-0 text-neutral-500 text-xl" />
-              <div className="border-b border-neutral-500/40 w-full"></div>
-            </div>
-
-            <div className="grid gap-8">
-              <Input
+          <SyncFormSection title="Destination">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <TextField
+                label="Variable path"
                 value={nomadPath}
                 setValue={handleUpdatePath}
-                label="Nomad Variable path"
                 required
               />
-              <Input value={nomadNamespace} setValue={setNomadNamespace} label="Nomad Namespace" />
+              <TextField
+                label="Namespace"
+                value={nomadNamespace}
+                setValue={setNomadNamespace}
+                placeholder={DEFAULT_NAMESPACE}
+              />
             </div>
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-8">
-          <div>
-            {credentialsValid && (
-              <Button variant="secondary" onClick={() => setCredentialsValid(false)}>
-                Back
-              </Button>
-            )}
-          </div>
-          <Button
-            variant="primary"
-            type="submit"
-            isLoading={!credentialsValid && credentialTestPending}
-          >
-            {credentialsValid ? 'Create' : 'Next'}
-          </Button>
-        </div>
-      </form>
-    </div>
+          </SyncFormSection>
+        </>
+      )}
+
+      <SyncFormFooter
+        onSettings={credentialsValid}
+        editing={Boolean(sync)}
+        loading={loading || saving}
+      />
+    </form>
   )
 }
