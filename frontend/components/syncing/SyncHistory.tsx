@@ -27,7 +27,7 @@ const FormattedJSON = (props: { jsonData: string }) => {
   return (
     <div className="overflow-auto py-3">
       <code className="block whitespace-pre-wrap break-words text-2xs font-medium">
-        <pre>{formattedJSON}</pre>
+        <pre className="whitespace-pre-wrap break-words">{formattedJSON}</pre>
       </code>
     </div>
   )
