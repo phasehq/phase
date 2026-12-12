@@ -38,9 +38,10 @@ export const GitLabEnvironmentScopePicker = (props: {
     )
 
   return (
-    <div className="relative">
+    <div className="relative space-y-1.5">
       <Combobox
         as="div"
+        immediate
         value={value}
         onChange={(scope: string | null) => {
           typedScope.current = ''
@@ -56,13 +57,13 @@ export const GitLabEnvironmentScopePicker = (props: {
       >
         {({ open }) => (
           <>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Combobox.Label as={Fragment}>
-                <label className="block text-neutral-500 text-sm">GitLab Environment Scope</label>
+                <label className="block text-xs text-neutral-500">Environment scope</label>
               </Combobox.Label>
               <div className="w-full relative flex items-center">
                 <Combobox.Input
-                  className={clsx('w-full', isInvalid && 'ring-1 ring-inset ring-red-500')}
+                  className={clsx('w-full !pr-8', isInvalid && '!ring-red-500')}
                   aria-invalid={isInvalid}
                   onChange={(event) => {
                     typedScope.current = event.target.value
@@ -78,16 +79,14 @@ export const GitLabEnvironmentScopePicker = (props: {
                   }
                   placeholder="Select or type a scope"
                 />
-                <div className="absolute inset-y-0 right-2 flex items-center">
-                  <Combobox.Button>
-                    <FaChevronDown
-                      className={clsx(
-                        'text-neutral-500 transform transition ease cursor-pointer',
-                        open ? 'rotate-180' : 'rotate-0'
-                      )}
-                    />
-                  </Combobox.Button>
-                </div>
+                <Combobox.Button className="absolute inset-y-0 right-0 flex items-center px-2.5">
+                  <FaChevronDown
+                    className={clsx(
+                      'text-xs text-neutral-500 transform transition ease cursor-pointer',
+                      open ? 'rotate-180' : 'rotate-0'
+                    )}
+                  />
+                </Combobox.Button>
               </div>
             </div>
             <Transition
@@ -155,11 +154,11 @@ export const GitLabEnvironmentScopePicker = (props: {
         )}
       </Combobox>
       {isInvalid && (
-        <p className="text-red-500 text-2xs pt-1">
+        <p className="text-red-500 text-2xs">
           Not a valid environment scope. Use letters, digits, spaces and _ - / $ {'{ }'} . *
         </p>
       )}
-      <p className="text-neutral-500 text-2xs pt-1">
+      <p className="text-neutral-500 text-2xs">
         {isGroup
           ? "Choose a scope used by this group's variables, or type one such as production or review/*. Scoped group variables require GitLab Premium or Ultimate."
           : 'Choose an environment from this project, or type a wildcard scope such as review/*.'}
