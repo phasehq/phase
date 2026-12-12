@@ -236,6 +236,7 @@ def _read_event(**overrides):
         environment=environment,
         secret_count=3,
         secret_ids=["s-1", "s-2", "s-3"],
+        secret_versions=[4, 1, 7],
         user_id=None,
         user=None,
         service_account_id="sa-1",
@@ -258,6 +259,7 @@ def test_a_fetch_is_one_read_event_listing_its_secrets():
     assert envelope["phase"]["secrets"] == {
         "count": 3,
         "ids": ["s-1", "s-2", "s-3"],
+        "versions": [4, 1, 7],
         "truncated": False,
     }
     assert "secret" not in envelope["phase"]
@@ -322,12 +324,16 @@ def test_an_actor_deleted_since_ships_by_id():
 def test_a_very_large_fetch_keeps_its_count_and_cuts_its_list():
     ids = [f"s-{i}" for i in range(serializers.MAX_SECRET_IDS + 5)]
     envelope = secret_read_event_to_envelope(
-        _read_event(secret_count=len(ids), secret_ids=ids), _org()
+        _read_event(
+            secret_count=len(ids), secret_ids=ids, secret_versions=[1] * len(ids)
+        ),
+        _org(),
     )
 
     secrets = envelope["phase"]["secrets"]
     assert secrets["count"] == len(ids)
     assert len(secrets["ids"]) == serializers.MAX_SECRET_IDS
+    assert len(secrets["versions"]) == serializers.MAX_SECRET_IDS
     assert secrets["truncated"] is True
 
 
@@ -342,10 +348,11 @@ def test_one_secret_is_not_secrets():
 def test_a_fetch_whose_list_is_gone_still_ships():
     event = _read_event()
     del event.secret_ids
+    del event.secret_versions
 
     secrets = secret_read_event_to_envelope(event, _org())["phase"]["secrets"]
 
-    assert secrets == {"count": 3, "ids": [], "truncated": False}
+    assert secrets == {"count": 3, "ids": [], "versions": [], "truncated": False}
 
 
 def test_a_fetch_carries_no_secret_name_or_value():

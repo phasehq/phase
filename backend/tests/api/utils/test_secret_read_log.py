@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.db import IntegrityError
+from django.db import IntegrityError, OperationalError
+from django.db.models import Q
 
 from api.utils import secret_read_log as srl
 from api.utils.partitions import SECRET_READ_EVENTS, SECRET_READ_TABLES, Leaf
@@ -417,6 +418,17 @@ class TestMissingPartition:
         assert log.ensure_calls == 1
         assert log.per_secret.call_count == 1
 
+    def test_nor_is_a_window_that_still_has_no_leaf_after_one(self):
+        # Nothing could be created, and the row still has nowhere to go
+        log = _log()
+        log.create_effect = lambda **fields: (_ for _ in ()).throw(_missing_partition())
+        log.ensure_effect = lambda *args: []
+        log([_secret(S1)])
+        log([_secret(S1)])
+
+        assert log.ensure_calls == 1
+        assert ("FR", date(2026, 12, 7)) in log.create_failed
+
     def test_another_integrity_error_creates_nothing(self):
         log = _log()
         log.create_effect = lambda **fields: (_ for _ in ()).throw(IntegrityError("x"))
@@ -426,16 +438,19 @@ class TestMissingPartition:
         log.per_secret.assert_called_once()
 
 
-def _cursor(rowcounts=(), fetchall=()):
+def _cursor(rowcounts=(), fetchall=(), fetchone=None):
     cursor = MagicMock()
     counts = iter(rowcounts)
 
     def execute(statement, params=None):
-        if statement.startswith(("DELETE FROM api_secretreadevent", "UPDATE")):
+        if statement.startswith(("DELETE FROM api_secretreadevent", "UPDATE")) or (
+            statement.startswith("INSERT INTO api_secretreadevent")
+        ):
             cursor.rowcount = next(counts)
 
     cursor.execute.side_effect = execute
     cursor.fetchall.return_value = list(fetchall)
+    cursor.fetchone.return_value = fetchone
     connection = MagicMock()
     connection.ops.quote_name.side_effect = lambda name: f'"{name}"'
     connection.cursor.return_value.__enter__.return_value = cursor
@@ -446,23 +461,198 @@ def _statements(cursor, prefix):
     return [c for c in cursor.execute.call_args_list if c.args[0].startswith(prefix)]
 
 
+def _day(year, month, day):
+    return datetime(year, month, day, tzinfo=timezone.utc)
+
+
+class TestReadLogSpans:
+    def _spans(self, starts, **options):
+        newest_first = sorted(starts.items(), reverse=True)
+        with patch.object(srl, "_starts", return_value=newest_first), patch.object(
+            srl.timezone, "now", return_value=_NOW
+        ):
+            return srl.read_log_spans(**options)
+
+    def _days(self, first, count, leaves=3):
+        return {first + timedelta(days=n): leaves for n in range(count)}
+
+    def test_a_few_leaves_are_one_span_open_at_both_ends(self):
+        assert self._spans(self._days(date(2026, 12, 1), 11)) == [(None, None)]
+
+    def test_no_leaves_at_all_is_still_one_span(self):
+        assert self._spans({}) == [(None, None)]
+
+    def test_many_leaves_are_cut_so_none_spans_more_than_the_limit(self):
+        starts = self._days(date(2026, 9, 3), 100)
+        with patch.object(srl, "SPAN_LEAVES", 90):
+            spans = self._spans(starts)
+
+        # 30 days of three leaves each, newest first
+        assert spans == [
+            (_day(2026, 11, 12), None),
+            (_day(2026, 10, 13), _day(2026, 11, 12)),
+            (_day(2026, 9, 13), _day(2026, 10, 13)),
+            (None, _day(2026, 9, 13)),
+        ]
+
+    def test_spans_meet_end_to_start_and_the_oldest_is_open_below(self):
+        with patch.object(srl, "SPAN_LEAVES", 9):
+            spans = self._spans(self._days(date(2026, 11, 1), 41))
+
+        assert spans[0][1] is None and spans[-1][0] is None
+        assert [later[0] for later in spans[:-1]] == [older[1] for older in spans[1:]]
+
+    def test_the_head_is_the_two_newest_windows(self):
+        spans = self._spans(self._days(date(2026, 12, 1), 11), head=True)
+
+        assert spans == [(_day(2026, 12, 10), None), (None, _day(2026, 12, 10))]
+
+    def test_leaves_made_ahead_are_not_counted_as_the_newest(self):
+        spans = self._spans(self._days(date(2026, 12, 9), 6), head=True)
+
+        assert spans[0] == (_day(2026, 12, 10), None)
+
+    def test_a_lower_bound_ends_the_spans_there(self):
+        lower = datetime(2026, 12, 5, 8, tzinfo=timezone.utc)
+        with patch.object(srl, "SPAN_LEAVES", 9):
+            spans = self._spans(self._days(date(2026, 11, 1), 41), lower=lower)
+
+        assert spans == [
+            (_day(2026, 12, 9), None),
+            (_day(2026, 12, 6), _day(2026, 12, 9)),
+            (lower, _day(2026, 12, 6)),
+        ]
+
+    def test_an_upper_bound_starts_them_at_its_day(self):
+        upper = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
+        spans = self._spans(self._days(date(2026, 12, 1), 11), upper=upper, head=True)
+
+        assert spans == [(_day(2026, 12, 2), None), (None, _day(2026, 12, 2))]
+
+    def test_the_leaf_starts_are_read_once_a_minute(self):
+        leaf = lambda day: SimpleNamespace(start=date(2026, 12, day))
+        listed = [leaf(10), leaf(10), leaf(11)]
+        with patch.object(srl, "_leaf_starts", (0.0, [])), patch.object(
+            srl, "leaves", return_value=listed
+        ) as leaves, patch.object(srl.time, "monotonic", side_effect=[100, 130, 200, 200]):
+            first = srl._starts()
+            srl._starts()
+            srl._starts()
+
+        assert first == [(date(2026, 12, 11), 1), (date(2026, 12, 10), 2)]
+        assert leaves.call_count == 2
+
+
+class _Reads:
+    """Stands in for SecretReadEvent.objects. `rows` are what each
+    environment's query returns, span by span."""
+
+    def __init__(self, rows):
+        self.rows = [list(span) for span in rows]
+        self.filters = []
+        self.objects = self
+
+    def filter(self, *conditions, **lookups):
+        self.filters.append((conditions, lookups))
+        span = self.rows.pop(0) if self.rows else []
+        queryset = MagicMock()
+        queryset.select_related.return_value = queryset
+        queryset.order_by.return_value = queryset
+        queryset.__getitem__.side_effect = lambda limit: span[limit]
+        return queryset
+
+
+def _read(minutes_ago, number=0):
+    when = _NOW - timedelta(minutes=minutes_ago)
+    return SimpleNamespace(timestamp=when, id=uuid.UUID(int=number))
+
+
+class TestNewestReads:
+    spans = [(_day(2026, 12, 10), None), (_day(2026, 11, 1), _day(2026, 12, 10)), (None, _day(2026, 11, 1))]
+
+    def _newest(self, rows, limit=2, environments=(ENV,)):
+        reads = _Reads(rows)
+        with patch.object(srl, "SecretReadEvent", reads), patch.object(
+            srl, "read_log_spans", return_value=self.spans
+        ) as spans:
+            found = srl.newest_reads(list(environments), Q(), "lower", _NOW, limit)
+        spans.assert_called_once_with("lower", _NOW, head=True)
+        return found, reads
+
+    def test_a_span_that_fills_the_list_is_the_only_one_read(self):
+        newer, older = _read(1), _read(5)
+        found, reads = self._newest([[older, newer]])
+
+        assert found == [newer, older]
+        assert len(reads.filters) == 1
+
+    def test_otherwise_it_goes_on_to_older_spans(self):
+        newest, older, oldest = _read(1), _read(5000), _read(90000)
+        found, reads = self._newest([[newest], [older], [oldest]])
+
+        assert found == [newest, older]
+        assert len(reads.filters) == 2
+
+    def test_each_statement_is_bounded_to_its_span(self):
+        found, reads = self._newest([[], [], []])
+
+        assert found == []
+        spans = [str(conditions[1]) for conditions, _ in reads.filters]
+        assert "timestamp__gte" in spans[0] and "timestamp__lte" in spans[0]
+        assert "timestamp__gte" in spans[1] and "timestamp__lt" in spans[1]
+        assert "timestamp__gte" not in spans[2] and "timestamp__lt" in spans[2]
+
+    def test_every_environment_is_asked_in_each_span(self):
+        mine, theirs = _read(3, 1), _read(2, 2)
+        found, reads = self._newest([[mine], [theirs]], environments=(ENV, OTHER_ENV))
+
+        assert found == [theirs, mine]
+        assert [lookups["environment_id"] for _, lookups in reads.filters] == [
+            ENV,
+            OTHER_ENV,
+        ]
+
+    def test_at_one_instant_the_higher_id_comes_first(self):
+        low, high = _read(1, 1), _read(1, 2)
+        found, _ = self._newest([[low, high]])
+
+        assert found == [high, low]
+
+
+class TestCountReads:
+    def test_it_adds_up_the_estimate_of_each_span(self):
+        spans = [(_day(2026, 12, 1), None), (None, _day(2026, 12, 1))]
+        with patch.object(srl, "SecretReadEvent"), patch.object(
+            srl, "read_log_spans", return_value=spans
+        ) as read_log_spans, patch.object(
+            srl, "get_approximate_count", side_effect=[40, 2]
+        ) as estimate:
+            total = srl.count_reads([ENV], Q(), "lower", _NOW)
+
+        assert total == 42
+        assert estimate.call_count == 2
+        read_log_spans.assert_called_once_with("lower", _NOW)
+
+
 class _DeleteCursor:
     """`batch_ends` are what the batch-end lookups return, in turn."""
 
-    def __init__(self, batch_ends, rowcounts):
+    def __init__(self, batch_ends, rowcounts, in_atomic_block=False):
         self.cursor = MagicMock()
         self.cursor.fetchone.side_effect = [
             (end,) if end is not None else None for end in batch_ends
         ]
-        counts = iter(rowcounts)
-
-        def execute(statement, params=None):
-            if statement.startswith("DELETE FROM api_secretreadevent"):
-                self.cursor.rowcount = next(counts)
-
-        self.cursor.execute.side_effect = execute
-        self.connection = MagicMock()
+        self.counts = iter(rowcounts)
+        self.cursor.execute.side_effect = self.execute
+        self.connection = MagicMock(in_atomic_block=in_atomic_block)
         self.connection.cursor.return_value.__enter__.return_value = self.cursor
+
+    def execute(self, statement, params=None):
+        if statement.startswith("DELETE FROM api_secretreadevent"):
+            count = next(self.counts)
+            if isinstance(count, Exception):
+                raise count
+            self.cursor.rowcount = count
 
     def calls(self, prefix):
         return [
@@ -471,14 +661,31 @@ class _DeleteCursor:
             if c.args[0].startswith(prefix)
         ]
 
+    def run(self, spans=((None, None),), **options):
+        with patch.object(srl, "connection", self.connection), patch.object(
+            srl, "read_log_spans", return_value=list(spans)
+        ) as self.read_log_spans:
+            return srl.delete_environment_read_logs(ENV, **options)
+
+
+def _operational_error(pgcode):
+    error = OperationalError(pgcode)
+    cause = Exception(pgcode)
+    cause.pgcode = pgcode
+    error.__cause__ = cause
+    return error
+
+
+def _moved_under_it():
+    return _operational_error("40001")
+
 
 class TestDeleteEnvironmentReadLogs:
     first_end = _NOW - timedelta(days=3)
 
     def test_each_batch_is_bounded_by_the_timestamp_it_ends_at(self):
         db = _DeleteCursor(batch_ends=[self.first_end, None], rowcounts=[2, 1])
-        with patch.object(srl, "connection", db.connection):
-            result = srl.delete_environment_read_logs(ENV, batch_size=2)
+        result = db.run(batch_size=2)
 
         assert result == (3, True)
         lookups = db.calls('SELECT "timestamp"')
@@ -490,20 +697,36 @@ class TestDeleteEnvironmentReadLogs:
 
     def test_the_sets_go_last(self):
         db = _DeleteCursor(batch_ends=[None], rowcounts=[1])
-        with patch.object(srl, "connection", db.connection):
-            srl.delete_environment_read_logs(ENV)
+        db.run()
 
         last = db.cursor.execute.call_args_list[-1].args
         assert last[0] == "DELETE FROM api_secretreadset WHERE environment_id = %s"
         assert last[1] == [ENV]
 
+    def test_it_goes_span_by_span_oldest_first_each_statement_bounded(self):
+        cut = _day(2026, 11, 1)
+        db = _DeleteCursor(batch_ends=[None, None], rowcounts=[4, 1])
+        result = db.run(spans=[(cut, None), (None, cut)])
+
+        assert result == (5, True)
+        older, newer = db.calls("DELETE FROM api_secretreadevent")
+        assert older[0].endswith('WHERE environment_id = %s AND "timestamp" < %s')
+        assert older[1] == [ENV, cut]
+        assert newer[0].endswith('WHERE environment_id = %s AND "timestamp" >= %s')
+        assert newer[1] == [ENV, cut]
+        older_sets, newer_sets = db.calls("DELETE FROM api_secretreadset")
+        assert older_sets[1] == [ENV, date(2026, 11, 1)]
+        assert older_sets[0].endswith("AND bucket < %s")
+        assert newer_sets[1] == [ENV, date(2026, 11, 1)]
+        assert newer_sets[0].endswith("AND bucket >= %s")
+
     def test_with_a_cutoff_only_older_reads_and_earlier_days_sets_go(self):
         cutoff = _NOW - timedelta(days=30)
         db = _DeleteCursor(batch_ends=[None], rowcounts=[4])
-        with patch.object(srl, "connection", db.connection):
-            result = srl.delete_environment_read_logs(ENV, before=cutoff)
+        result = db.run(before=cutoff)
 
         assert result == (4, True)
+        db.read_log_spans.assert_called_once_with(upper=cutoff)
         (lookup,) = db.calls('SELECT "timestamp"')
         assert 'AND "timestamp" < %s' in lookup[0]
         assert lookup[1] == [ENV, cutoff, srl.DELETE_BATCH_SIZE - 1]
@@ -515,13 +738,38 @@ class TestDeleteEnvironmentReadLogs:
 
     def test_stops_at_the_deadline_with_the_sets_still_there(self):
         db = _DeleteCursor(batch_ends=[self.first_end, self.first_end], rowcounts=[2, 2])
-        with patch.object(srl, "connection", db.connection), patch.object(
-            srl.time, "monotonic", side_effect=[0, 100]
-        ):
-            result = srl.delete_environment_read_logs(ENV, batch_size=2, deadline=50)
+        with patch.object(srl.time, "monotonic", side_effect=[0, 100]):
+            result = db.run(batch_size=2, deadline=50)
 
         assert result == (2, False)
         assert db.calls("DELETE FROM api_secretreadset") == []
+
+    def test_a_delete_that_met_a_row_moved_under_it_runs_again(self):
+        db = _DeleteCursor(batch_ends=[None], rowcounts=[_moved_under_it(), 6])
+
+        assert db.run() == (6, True)
+        assert len(db.calls("DELETE FROM api_secretreadevent")) == 2
+
+    def test_it_gives_up_after_a_few_attempts(self):
+        db = _DeleteCursor(batch_ends=[None], rowcounts=[_moved_under_it()] * 3)
+
+        with pytest.raises(OperationalError):
+            db.run()
+
+    def test_not_inside_a_transaction_which_the_failure_ended(self):
+        db = _DeleteCursor(
+            batch_ends=[None], rowcounts=[_moved_under_it(), 6], in_atomic_block=True
+        )
+
+        with pytest.raises(OperationalError):
+            db.run()
+
+    def test_another_failure_is_not_tried_again(self):
+        deadlock = _operational_error("40P01")
+        db = _DeleteCursor(batch_ends=[None], rowcounts=[deadlock, 6])
+
+        with pytest.raises(OperationalError):
+            db.run()
 
 
 class TestKeepsLonger:
@@ -572,14 +820,25 @@ class TestPlanChanges:
         assert '"api_secretreadevent_fr_20261208"' in statement
         assert params == ["FR"]
 
+    def test_what_is_about_to_be_purged_is_not_looked_for(self):
+        cursor, connection = _cursor()
+        with patch.object(srl, "connection", connection):
+            srl.upgraded_reads(self.free_day, self.retain)
+
+        statement = cursor.execute.call_args.args[0]
+        for alias in ("env", "a", "o"):
+            assert f"{alias}.deleted_at IS NULL" in statement
+
     def test_a_downgrade_moves_nothing(self):
         pro_week = _event_leaf("PR", date(2026, 11, 2), date(2026, 11, 9))
         cursor, connection = _cursor(fetchall=[("FR", "env-down", 5)])
         with patch.object(srl, "connection", connection):
             assert srl.upgraded_reads(pro_week, self.retain) == {}
 
-    def _rescue(self, leaf, upgraded, rowcounts):
-        cursor, connection = _cursor(rowcounts=rowcounts)
+    def _rescue(self, leaf, upgraded, rowcounts, set_leaf_exists=True):
+        cursor, connection = _cursor(
+            rowcounts=rowcounts, fetchone=("oid",) if set_leaf_exists else (None,)
+        )
         with patch.object(srl, "connection", connection), patch.object(
             srl, "transaction"
         ), patch.object(srl, "ensure_leaves") as ensure, patch(
@@ -599,12 +858,13 @@ class TestPlanChanges:
         ensure.assert_called_once_with(
             SECRET_READ_TABLES, "PR", date(2026, 12, 8), date(2026, 12, 9)
         )
-        sets, events = cursor.execute.call_args_list
+        exists, sets, events = cursor.execute.call_args_list
+        assert exists.args == ("SELECT to_regclass(%s)", ['"api_secretreadset_fr_20261208"'])
         assert sets.args[0].startswith("INSERT INTO api_secretreadset")
+        assert 'FROM "api_secretreadset_fr_20261208"' in sets.args[0]
         assert sets.args[0].endswith("ON CONFLICT DO NOTHING")
         assert sets.args[1] == [
             "PR",
-            "FR",
             date(2026, 12, 8),
             date(2026, 12, 9),
             ["env-up"],
@@ -638,6 +898,38 @@ class TestPlanChanges:
             ["2026-11-01 00:00:00+00", "2026-11-02 00:00:00+00"],
         ]
 
+    def test_a_leaf_whose_detach_is_pending_is_copied_from_by_name(self):
+        # Its parent no longer shows its rows, so an UPDATE would move none
+        pending = Leaf(
+            SECRET_READ_EVENTS,
+            "FR",
+            "api_secretreadevent_fr_20261208",
+            date(2026, 12, 8),
+            date(2026, 12, 9),
+            detach_pending=True,
+        )
+        moved, cursor, _ = self._rescue(pending, {"PR": {"env-up": 7}}, rowcounts=[7])
+
+        assert moved == 7
+        assert not _statements(cursor, "UPDATE")
+        (copy,) = _statements(cursor, "INSERT INTO api_secretreadevent")
+        assert 'FROM "api_secretreadevent_fr_20261208"' in copy.args[0]
+        assert copy.args[0].endswith("ON CONFLICT DO NOTHING")
+        assert copy.args[1] == [
+            "PR",
+            "2026-12-08 00:00:00+00",
+            "2026-12-09 00:00:00+00",
+            ["env-up"],
+        ]
+
+    def test_sets_that_are_gone_already_are_not_copied(self):
+        moved, cursor, _ = self._rescue(
+            self.free_day, {"PR": {"env-up": 7}}, rowcounts=[7], set_leaf_exists=False
+        )
+
+        assert moved == 7
+        assert not _statements(cursor, "INSERT INTO api_secretreadset")
+
     def test_reads_too_old_for_the_new_plan_as_well_stay_put(self):
         old_day = _event_leaf("FR", date(2026, 10, 5), date(2026, 10, 6))
         moved, cursor, ensure = self._rescue(old_day, {"PR": {"env-up": 4}}, [])
@@ -664,6 +956,7 @@ class TestReadSets:
             self._event(b"\x03", yesterday, "PR"),
         ]
         cursor, connection = _cursor()
+        # FR before PR: the statements go in the order of their partitions
         cursor.fetchall.side_effect = [
             [(ENV, memoryview(b"\x01"), [S1], [3])],
             [],

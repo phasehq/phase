@@ -2,20 +2,24 @@
 returned are stored once per environment and day in `api_secretreadset`."""
 
 import hashlib
+import heapq
 import logging
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timedelta
+from datetime import time as dt_time
 from datetime import timezone as dt_timezone
+from itertools import chain
 
 from django.conf import settings
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from api.models import App, Environment, Organisation, SecretEvent, SecretReadEvent
 from api.utils.audit_logging import log_secret_events_bulk
+from api.utils.database import get_approximate_count
 from api.utils.partitions import (
     RETENTION_CLASSES,
     SECRET_READ_EVENTS,
@@ -25,6 +29,8 @@ from api.utils.partitions import (
     ensure_leaves,
     is_expired,
     is_missing_partition,
+    leaves,
+    pg_code,
     utc_date,
     window_of,
     windows_between,
@@ -41,6 +47,13 @@ READ_SETS_CHUNK = 200
 # How long a window whose leaf could not be created is left alone
 CREATE_RETRY_SECONDS = 300
 FAILURE_LOG_SECONDS = 60
+# Leaves one statement may span. Planning time and the locks taken grow with
+# them, faster than in proportion.
+SPAN_LEAVES = 150
+LEAF_STARTS_SECONDS = 60
+# SQLSTATE of a delete that met a row moved to another partition under it
+SERIALIZATION_FAILURE = "40001"
+DELETE_ATTEMPTS = 3
 
 # Primary keys of the sets this process has already stored
 _STORED_SETS_MAX = 20_000
@@ -48,6 +61,8 @@ _stored_sets = OrderedDict()
 # (retention class, window start) -> time.monotonic() of a failed creation
 _create_failed = {}
 _failure_logged_at = None
+# (time.monotonic() when read, [(start date, leaves that start then)])
+_leaf_starts = (0.0, [])
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
 _RANDOM_BITS = (1 << 62) - 1
@@ -180,13 +195,14 @@ def _log_fetch(environment_id, secrets, actor, now):
         raise missing
     try:
         created = ensure_leaves(SECRET_READ_TABLES, retention_class, start, end)
+        logger.warning(
+            "No %s partition for %s; created %s", retention_class, start, created
+        )
+        _write(environment_id, secrets, actor, now, written)
     except Exception:
+        # Also when nothing could be created and the row still has no leaf
         _create_failed[(retention_class, start)] = time.monotonic()
         raise
-    logger.warning(
-        "No %s partition for %s; created %s", retention_class, start, created
-    )
-    _write(environment_id, secrets, actor, now, written)
 
 
 def _log_failure(environment_id):
@@ -294,7 +310,7 @@ def read_sets(events):
     with connection.cursor() as cursor:
         # A statement per partition, in chunks: one statement for every key
         # would probe each key in each partition
-        for (retention_class, bucket), pairs in by_partition.items():
+        for (retention_class, bucket), pairs in sorted(by_partition.items()):
             for start in range(0, len(pairs), READ_SETS_CHUNK):
                 cursor.execute(
                     "SELECT environment_id, digest, secret_ids::text[], versions "
@@ -312,6 +328,126 @@ def read_sets(events):
     return found
 
 
+def _starts():
+    """[(start date, leaves that start then)] of the event leaves, newest
+    first. Read once a minute."""
+    global _leaf_starts
+    read_at, starts = _leaf_starts
+    if not starts or time.monotonic() - read_at > LEAF_STARTS_SECONDS:
+        counts = Counter(leaf.start for leaf in leaves(SECRET_READ_EVENTS))
+        starts = sorted(counts.items(), reverse=True)
+        _leaf_starts = (time.monotonic(), starts)
+    return starts
+
+
+def read_log_spans(lower=None, upper=None, head=False):
+    """Spans of time that together hold every read event from `lower` to
+    `upper`, newest first, as (start, end) datetimes. A span takes in at
+    most SPAN_LEAVES leaves, so a statement bounded to one stays cheap
+    however many leaves there are. The newest has no end, and the oldest
+    starts at `lower`, which may be None. With `head`, the newest holds only
+    the two newest windows, which fill most lists."""
+    newest = utc_date(upper or timezone.now())
+    cuts = []
+    held = 0
+    previous = None
+    for index, (start, count) in enumerate(
+        (start, count) for start, count in _starts() if start <= newest
+    ):
+        if held and held + count > SPAN_LEAVES:
+            cuts.append(previous)
+            held = 0
+        held += count
+        previous = start
+        if head and index == 1:
+            cuts.append(start)
+            held = 0
+    if held:
+        cuts.append(previous)
+
+    spans = []
+    end = None
+    for cut in cuts[:-1]:
+        start = datetime.combine(cut, dt_time.min, tzinfo=dt_timezone.utc)
+        if lower is not None and start <= lower:
+            break
+        spans.append((start, end))
+        end = start
+    # No leaf is older than the last cut, so the oldest span is open below
+    spans.append((lower, end))
+    return spans
+
+
+def _in_span(start, end, upper=None):
+    span = Q(timestamp__gte=start) if start is not None else Q()
+    if end is not None:
+        return span & Q(timestamp__lt=end)
+    if upper is not None:
+        return span & Q(timestamp__lte=upper)
+    return span
+
+
+def newest_reads(environment_ids, condition, lower, upper, limit):
+    """The newest `limit` read events of the environments from `lower` to
+    `upper` that match the Q `condition`."""
+    found = []
+    for start, end in read_log_spans(lower, upper, head=True):
+        per_environment = [
+            SecretReadEvent.objects.filter(
+                condition, _in_span(start, end, upper), environment_id=environment_id
+            )
+            .select_related(
+                "environment",
+                "user__user",
+                "service_account",
+                "service_account_token",
+            )
+            .order_by("-timestamp", "-id")[:limit]
+            for environment_id in environment_ids
+        ]
+        # Every event of this span is older than those found so far
+        found += heapq.nlargest(
+            limit,
+            chain.from_iterable(per_environment),
+            key=lambda event: (event.timestamp, event.id),
+        )
+        if len(found) >= limit:
+            break
+    return found[:limit]
+
+
+def count_reads(environment_ids, condition, lower, upper):
+    """About how many read events of the environments from `lower` to
+    `upper` match the Q `condition`."""
+    return sum(
+        get_approximate_count(
+            SecretReadEvent.objects.filter(
+                condition,
+                _in_span(start, end, upper),
+                environment_id__in=environment_ids,
+            )
+        )
+        for start, end in read_log_spans(lower, upper)
+    )
+
+
+def _delete(sql, params):
+    """Run a delete and return its row count. Runs it again if it met a row
+    that `rescue_upgraded_reads` moved to another partition meanwhile."""
+    for attempt in range(1, DELETE_ATTEMPTS + 1):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(sql, params)
+                return cursor.rowcount
+        except OperationalError as error:
+            if (
+                pg_code(error) != SERIALIZATION_FAILURE
+                or connection.in_atomic_block
+                or attempt == DELETE_ATTEMPTS
+            ):
+                raise
+
+
 def delete_environment_read_logs(
     environment_id,
     *,
@@ -321,47 +457,51 @@ def delete_environment_read_logs(
     deadline=None,
 ):
     """Delete an environment's read events, oldest first in batches, then
-    its sets. With `before`, only what is older than that time. Stops once
+    their sets. With `before`, only what is older than that time. Stops once
     `deadline` (a `time.monotonic()` value) has passed. Returns
     `(events deleted, finished)`."""
-    older = ' AND "timestamp" < %s' if before is not None else ""
-    bound = [before] if before is not None else []
     deleted = 0
-    while True:
-        if deadline is not None and time.monotonic() >= deadline:
-            return deleted, False
-        with connection.cursor() as cursor:
-            # Bounded by the batch's last timestamp, so the delete prunes to
-            # the leaves it touches
-            cursor.execute(
-                f'SELECT "timestamp" FROM {EVENTS_TABLE} '
-                f"WHERE environment_id = %s{older} "
-                'ORDER BY "timestamp" OFFSET %s LIMIT 1',
-                [environment_id, *bound, batch_size - 1],
-            )
-            last = cursor.fetchone()
-            if last is None:
+    for start, end in reversed(read_log_spans(upper=before)):
+        # The newest span has no end: up to `before`, or everything
+        until = end if end is not None else before
+        newer = ' AND "timestamp" >= %s' if start is not None else ""
+        older = ' AND "timestamp" < %s' if until is not None else ""
+        since = [start] if start is not None else []
+        bounds = since + ([until] if until is not None else [])
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                return deleted, False
+            with connection.cursor() as cursor:
                 cursor.execute(
-                    f"DELETE FROM {EVENTS_TABLE} WHERE environment_id = %s{older}",
-                    [environment_id, *bound],
+                    f'SELECT "timestamp" FROM {EVENTS_TABLE} '
+                    f"WHERE environment_id = %s{newer}{older} "
+                    'ORDER BY "timestamp" OFFSET %s LIMIT 1',
+                    [environment_id, *bounds, batch_size - 1],
                 )
-                deleted += cursor.rowcount
+                last = cursor.fetchone()
+            if last is None:
+                deleted += _delete(
+                    f"DELETE FROM {EVENTS_TABLE} "
+                    f"WHERE environment_id = %s{newer}{older}",
+                    [environment_id, *bounds],
+                )
                 break
-            cursor.execute(
+            deleted += _delete(
                 f"DELETE FROM {EVENTS_TABLE} "
-                'WHERE environment_id = %s AND "timestamp" <= %s',
-                [environment_id, last[0]],
+                f'WHERE environment_id = %s{newer} AND "timestamp" <= %s',
+                [environment_id, *since, last[0]],
             )
-            deleted += cursor.rowcount
-        if sleep_ms:
-            time.sleep(sleep_ms / 1000.0)
+            if sleep_ms:
+                time.sleep(sleep_ms / 1000.0)
 
-    with connection.cursor() as cursor:
         # The day `before` falls in keeps its sets: later events use them
-        cursor.execute(
+        _delete(
             f"DELETE FROM {SETS_TABLE} WHERE environment_id = %s"
-            + (" AND bucket < %s" if before is not None else ""),
-            [environment_id, *([utc_date(before)] if before is not None else [])],
+            + (" AND bucket >= %s" if start is not None else "")
+            + (" AND bucket < %s" if until is not None else ""),
+            [environment_id]
+            + ([utc_date(start)] if start is not None else [])
+            + ([utc_date(until)] if until is not None else []),
         )
     return deleted, True
 
@@ -388,7 +528,10 @@ def upgraded_reads(leaf, retain_days):
             f"JOIN {Environment._meta.db_table} env ON env.id = e.environment_id "
             f"JOIN {App._meta.db_table} a ON a.id = env.app_id "
             f"JOIN {Organisation._meta.db_table} o ON o.id = a.organisation_id "
-            "WHERE o.plan <> %s GROUP BY o.plan, e.environment_id",
+            # Not what is about to be purged: its reads go with the leaf
+            "WHERE o.plan <> %s AND env.deleted_at IS NULL "
+            "AND a.deleted_at IS NULL AND o.deleted_at IS NULL "
+            "GROUP BY o.plan, e.environment_id",
             [leaf.retention_class],
         )
         found = {}
@@ -398,11 +541,19 @@ def upgraded_reads(leaf, retain_days):
         return found
 
 
+_EVENT_COLUMNS = (
+    'id, environment_id, digest, secret_count, user_id, service_account_id, '
+    'service_account_token_id, "timestamp", ip_address, user_agent'
+)
+
+
 def rescue_upgraded_reads(leaf, upgraded, retain_days, now=None):
     """Move the reads `upgraded_reads` found into their organisation's
     current plan's partitions. Returns the number of events moved."""
     now = now or timezone.now()
     events, sets = SECRET_READ_TABLES
+    quote = connection.ops.quote_name
+    set_leaf = sets.leaf_name(leaf.retention_class, leaf.start)
     moved = 0
     for plan, environments in upgraded.items():
         environment_ids = list(environments)
@@ -415,27 +566,36 @@ def rescue_upgraded_reads(leaf, upgraded, retain_days, now=None):
             first, after = max(start, leaf.start), min(end, leaf.end)
             with transaction.atomic():
                 with connection.cursor() as cursor:
-                    # Sets before the events that point at them
-                    cursor.execute(
-                        f"INSERT INTO {SETS_TABLE} (environment_id, digest, "
-                        "bucket, retention_class, secret_ids, versions) "
-                        "SELECT environment_id, digest, bucket, %s, secret_ids, "
-                        f"versions FROM {SETS_TABLE} WHERE retention_class = %s "
-                        "AND bucket >= %s AND bucket < %s "
-                        "AND environment_id = ANY(%s) ON CONFLICT DO NOTHING",
-                        [plan, leaf.retention_class, first, after, environment_ids],
-                    )
-                    cursor.execute(
-                        f"UPDATE {EVENTS_TABLE} SET retention_class = %s "
-                        'WHERE retention_class = %s AND "timestamp" >= %s '
-                        'AND "timestamp" < %s AND environment_id = ANY(%s)',
-                        [
-                            plan,
-                            leaf.retention_class,
-                            events.bound(first),
-                            events.bound(after),
-                            environment_ids,
-                        ],
-                    )
+                    # Sets before the events that point at them. Read from
+                    # the leaf itself, which a pending detach hides from its
+                    # parent.
+                    cursor.execute("SELECT to_regclass(%s)", [quote(set_leaf)])
+                    if cursor.fetchone()[0] is not None:
+                        cursor.execute(
+                            f"INSERT INTO {SETS_TABLE} (environment_id, digest, "
+                            "bucket, retention_class, secret_ids, versions) "
+                            "SELECT environment_id, digest, bucket, %s, secret_ids, "
+                            f"versions FROM {quote(set_leaf)} "
+                            "WHERE bucket >= %s AND bucket < %s "
+                            "AND environment_id = ANY(%s) ON CONFLICT DO NOTHING",
+                            [plan, first, after, environment_ids],
+                        )
+                    in_window = [events.bound(first), events.bound(after)]
+                    if leaf.detach_pending:
+                        cursor.execute(
+                            f"INSERT INTO {EVENTS_TABLE} "
+                            f"({_EVENT_COLUMNS}, retention_class) "
+                            f"SELECT {_EVENT_COLUMNS}, %s FROM {quote(leaf.name)} "
+                            'WHERE "timestamp" >= %s AND "timestamp" < %s '
+                            "AND environment_id = ANY(%s) ON CONFLICT DO NOTHING",
+                            [plan, *in_window, environment_ids],
+                        )
+                    else:
+                        cursor.execute(
+                            f"UPDATE {EVENTS_TABLE} SET retention_class = %s "
+                            'WHERE retention_class = %s AND "timestamp" >= %s '
+                            'AND "timestamp" < %s AND environment_id = ANY(%s)',
+                            [plan, leaf.retention_class, *in_window, environment_ids],
+                        )
                     moved += cursor.rowcount
     return moved

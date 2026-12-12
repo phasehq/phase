@@ -11,7 +11,13 @@ def add_secret_reads(apps, schema_editor):
     for stream in LogStream.objects.filter(sources__contains=[SECRETS]):
         if SECRET_READS not in stream.sources:
             stream.sources = [*stream.sources, SECRET_READS]
-            stream.save(update_fields=["sources"])
+            # Reads move from the secrets source to this one, which carries on
+            # from where that one got to
+            cursors = dict(stream.cursors or {})
+            if SECRETS in cursors:
+                cursors.setdefault(SECRET_READS, cursors[SECRETS])
+            stream.cursors = cursors
+            stream.save(update_fields=["sources", "cursors"])
 
 
 def remove_secret_reads(apps, schema_editor):
@@ -20,7 +26,12 @@ def remove_secret_reads(apps, schema_editor):
         stream.sources = [
             source for source in stream.sources if source != SECRET_READS
         ]
-        stream.save(update_fields=["sources"])
+        stream.cursors = {
+            source: cursor
+            for source, cursor in (stream.cursors or {}).items()
+            if source != SECRET_READS
+        }
+        stream.save(update_fields=["sources", "cursors"])
 
 
 class Migration(migrations.Migration):

@@ -21,14 +21,15 @@ WINDOWS_AHEAD = {DAY: 3, WEEK: 1}
 
 # Advisory lock ids
 CREATE_LOCK_ID = 7441922001
-RETENTION_RUN_LOCK_ID = 7441922002
+# A run that deletes expired rows, and one that drops expired leaves
+ROW_PURGE_LOCK_ID = 7441922002
+LEAF_DROP_LOCK_ID = 7441922003
 
 CREATE_LOCK_TIMEOUT = "3s"
 DROP_LOCK_TIMEOUT = "30s"
 
-# SQLSTATE: a row with no partition, and a leaf that overlaps another
+# SQLSTATE: a row with no partition
 NO_PARTITION = "23514"
-OVERLAP = "42P17"
 
 _BOUNDS = re.compile(r"FROM \('([^']+)'\) TO \('([^']+)'\)")
 
@@ -166,60 +167,6 @@ _LEAVES = (
 )
 
 
-def ensure_leaves(tables, retention_class, start, end, using="default"):
-    """Create the leaf for [start, end) on each table that lacks it. Returns
-    the names created."""
-    connection = connections[using]
-    quote = connection.ops.quote_name
-    try:
-        with transaction.atomic(using=using):
-            with connection.cursor() as cursor:
-                cursor.execute(f"SET LOCAL lock_timeout = '{CREATE_LOCK_TIMEOUT}'")
-                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CREATE_LOCK_ID])
-                cursor.execute(
-                    _LEAVES, [[table.class_table(retention_class) for table in tables]]
-                )
-                attached = {row[0]: row[2] for row in cursor.fetchall()}
-                created = []
-                for table in tables:
-                    name = table.leaf_name(retention_class, start)
-                    if name in attached:
-                        if f"TO ('{table.bound(end)}')" not in attached[name]:
-                            logger.warning(
-                                "%s exists with other bounds: %s", name, attached[name]
-                            )
-                        continue
-                    for statement in leaf_sql(
-                        table, retention_class, start, end, quote
-                    ):
-                        cursor.execute(statement)
-                    created.append(name)
-    except Exception as error:
-        if pg_code(error) == OVERLAP:
-            logger.warning(
-                "No %s leaf created for %s to %s: it overlaps a leaf of another size",
-                retention_class,
-                start,
-                end,
-            )
-            return []
-        raise
-    return created
-
-
-def ensure_partitions(tables, now=None, using="default"):
-    """Create the current and upcoming windows' leaves for every class."""
-    today = utc_date(now or datetime.now(dt_timezone.utc))
-    created = []
-    for retention_class in RETENTION_CLASSES:
-        kind = window_kind(retention_class)
-        start, end = window(kind, today)
-        for _ in range(WINDOWS_AHEAD[kind] + 1):
-            created += ensure_leaves(tables, retention_class, start, end, using)
-            start, end = window(kind, end)
-    return created
-
-
 def _bound_date(literal):
     """The date of a bound as Postgres prints it. None unless midnight UTC."""
     if len(literal) == 10:
@@ -227,6 +174,85 @@ def _bound_date(literal):
     if literal[10:] != " 00:00:00+00":
         return None
     return date.fromisoformat(literal[:10])
+
+
+def _range(bounds):
+    """The (start, end) dates of a leaf's bounds as Postgres prints them.
+    None if they can't be read as whole days."""
+    match = _BOUNDS.search(bounds or "")
+    if not match:
+        return None
+    start, end = _bound_date(match.group(1)), _bound_date(match.group(2))
+    if start is None or end is None:
+        return None
+    return start, end
+
+
+def _uncovered(start, end, ranges):
+    """[start, end) whole if no range overlaps it, else each of its days
+    that no range holds."""
+    overlapping = [(first, after) for first, after in ranges if first < end and after > start]
+    if not overlapping:
+        return [(start, end)]
+    days = []
+    day = start
+    while day < end:
+        if not any(first <= day < after for first, after in overlapping):
+            days.append((day, day + timedelta(days=1)))
+        day += timedelta(days=1)
+    return days
+
+
+def ensure_leaves(tables, retention_class, start, end, using="default"):
+    """Create the leaf for [start, end) on each table that lacks it. Where
+    leaves of another size hold part of the window, as after the window
+    size changed, each day they leave out gets a leaf of its own. Returns
+    the names created."""
+    connection = connections[using]
+    quote = connection.ops.quote_name
+    created = []
+    with transaction.atomic(using=using):
+        with connection.cursor() as cursor:
+            cursor.execute(f"SET LOCAL lock_timeout = '{CREATE_LOCK_TIMEOUT}'")
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CREATE_LOCK_ID])
+            cursor.execute(
+                _LEAVES, [[table.class_table(retention_class) for table in tables]]
+            )
+            attached = {}
+            for name, parent, bounds, _ in cursor.fetchall():
+                attached.setdefault(parent, {})[name] = _range(bounds)
+            for table in tables:
+                existing = attached.get(table.class_table(retention_class), {})
+                held = [held for held in existing.values() if held is not None]
+                for first, after in _uncovered(start, end, held):
+                    name = table.leaf_name(retention_class, first)
+                    if name in existing:
+                        logger.warning(
+                            "%s exists and does not hold %s: %s",
+                            name,
+                            first,
+                            existing[name],
+                        )
+                        continue
+                    for statement in leaf_sql(
+                        table, retention_class, first, after, quote
+                    ):
+                        cursor.execute(statement)
+                    created.append(name)
+    return created
+
+
+def ensure_partitions(tables, now=None, using="default", classes=RETENTION_CLASSES):
+    """Create the current and upcoming windows' leaves for each class."""
+    today = utc_date(now or datetime.now(dt_timezone.utc))
+    created = []
+    for retention_class in classes:
+        kind = window_kind(retention_class)
+        start, end = window(kind, today)
+        for _ in range(WINDOWS_AHEAD[kind] + 1):
+            created += ensure_leaves(tables, retention_class, start, end, using)
+            start, end = window(kind, end)
+    return created
 
 
 def leaves(table, using="default"):
@@ -241,14 +267,31 @@ def leaves(table, using="default"):
 
     found = []
     for name, parent, bounds, detach_pending in rows:
-        match = _BOUNDS.search(bounds or "")
-        start = _bound_date(match.group(1)) if match else None
-        end = _bound_date(match.group(2)) if match else None
-        if start is None or end is None:
+        held = _range(bounds)
+        if held is None:
             logger.warning("Can't read the bounds of %s: %s", name, bounds)
             continue
-        found.append(Leaf(table, by_parent[parent], name, start, end, detach_pending))
+        found.append(Leaf(table, by_parent[parent], name, *held, detach_pending))
     return sorted(found, key=lambda leaf: (leaf.retention_class, leaf.start))
+
+
+def classes_without_leaf(tables, classes, now=None, using="default"):
+    """The class tables that no attached leaf covers today: rows for them
+    have nowhere to go."""
+    today = utc_date(now or datetime.now(dt_timezone.utc))
+    missing = []
+    for table in tables:
+        covered = {
+            leaf.retention_class
+            for leaf in leaves(table, using)
+            if leaf.start <= today < leaf.end and not leaf.detach_pending
+        }
+        missing += [
+            table.class_table(retention_class)
+            for retention_class in classes
+            if retention_class not in covered
+        ]
+    return missing
 
 
 def detached_leaves(table, using="default"):
@@ -276,7 +319,7 @@ def is_expired(leaf, now, retain_days):
     """Whether the whole leaf is past its class's retention. Never true for
     the current window or the one before it."""
     days = retain_days.get(leaf.retention_class)
-    if days is None:
+    if days is None or days < 0:
         return False
     kind = window_kind(leaf.retention_class)
     current_start, _ = window(kind, utc_date(now))
@@ -307,15 +350,15 @@ def drop_leaf(leaf, using="default"):
             cursor.execute("RESET lock_timeout")
 
 
-def try_retention_run_lock(using="default"):
-    """Take the lock that makes retention runs exclusive. False if another
-    run holds it. It belongs to the session: Postgres releases it when the
-    connection closes, however the run ended."""
+def try_run_lock(lock_id, using="default"):
+    """Take a lock that lets one retention run at a time do a step. False if
+    another run holds it. It belongs to the session: Postgres releases it
+    when the connection closes, however the run ended."""
     with connections[using].cursor() as cursor:
-        cursor.execute("SELECT pg_try_advisory_lock(%s)", [RETENTION_RUN_LOCK_ID])
+        cursor.execute("SELECT pg_try_advisory_lock(%s)", [lock_id])
         return cursor.fetchone()[0]
 
 
-def release_retention_run_lock(using="default"):
+def release_run_lock(lock_id, using="default"):
     with connections[using].cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_unlock(%s)", [RETENTION_RUN_LOCK_ID])
+        cursor.execute("SELECT pg_advisory_unlock(%s)", [lock_id])

@@ -6,7 +6,13 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from api.utils.partitions import SECRET_READ_EVENTS, SECRET_READ_SETS, Leaf
+from api.utils.partitions import (
+    LEAF_DROP_LOCK_ID,
+    ROW_PURGE_LOCK_ID,
+    SECRET_READ_EVENTS,
+    SECRET_READ_SETS,
+    Leaf,
+)
 from ee.scripts import cull_log_retention as cull
 
 _NOW = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
@@ -158,14 +164,54 @@ class TestDropPartitions:
 
         run.order.rescue.assert_not_called()
 
-    def test_a_partition_already_being_detached_is_not_read_again(self):
+    def test_a_partition_already_being_detached_has_its_reads_moved_out_too(self):
+        # An organisation may have upgraded since the detach began
         pending = _leaf(
             SECRET_READ_EVENTS, "FR", date(2026, 12, 8), date(2026, 12, 9), True
         )
-        run = _Drop()([(pending, None)])
+        upgraded = {"PR": {"env-1": 3}}
+        run = _Drop(upgraded=upgraded)([(pending, None)])
 
-        run.order.upgraded.assert_not_called()
+        assert [c[0] for c in run.order.mock_calls] == ["upgraded", "rescue", "drop"]
         assert run.dropped() == [pending]
+
+    def test_a_pending_detach_is_finished_before_any_other(self):
+        pending = _leaf(
+            SECRET_READ_EVENTS, "FR", date(2026, 12, 9), date(2026, 12, 10), True
+        )
+        run = _Drop()([FREE_OLD, PRO_OLD, (pending, None)])
+
+        assert run.dropped() == [pending, *FREE_OLD, *PRO_OLD]
+
+    def test_a_detach_that_fails_stops_its_class_for_the_run(self, capsys):
+        # A class takes one pending detach at a time: its other leaves
+        # would each fail on the first
+        later = _pair("FR", date(2026, 12, 9), date(2026, 12, 10))
+
+        def drop(leaf):
+            if leaf is FREE_OLD[0]:
+                raise RuntimeError("canceling statement due to lock timeout")
+
+        run = _Drop(drop_effect=drop)([FREE_OLD, later, PRO_OLD])
+
+        assert run.dropped() == [FREE_OLD[0], *PRO_OLD]
+        err = capsys.readouterr().err
+        assert err.count("FAILED on") == 1
+        assert "Left 1 more partition(s) of api_secretreadevent_fr" in err
+        assert run.ok is False
+
+    def test_a_set_partition_waits_for_its_class_too(self):
+        earlier = _pair("FR", date(2026, 12, 7), date(2026, 12, 8))
+
+        def drop(leaf):
+            if leaf is earlier[1]:
+                raise RuntimeError("canceling statement due to lock timeout")
+
+        run = _Drop(drop_effect=drop)([earlier, FREE_OLD])
+
+        # The events of the later day still go; its sets wait
+        assert run.dropped() == [*earlier, FREE_OLD[0]]
+        assert run.ok is False
 
     def test_a_failure_leaves_that_window_and_carries_on(self, capsys):
         def drop(leaf):
@@ -188,27 +234,50 @@ class TestDropPartitions:
 
 
 class TestCullPartitions:
-    def _cull(self, *argv, pairs=(FREE_OLD,), leftovers=()):
+    def _cull(self, *argv, pairs=(FREE_OLD,), leftovers=(), lock=True, drop_effect=None):
         with patch.object(
             cull, "expired_partitions", return_value=list(pairs)
         ) as expired, patch.object(
             cull, "leftover_leaves", return_value=list(leftovers)
         ), patch.object(cull, "report_partitions") as report, patch.object(
-            cull, "drop_partitions"
-        ) as drop:
+            cull, "drop_partitions", side_effect=drop_effect
+        ) as drop, patch.object(
+            cull, "try_run_lock", return_value=lock
+        ) as self.take, patch.object(
+            cull, "release_run_lock"
+        ) as self.release:
             self.ok = cull.cull_partitions(_args(*argv))
         return expired, report, drop
 
-    def test_without_apply_it_only_reports(self):
+    def test_without_apply_it_only_reports_and_takes_no_lock(self):
         _, report, drop = self._cull()
 
         report.assert_called_once()
         drop.assert_not_called()
+        self.take.assert_not_called()
+        self.release.assert_not_called()
 
-    def test_with_apply_it_drops_what_it_reported(self):
+    def test_with_apply_it_drops_what_it_reported_under_the_drop_lock(self):
         _, report, drop = self._cull("--apply")
 
         assert drop.call_args.args[0] == report.call_args.args[0] == [FREE_OLD]
+        self.take.assert_called_once_with(LEAF_DROP_LOCK_ID)
+        self.release.assert_called_once_with(LEAF_DROP_LOCK_ID)
+
+    def test_while_another_run_drops_partitions_this_one_does_not(self):
+        expired, _, drop = self._cull("--apply", lock=False)
+
+        expired.assert_not_called()
+        drop.assert_not_called()
+        # Not its lock to release, and not a failure
+        self.release.assert_not_called()
+        assert self.ok is True
+
+    def test_the_lock_is_released_when_a_drop_raises(self):
+        with pytest.raises(RuntimeError):
+            self._cull("--apply", drop_effect=RuntimeError("database gone"))
+
+        self.release.assert_called_once_with(LEAF_DROP_LOCK_ID)
 
     def test_one_organisation_is_not_a_reason_to_drop_a_partition(self):
         expired, _, drop = self._cull("--apply", "--org-id", "org-1")
@@ -225,7 +294,7 @@ class TestCullPartitions:
         drop.assert_not_called()
         assert self.ok is True
 
-    def test_nothing_expired_takes_no_lock(self):
+    def test_nothing_expired_drops_nothing(self):
         _, _, drop = self._cull("--apply", pairs=())
 
         drop.assert_not_called()
@@ -240,6 +309,32 @@ class TestCullPartitions:
         _, _, drop = self._cull("--apply")
 
         assert self.ok is drop.return_value
+
+
+def test_leftovers_are_those_of_the_plans_selected():
+    detached = {
+        SECRET_READ_EVENTS: [
+            "api_secretreadevent_fr_20261201",
+            "api_secretreadevent_pr_20261101",
+        ],
+        SECRET_READ_SETS: ["api_secretreadset_en_20260601"],
+    }
+    with patch.object(cull, "detached_leaves", side_effect=lambda table: detached[table]):
+        assert cull.leftover_leaves(_args("--plan", "free")) == [
+            "api_secretreadevent_fr_20261201"
+        ]
+        assert len(cull.leftover_leaves(_args())) == 3
+
+
+@pytest.mark.parametrize(
+    "flag", ["--free-retain-days", "--pro-retain-days", "--enterprise-retain-days"]
+)
+def test_negative_days_are_refused(flag, capsys):
+    # They would count every partition as expired
+    with pytest.raises(SystemExit):
+        _args(flag, "-1")
+
+    assert "can't be negative" in capsys.readouterr().err
 
 
 def test_the_report_says_what_would_be_moved(capsys):
@@ -267,16 +362,27 @@ def test_one_partition_that_cant_be_read_does_not_stop_the_report(capsys):
     assert "api_secretreadevent_pr_20260803" in out
 
 
-def test_the_old_tables_purge_leaves_the_read_log_to_the_partition_drops():
+def _skip_read_log(*argv):
     org = SimpleNamespace(id="org-1", name="acme", plan="FR")
     with patch.object(cull, "call_command") as command:
-        cull.apply_purge([org], _args("--apply"))
+        cull.apply_purge([org], _args("--apply", *argv))
+    return command.call_args.kwargs["skip_read_log"]
 
-    assert command.call_args.kwargs["skip_read_log"] is True
+
+def test_the_old_tables_purge_leaves_the_read_log_to_the_partition_drops():
+    assert _skip_read_log() is True
+
+
+def test_a_run_that_drops_no_partitions_deletes_the_read_logs_rows():
+    # One organisation's run, and any run with partitioning off
+    assert _skip_read_log("--org-id", "org-1") is False
+    with patch.object(cull.settings, "SECRET_READ_LOG_PARTITIONING", False):
+        assert _skip_read_log() is False
 
 
 class _Main:
-    """Runs main() on cloud, recording the order of its two phases."""
+    """Runs main() on cloud, recording the order of its two phases. `lock`
+    is whether the row purge's lock is free."""
 
     def __init__(self, lock=True, dropped_all=True, orgs=("org",)):
         self.lock, self.dropped_all, self.orgs = lock, dropped_all, list(orgs)
@@ -287,9 +393,9 @@ class _Main:
         with patch.object(cull.sys, "argv", ["cull_log_retention.py", *argv]), patch.object(
             cull.settings, "APP_HOST", "cloud"
         ), patch.object(
-            cull, "try_retention_run_lock", return_value=self.lock
+            cull, "try_run_lock", return_value=self.lock
         ) as self.take, patch.object(
-            cull, "release_retention_run_lock"
+            cull, "release_run_lock"
         ) as self.release, patch.object(
             cull, "select_orgs", return_value=self.orgs
         ), patch.object(
@@ -309,14 +415,15 @@ class TestRuns:
 
         assert run("--apply") == 0
         assert [c[0] for c in run.order.mock_calls] == ["partitions", "rows"]
-        run.release.assert_called_once()
+        run.take.assert_called_once_with(ROW_PURGE_LOCK_ID)
+        run.release.assert_called_once_with(ROW_PURGE_LOCK_ID)
 
-    def test_a_second_run_does_nothing_and_says_so(self, capsys):
+    def test_a_run_while_another_deletes_rows_still_drops_partitions(self, capsys):
         run = _Main(lock=False)
 
         assert run("--apply") == cull.EXIT_ALREADY_RUNNING == 3
-        assert run.order.mock_calls == []
-        assert "still in progress" in capsys.readouterr().err
+        assert [c[0] for c in run.order.mock_calls] == ["partitions"]
+        assert "leaves them to it" in capsys.readouterr().err
         # Not its lock to release
         run.release.assert_not_called()
 
@@ -327,7 +434,7 @@ class TestRuns:
         with pytest.raises(RuntimeError):
             run("--apply")
 
-        run.release.assert_called_once()
+        run.release.assert_called_once_with(ROW_PURGE_LOCK_ID)
 
     def test_a_partition_that_could_not_be_dropped_fails_the_run(self):
         run = _Main(dropped_all=False)
@@ -335,6 +442,17 @@ class TestRuns:
         assert run("--apply") == 1
         # The rows are still purged
         assert [c[0] for c in run.order.mock_calls] == ["partitions", "rows"]
+
+    def test_which_it_does_even_when_the_rows_were_left_to_another_run(self):
+        assert _Main(dropped_all=False, lock=False)("--apply") == 1
+
+    def test_an_error_culling_partitions_does_not_stop_the_row_purge(self, capsys):
+        run = _Main()
+        run.order.partitions.side_effect = RuntimeError("catalog unreadable")
+
+        assert run("--apply") == 1
+        run.order.rows.assert_called_once()
+        assert "FAILED to cull read log partitions" in capsys.readouterr().err
 
     def test_a_report_takes_no_lock_and_changes_nothing(self):
         run = _Main(lock=False)

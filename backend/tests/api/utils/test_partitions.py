@@ -216,20 +216,47 @@ class TestEnsureLeaves:
         )
         assert "other bounds" not in caplog.text
 
-    def test_a_leaf_of_that_name_with_other_bounds_is_reported(self, caplog):
-        month = "FOR VALUES FROM ('2026-12-11 00:00:00+00') TO ('2027-01-11 00:00:00+00')"
-        with _connection(fetchall=self._attached(month)):
-            partitions.ensure_leaves(SECRET_READ_TABLES, *self.window)
+    def test_a_day_a_wider_leaf_holds_already_gets_no_leaf(self, caplog):
+        month = "FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')"
+        with _connection(fetchall=self._attached(month)) as cursor:
+            created = partitions.ensure_leaves(SECRET_READ_TABLES, *self.window)
 
-        assert "api_secretreadevent_fr_20261211 exists with other bounds" in caplog.text
+        assert created == ["api_secretreadset_fr_20261211"]
+        assert not any("api_secretreadevent" in s for s in _statements(cursor)[3:])
+        assert caplog.text == ""
 
-    def test_a_window_another_size_of_leaf_covers_creates_nothing(self):
-        def execute(statement, *args):
-            if "ATTACH PARTITION" in statement:
-                raise _db_error(ProgrammingError, "42P17")
+    def test_a_week_that_day_leaves_partly_hold_gets_a_leaf_for_each_other_day(self):
+        # As after the window size changed from days to weeks
+        def day(n):
+            return (
+                f"api_secretreadevent_fr_202612{n:02d}",
+                "api_secretreadevent_fr",
+                f"FOR VALUES FROM ('2026-12-{n:02d} 00:00:00+00') "
+                f"TO ('2026-12-{n + 1:02d} 00:00:00+00')",
+                False,
+            )
 
-        with _connection(execute=execute):
-            assert partitions.ensure_leaves(SECRET_READ_TABLES, *self.window) == []
+        with _connection(fetchall=[day(7), day(8)]) as cursor:
+            created = partitions.ensure_leaves(
+                SECRET_READ_TABLES, "FR", date(2026, 12, 7), date(2026, 12, 14)
+            )
+
+        assert created == [
+            *(f"api_secretreadevent_fr_202612{n:02d}" for n in range(9, 14)),
+            # No leaf of the sets table is in the way of the whole week
+            "api_secretreadset_fr_20261207",
+        ]
+        attached = [s for s in _statements(cursor) if "ATTACH PARTITION" in s]
+        assert "('2026-12-09 00:00:00+00') TO ('2026-12-10 00:00:00+00')" in attached[0]
+        assert "('2026-12-07') TO ('2026-12-14')" in attached[-1]
+
+    def test_a_leaf_of_that_name_that_does_not_hold_the_day_is_reported(self, caplog):
+        odd = "FOR VALUES FROM ('2026-12-11 06:00:00+00') TO ('2026-12-12 06:00:00+00')"
+        with _connection(fetchall=self._attached(odd)) as cursor:
+            created = partitions.ensure_leaves(SECRET_READ_TABLES, *self.window)
+
+        assert created == ["api_secretreadset_fr_20261211"]
+        assert "api_secretreadevent_fr_20261211 exists and does not hold" in caplog.text
 
     def test_any_other_failure_is_raised(self):
         def execute(statement, *args):
@@ -241,11 +268,13 @@ class TestEnsureLeaves:
 
 
 class TestEnsurePartitions:
-    def _windows(self, app_host):
+    def _windows(self, app_host, **options):
         with _host(app_host), patch.object(
             partitions, "ensure_leaves", return_value=[]
         ) as ensure:
-            partitions.ensure_partitions(SECRET_READ_TABLES, now=_at(2026, 12, 11))
+            partitions.ensure_partitions(
+                SECRET_READ_TABLES, now=_at(2026, 12, 11), **options
+            )
         return [c.args[1:4] for c in ensure.call_args_list]
 
     def test_on_cloud_it_creates_the_current_window_and_those_ahead(self):
@@ -261,6 +290,46 @@ class TestEnsurePartitions:
 
         assert len(windows) == 6
         assert {w[1] for w in windows} == {date(2026, 12, 7), date(2026, 12, 14)}
+
+    def test_only_the_classes_asked_for(self):
+        windows = self._windows("self", classes=["EN"])
+
+        assert [w[0] for w in windows] == ["EN", "EN"]
+
+
+class TestClassesWithoutLeaf:
+    def _missing(self, event_leaves, set_leaves, classes=("FR", "PR")):
+        listed = {SECRET_READ_EVENTS: event_leaves, SECRET_READ_SETS: set_leaves}
+        with patch.object(
+            partitions, "leaves", side_effect=lambda table, using: listed[table]
+        ):
+            return partitions.classes_without_leaf(
+                SECRET_READ_TABLES, list(classes), now=_at(2026, 12, 11)
+            )
+
+    def test_none_when_today_has_a_leaf_on_every_table(self):
+        today = [
+            _leaf(plan, date(2026, 12, 11), date(2026, 12, 12)) for plan in ("FR", "PR")
+        ]
+
+        assert self._missing(today, today) == []
+
+    def test_a_class_whose_leaves_stop_short_of_today_is_named(self):
+        today = _leaf("FR", date(2026, 12, 11), date(2026, 12, 12))
+        yesterday = _leaf("PR", date(2026, 12, 10), date(2026, 12, 11))
+
+        assert self._missing([today, yesterday], [today]) == [
+            "api_secretreadevent_pr",
+            "api_secretreadset_pr",
+        ]
+
+    def test_a_leaf_being_detached_takes_no_rows(self):
+        going = _leaf("FR", date(2026, 12, 11), date(2026, 12, 12), detach_pending=True)
+
+        assert self._missing([going], [going], classes=["FR"]) == [
+            "api_secretreadevent_fr",
+            "api_secretreadset_fr",
+        ]
 
 
 class TestLeaves:
@@ -411,8 +480,9 @@ class TestExpiry:
             assert partitions.is_expired(week, self.now, {"FR": 30})
             assert not partitions.is_expired(week, self.now, {"FR": 60})
 
-    @pytest.mark.parametrize("retain_days", [{}, {"EN": None}])
+    @pytest.mark.parametrize("retain_days", [{}, {"EN": None}, {"EN": -1}])
     def test_a_class_with_no_retention_never_expires(self, retain_days):
+        # Nor one whose days are negative, which would otherwise expire it all
         ancient = _leaf("EN", date(2020, 1, 1), date(2020, 2, 1))
         assert not self._expired(ancient, retain_days)
 

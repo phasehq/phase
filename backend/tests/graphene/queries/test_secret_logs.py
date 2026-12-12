@@ -166,6 +166,20 @@ class TestEntryResolvers:
         assert SecretLogEntryType.resolve_value(entry, self.info) == ""
         assert SecretLogEntryType.resolve_secret_count(entry, self.info) == 3
 
+    def test_a_fetch_shows_the_path_its_version_was_written_at(self):
+        # The secret may have been moved since
+        entry = ReadLogEntry(_read_event(secret_count=1))
+        entry.path = "/moved"
+        assert SecretLogEntryType.resolve_path(entry, self.info) == "/moved"
+
+        entry._path_when_read = "/"
+        assert SecretLogEntryType.resolve_path(entry, self.info) == "/"
+
+    def test_a_secret_event_shows_the_path_it_holds(self):
+        event = SimpleNamespace(path="/api", _path_when_read="/elsewhere")
+
+        assert SecretLogEntryType.resolve_path(event, self.info) == "/api"
+
     def test_a_single_secret_fetch_shows_the_key_as_it_was_read(self):
         entry = ReadLogEntry(_read_event(secret_count=1))
         entry.secret = SimpleNamespace(key="ph:v1:current")
@@ -202,37 +216,61 @@ class TestEntryResolvers:
         assert SecretLogEntryType.resolve_user(entry, info) is None
 
 
+def _stored_secret(secret_id, key, path="/", deleted_at=None):
+    return {"id": secret_id, "key": key, "path": path, "deleted_at": deleted_at}
+
+
 class TestReadEventSecrets:
-    def _secrets(self, stored, secrets, keys):
+    def _secrets(self, stored, secrets=(), written=None):
         event = _read_event()
         sets = {} if stored is None else {types.set_key(event): stored}
 
-        def attach(reads):
-            for read in reads:
-                read._key_when_read = keys.get((read.secret_id, read.version))
-
         with patch.object(types, "read_sets", return_value=sets), patch.object(
             types, "Secret"
-        ) as secret_model, patch.object(types, "attach_keys_when_read", attach):
-            secret_model.objects.in_bulk.return_value = secrets
+        ) as self.secret_model, patch.object(
+            types, "writes_of_versions", return_value=written or {}
+        ) as self.writes:
+            self.secret_model.objects.filter.return_value.values.return_value = list(
+                secrets
+            )
             return types.read_event_secrets(event)
 
-    def test_each_secret_has_the_key_of_the_version_that_was_read(self):
-        secrets = {
-            "s-1": SimpleNamespace(key="ph:v1:now-1", path="/", deleted_at=None),
-            "s-2": SimpleNamespace(key="ph:v1:now-2", path="/api", deleted_at=None),
-        }
+    def test_each_secret_has_the_key_and_path_of_the_version_that_was_read(self):
+        secrets = [
+            _stored_secret("s-1", "ph:v1:now-1", "/moved"),
+            _stored_secret("s-2", "ph:v1:now-2", "/api"),
+        ]
         found = self._secrets(
-            (["s-1", "s-2"], [3, 1]), secrets, {("s-1", 3): "ph:v1:then-1"}
+            (["s-1", "s-2"], [3, 1]), secrets, {("s-1", 3): ("ph:v1:then-1", "/")}
         )
 
+        # s-2's write event is gone: what the secret holds now stands in
         assert [(s.secret_id, s.key, s.path, s.version, s.deleted) for s in found] == [
             ("s-1", "ph:v1:then-1", "/", 3, False),
             ("s-2", "ph:v1:now-2", "/api", 1, False),
         ]
+        assert list(self.writes.call_args.args[0]) == [("s-1", 3), ("s-2", 1)]
+
+    def test_only_what_the_list_shows_is_loaded(self):
+        # Not the rows whole: a fetch can be of hundreds, each with its value
+        self._secrets((["s-1"], [3]), [_stored_secret("s-1", "ph:v1:now")])
+
+        self.secret_model.objects.filter.assert_called_once_with(id__in=["s-1"])
+        self.secret_model.objects.filter.return_value.values.assert_called_once_with(
+            "id", "key", "path", "deleted_at"
+        )
+
+    def test_a_very_large_fetch_lists_its_first_secrets(self):
+        ids = [f"s-{n}" for n in range(types.MAX_SECRETS_LISTED + 5)]
+        found = self._secrets((ids, [1] * len(ids)))
+
+        assert len(found) == types.MAX_SECRETS_LISTED
+        assert len(self.secret_model.objects.filter.call_args.kwargs["id__in"]) == (
+            types.MAX_SECRETS_LISTED
+        )
 
     def test_a_secret_that_no_longer_exists_is_listed_as_deleted(self):
-        (gone,) = self._secrets((["s-1"], [3]), {}, {})
+        (gone,) = self._secrets((["s-1"], [3]))
 
         assert (gone.secret_id, gone.key, gone.path, gone.deleted) == (
             "s-1",
@@ -242,8 +280,8 @@ class TestReadEventSecrets:
         )
 
     def test_a_secret_deleted_the_usual_way_keeps_its_name_and_is_marked(self):
-        secrets = {"s-1": SimpleNamespace(key="ph:v1:now", path="/", deleted_at=_NOW)}
-        (deleted,) = self._secrets((["s-1"], [3]), secrets, {})
+        secrets = [_stored_secret("s-1", "ph:v1:now", deleted_at=_NOW)]
+        (deleted,) = self._secrets((["s-1"], [3]), secrets)
 
         assert (deleted.key, deleted.deleted) == ("ph:v1:now", True)
 
@@ -254,7 +292,7 @@ class TestReadEventSecrets:
         assert "secretId" in fields
 
     def test_a_list_that_is_no_longer_stored_is_none(self):
-        assert self._secrets(None, {}, {}) is None
+        assert self._secrets(None) is None
 
 
 def _event(event_id, seconds_ago=0):
@@ -273,7 +311,8 @@ def _listed(result):
 
 
 class _Logs:
-    """Runs resolve_secret_logs with two environments the viewer can read."""
+    """Runs resolve_secret_logs with two environments the viewer can read.
+    `reads` are what the read log returns."""
 
     def __init__(self, old=(), reads=(), env_ids=("env-1", "env-2"), can_read_logs=True):
         self.old, self.reads = list(old), list(reads)
@@ -282,20 +321,11 @@ class _Logs:
 
     read_error = None
 
-    def _query(self, rows, error=None):
+    def _query(self, rows):
         model = MagicMock()
         per_env = iter([rows] + [[]] * 10)
-
-        def failing():
-            raise error
-            yield
-
-        def page(_):
-            # A queryset runs when it is iterated, not when it is sliced
-            return failing() if error else next(per_env)
-
         related = model.objects.filter.return_value.select_related.return_value
-        related.order_by.return_value.__getitem__.side_effect = page
+        related.order_by.return_value.__getitem__.side_effect = lambda _: next(per_env)
         return model
 
     def __call__(self, **arguments):
@@ -312,10 +342,11 @@ class _Logs:
             enter("user_has_permission", return_value=self.can_read_logs)
             self.events = enter("SecretEvent", new=self._query(self.old))
             self.events.READ = "R"
-            self.read_events = enter(
-                "SecretReadEvent", new=self._query(self.reads, self.read_error)
+            self.newest_reads = enter(
+                "newest_reads", return_value=self.reads, side_effect=self.read_error
             )
-            enter("get_approximate_count", side_effect=[40, 2])
+            self.count_reads = enter("count_reads", return_value=2)
+            enter("get_approximate_count", return_value=40)
             enter(
                 "read_log_entries",
                 side_effect=lambda events: [ReadLogEntry(event) for event in events],
@@ -326,8 +357,9 @@ class _Logs:
             )
             return Query.resolve_secret_logs(None, info, app_id="app-1", **arguments)
 
-    def read_filters(self):
-        return [c.kwargs for c in self.read_events.objects.filter.call_args_list]
+
+def _seconds(value):
+    return datetime.fromtimestamp(value, tz=timezone.utc)
 
 
 class TestResolveSecretLogs:
@@ -364,41 +396,53 @@ class TestResolveSecretLogs:
 
         logs.attach.assert_called_once_with(result.logs)
 
-    def test_the_read_log_is_asked_per_environment_with_the_same_range(self):
+    def test_the_read_log_is_asked_for_the_same_environments_and_range(self):
         logs = _Logs()
         logs(start=1_000, end=2_000)
 
-        filters = logs.read_filters()
-        assert [f["environment_id"] for f in filters[:2]] == ["env-1", "env-2"]
-        assert filters[0]["timestamp__gte"] == datetime.fromtimestamp(1, tz=timezone.utc)
-        assert filters[0]["timestamp__lte"] == datetime.fromtimestamp(2, tz=timezone.utc)
-        assert "event_type__in" not in filters[0]
+        environments, condition, lower, upper, limit = logs.newest_reads.call_args.args
+        assert environments == ["env-1", "env-2"]
+        assert (lower, upper, limit) == (_seconds(1), _seconds(2), 25)
+        assert not condition
+        logs.count_reads.assert_called_once_with(
+            ["env-1", "env-2"], Q(), _seconds(1), _seconds(2)
+        )
 
     def test_the_next_page_follows_the_last_entry_shown_in_both_stores(self):
         last_shown = _NOW.replace(microsecond=442865)
         logs = _Logs()
-        logs(before=last_shown, before_id="re-1-36")
+        logs(
+            end=(_NOW + timedelta(hours=1)).timestamp() * 1000,
+            before=last_shown,
+            before_id="re-1-36",
+        )
 
         logs.page_after.assert_called_once_with(last_shown, "re-1-36")
         assert logs.events.objects.filter.call_args_list[0].args == (
             Q(id="after-events"),
         )
-        assert logs.read_events.objects.filter.call_args_list[0].args == (
-            Q(id="after-reads"),
-        )
+        _, condition, _, upper, _ = logs.newest_reads.call_args.args
+        assert condition == Q(id="after-reads") & Q()
+        # Nothing newer than the last entry shown is looked at again
+        assert upper == last_shown
+        # The count is of the whole range, on every page
+        assert logs.count_reads.call_args.args[3] == _NOW + timedelta(hours=1)
 
     def test_the_first_page_has_no_such_bound(self):
         logs = _Logs()
-        logs()
+        logs(end=2_000)
 
         logs.page_after.assert_not_called()
-        assert logs.read_events.objects.filter.call_args_list[0].args == (Q(),)
+        _, condition, _, upper, _ = logs.newest_reads.call_args.args
+        assert not condition
+        assert upper == _seconds(2)
 
     def test_a_filter_on_writes_leaves_the_read_log_alone(self):
         logs = _Logs(reads=[_fetch(1)])
         result = logs(event_types=["C", "U"])
 
-        logs.read_events.objects.filter.assert_not_called()
+        logs.newest_reads.assert_not_called()
+        logs.count_reads.assert_not_called()
         assert result.logs == []
 
     def test_a_filter_that_includes_reads_asks_it(self):
@@ -413,7 +457,9 @@ class TestResolveSecretLogs:
         logs = _Logs()
         logs(member_id="sa-1", member_type=MemberType.SERVICE)
 
-        assert logs.read_filters()[0]["service_account_id"] == "sa-1"
+        by_actor = Q(service_account_id="sa-1")
+        assert logs.newest_reads.call_args.args[1] == Q() & by_actor
+        assert logs.count_reads.call_args.args[1] == by_actor
         assert logs.events.objects.filter.call_args_list[0].kwargs[
             "service_account_id"
         ] == "sa-1"
@@ -423,7 +469,7 @@ class TestResolveSecretLogs:
         result = logs()
 
         assert (result.logs, result.count) == ([], 0)
-        logs.read_events.objects.filter.assert_not_called()
+        logs.newest_reads.assert_not_called()
 
     def test_a_read_log_that_cant_be_read_still_shows_secret_events(self):
         logs = _Logs([_event("create", 10)], [_fetch(1, 5)])

@@ -10,9 +10,18 @@ One run culls both stores of reads with the same retention. First the read
 log's expired partitions are dropped, which takes seconds; before a partition
 is dropped, the reads of organisations now on a plan with longer retention
 are moved to that plan's. Then SecretEvent READ rows are deleted per
-organisation, in batches.
+organisation, in batches. With --org-id, or with SECRET_READ_LOG_PARTITIONING
+off, no partition is dropped and the read log's rows are deleted per
+organisation too.
 
-Only one --apply run works at a time. A second one exits with code 3.
+The read log always keeps its current and previous windows, whatever the
+retention.
+
+One --apply run deletes rows at a time. A second one still drops expired
+partitions, leaves the rows to the first, and exits with code 3.
+
+The locks that keep runs apart, and the lock timeout of a drop, belong to the
+database session: connect directly, or through a pooler in session mode.
 
 Usage (run from /app inside the container):
     python ee/scripts/cull_log_retention.py                  # discover only
@@ -54,10 +63,12 @@ from api.utils.partitions import (  # noqa: E402
     detached_leaves,
     drop_detached_leaf,
     drop_leaf,
+    LEAF_DROP_LOCK_ID,
+    ROW_PURGE_LOCK_ID,
     is_expired,
     leaves,
-    release_retention_run_lock,
-    try_retention_run_lock,
+    release_run_lock,
+    try_run_lock,
 )
 from api.utils.secret_read_log import (  # noqa: E402
     rescue_upgraded_reads,
@@ -71,7 +82,8 @@ PLAN_LABEL = {
     Organisation.ENTERPRISE_PLAN: "Enterprise",
 }
 
-# For the scheduler's wrapper: not a failure, a run that found one under way
+# For the scheduler's wrapper: not a failure, a run that left the rows to
+# one already deleting them
 EXIT_ALREADY_RUNNING = 3
 
 PLANS = {
@@ -85,6 +97,13 @@ PLANS = {
         Organisation.ENTERPRISE_PLAN,
     ],
 }
+
+
+def _days(value):
+    days = int(value)
+    if days < 0:
+        raise argparse.ArgumentTypeError("can't be negative")
+    return days
 
 
 def build_arg_parser():
@@ -124,19 +143,19 @@ def build_arg_parser():
     )
     p.add_argument(
         "--free-retain-days",
-        type=int,
+        type=_days,
         default=1,
         help="Retention for Free orgs in days (default: 1).",
     )
     p.add_argument(
         "--pro-retain-days",
-        type=int,
+        type=_days,
         default=90,
         help="Retention for Pro orgs in days (default: 90).",
     )
     p.add_argument(
         "--enterprise-retain-days",
-        type=int,
+        type=_days,
         default=None,
         help="Retention for Enterprise orgs in days. Without it, Enterprise "
         "orgs and partitions are skipped.",
@@ -174,6 +193,12 @@ def selected_plans(args):
     """The plans --plan names that have a retention."""
     retain = retain_days(args)
     return [plan for plan in PLANS[args.plan] if retain[plan] is not None]
+
+
+def drops_partitions(args):
+    """Whether this run culls the read log by dropping partitions. If not,
+    its rows are deleted per organisation, as SecretEvent's are."""
+    return not args.org_id and settings.SECRET_READ_LOG_PARTITIONING
 
 
 def select_orgs(args):
@@ -264,8 +289,7 @@ def apply_purge(orgs, args):
                 retain=retain,
                 batch_size=args.batch_size,
                 sleep_ms=args.sleep_ms,
-                # Its partitions are dropped below, not deleted from
-                skip_read_log=True,
+                skip_read_log=drops_partitions(args),
                 stdout=captured,
             )
             output = captured.getvalue()
@@ -323,17 +347,22 @@ def _size(leaf):
 
 
 def _upgraded(event_leaf, args):
-    if event_leaf is None or event_leaf.detach_pending:
+    if event_leaf is None:
         return {}
     return upgraded_reads(event_leaf, retain_days(args))
 
 
-def leftover_leaves():
-    """Partitions an interrupted run detached and did not drop."""
+def leftover_leaves(args):
+    """Partitions of the selected plans that an interrupted run detached and
+    did not drop."""
     return [
         name
         for table in (SECRET_READ_EVENTS, SECRET_READ_SETS)
         for name in detached_leaves(table)
+        if any(
+            name.startswith(table.class_table(plan) + "_")
+            for plan in PLANS[args.plan]
+        )
     ]
 
 
@@ -368,6 +397,9 @@ def report_partitions(pairs, leftovers, args):
 def drop_partitions(pairs, leftovers, args):
     """Returns False if any partition could not be dropped."""
     dropped, failures = 0, []
+    # Class tables with a detach that did not finish. One takes a single
+    # pending detach at a time, so its other leaves wait for the next run.
+    blocked = {}
 
     def failed(name, error):
         print(
@@ -384,7 +416,17 @@ def drop_partitions(pairs, leftovers, args):
             print(f"  Dropped {name}", flush=True)
         except Exception as e:
             failed(name, e)
-    for event_leaf, set_leaf in pairs:
+    # A detach an earlier run left pending is finished before any other
+    pending_first = sorted(
+        pairs,
+        key=lambda pair: not any(leaf and leaf.detach_pending for leaf in pair),
+    )
+    for event_leaf, set_leaf in pending_first:
+        first = event_leaf or set_leaf
+        if first.parent in blocked:
+            blocked[first.parent] += 1
+            failures.append(first.name)
+            continue
         try:
             upgraded = _upgraded(event_leaf, args)
             if upgraded:
@@ -398,11 +440,27 @@ def drop_partitions(pairs, leftovers, args):
             for leaf in (event_leaf, set_leaf):
                 if leaf is None:
                     continue
-                drop_leaf(leaf)
+                if leaf.parent in blocked:
+                    blocked[leaf.parent] += 1
+                    failures.append(leaf.name)
+                    break
+                try:
+                    drop_leaf(leaf)
+                except Exception:
+                    blocked[leaf.parent] = 0
+                    raise
                 dropped += 1
                 print(f"  Dropped {leaf.name}", flush=True)
         except Exception as e:
             failed((event_leaf or set_leaf).name, e)
+    for parent, skipped in blocked.items():
+        if skipped:
+            print(
+                f"  Left {skipped} more partition(s) of {parent} for the next "
+                "run: its detach above has to finish first",
+                file=sys.stderr,
+                flush=True,
+            )
     print(f"\nDropped {dropped} read log partition(s)")
     if failures:
         print(f"Failures ({len(failures)}): {', '.join(failures)}")
@@ -417,13 +475,65 @@ def cull_partitions(args):
     if not settings.SECRET_READ_LOG_PARTITIONING:
         print("\nSECRET_READ_LOG_PARTITIONING is off: no partitions are dropped.")
         return True
-    pairs = expired_partitions(args, timezone.now())
-    leftovers = leftover_leaves()
-    report_partitions(pairs, leftovers, args)
-    if args.apply and (pairs or leftovers):
+    if args.apply and not try_run_lock(LEAF_DROP_LOCK_ID):
+        print("\nAnother run is dropping read log partitions; this one doesn't.")
+        return True
+    try:
+        pairs = expired_partitions(args, timezone.now())
+        leftovers = leftover_leaves(args)
+        report_partitions(pairs, leftovers, args)
+        if args.apply and (pairs or leftovers):
+            print()
+            return drop_partitions(pairs, leftovers, args)
+        return True
+    finally:
+        if args.apply:
+            release_run_lock(LEAF_DROP_LOCK_ID)
+
+
+def purge_rows(orgs, args):
+    """Returns False if another run is deleting rows, leaving them to it."""
+    if not try_run_lock(ROW_PURGE_LOCK_ID):
+        print(
+            "\nAnother purge run is still deleting rows; this one leaves them to it.",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        apply_purge(orgs, args)
+        return True
+    finally:
+        release_run_lock(ROW_PURGE_LOCK_ID)
+
+
+def cull(args):
+    """The run's exit code."""
+    # Partitions first: dropping them is quick, and must not wait for the
+    # row deletes, which are throttled and can run for hours
+    try:
+        dropped_all = cull_partitions(args)
+    except Exception as e:
+        # The row deletes below don't depend on it
+        print(
+            f"\nFAILED to cull read log partitions: {type(e).__name__}: {e}",
+            file=sys.stderr,
+            flush=True,
+        )
+        dropped_all = False
+
+    purged = True
+    orgs = select_orgs(args)
+    if not orgs:
+        print("\nNo orgs match the filter.")
+    else:
         print()
-        return drop_partitions(pairs, leftovers, args)
-    return True
+        report(orgs, args)
+        if args.apply:
+            print()
+            purged = purge_rows(orgs, args)
+    if not dropped_all:
+        return 1
+    return 0 if purged else EXIT_ALREADY_RUNNING
 
 
 def main():
@@ -438,39 +548,10 @@ def main():
         )
         return 2
 
+    code = cull(args)
     if not args.apply:
-        cull(args)
         print("\nReport-only run. Pass --apply to execute the purge.")
-        return 0
-
-    if not try_retention_run_lock():
-        print(
-            "Another purge run is still in progress; this one does nothing.",
-            file=sys.stderr,
-        )
-        return EXIT_ALREADY_RUNNING
-    try:
-        return 0 if cull(args) else 1
-    finally:
-        release_retention_run_lock()
-
-
-def cull(args):
-    """Returns False if any partition could not be dropped."""
-    # Partitions first: dropping them is quick, and must not wait for the
-    # row deletes, which are throttled and can run for hours
-    dropped_all = cull_partitions(args)
-
-    orgs = select_orgs(args)
-    if not orgs:
-        print("\nNo orgs match the filter.")
-    else:
-        print()
-        report(orgs, args)
-        if args.apply:
-            print()
-            apply_purge(orgs, args)
-    return dropped_all
+    return code
 
 
 if __name__ == "__main__":

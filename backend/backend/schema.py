@@ -11,7 +11,12 @@ from api.models import AuditEvent
 from api.utils.syncing.azure.key_vault import AzureKeyVaultSecretType
 from api.utils.syncing.gcp.secret_manager import GCPSecretType
 from api.utils.database import get_approximate_count
-from api.utils.secret_read_log import event_time, page_after
+from api.utils.secret_read_log import (
+    count_reads,
+    event_time,
+    newest_reads,
+    page_after,
+)
 from ee.integrations.secrets.dynamic.graphene.mutations import (
     DeleteDynamicSecretMutation,
     LeaseDynamicSecret,
@@ -1476,36 +1481,23 @@ class Query(graphene.ObjectType):
 
         # Reads logged per fetch
         if not event_types or SecretEvent.READ in event_types:
-            read_filter = {
-                key: value
-                for key, value in base_filter.items()
-                if key != "event_type__in"
-            }
-            per_env_reads = [
-                SecretReadEvent.objects.filter(
-                    after_reads, environment_id=env_id, **read_filter
-                )
-                .select_related(
-                    "environment",
-                    "user__user",
-                    "service_account",
-                    "service_account_token",
-                )
-                .order_by("-timestamp", "-id")[:PAGE_SIZE]
-                for env_id in env_ids
-            ]
+            by_actor = Q(
+                **{
+                    key: value
+                    for key, value in base_filter.items()
+                    if key in ("user_id", "service_account_id")
+                }
+            )
             try:
-                newest_reads = heapq.nlargest(
-                    PAGE_SIZE,
-                    chain.from_iterable(per_env_reads),
-                    key=lambda e: (e.timestamp, e.id),
-                )
-                combined += read_log_entries(newest_reads)
-                count += get_approximate_count(
-                    SecretReadEvent.objects.filter(
-                        environment_id__in=env_ids, **read_filter
+                newest = end_dt
+                if before is not None and timezone.is_aware(before):
+                    newest = min(end_dt, before)
+                combined += read_log_entries(
+                    newest_reads(
+                        env_ids, after_reads & by_actor, start_dt, newest, PAGE_SIZE
                     )
                 )
+                count += count_reads(env_ids, by_actor, start_dt, end_dt)
             except DatabaseError:
                 # The page still shows what SecretEvent holds
                 logger.exception("Could not read the secret read log")

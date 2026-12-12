@@ -778,20 +778,3 @@ class TestDeleteSecretEvents:
 
         assert result is False
         delete.assert_called_once()
-
-
-
-def test_reads_logged_during_the_purge_go_before_the_final_delete():
-    """Nothing fails on a read left behind, as the table has no foreign
-    keys, so the purge has to remove it itself."""
-    org = _org()
-    order = MagicMock()
-    with patch.object(jobs, "delete_late_read_logs", order.read_logs), patch.object(
-        jobs, "delete_with_cascade", order.cascade
-    ):
-        jobs._delete_organisation(org)
-
-    assert order.mock_calls == [
-        call.read_logs({"app__organisation": org}),
-        call.cascade(org),
-    ]

@@ -131,6 +131,7 @@ export default function SecretLogs(props: { app: string }) {
 
   const handleRefetch = async () => {
     const now = Date.now()
+    listVersion.current += 1
     setLastPageShort(false)
 
     await refetch({
@@ -148,6 +149,8 @@ export default function SecretLogs(props: { app: string }) {
   const totalCount = data?.secretLogs.count || 0
   // The count is an estimate: the list ends where a page comes back short
   const [lastPageShort, setLastPageShort] = useState(false)
+  // Goes up when the list starts over, so a page asked for before that is ignored
+  const listVersion = useRef(0)
   const endOfList = lastPageShort || logs.length < DEFAULT_PAGE_SIZE
 
   const memberOptions: OrganisationMemberType[] = accountsData?.appUsers ?? []
@@ -178,6 +181,7 @@ export default function SecretLogs(props: { app: string }) {
     if (loading || isFetchingMore) return
 
     const last = logs[logs.length - 1]
+    const version = listVersion.current
 
     fetchMore({
       variables: { before: last?.timestamp ?? null, beforeId: last?.id ?? null },
@@ -196,12 +200,16 @@ export default function SecretLogs(props: { app: string }) {
           environmentKeys: prev.environmentKeys,
         }
       },
-    }).then(({ data: page }) => {
-      if ((page?.secretLogs?.logs?.length ?? 0) < DEFAULT_PAGE_SIZE) setLastPageShort(true)
     })
+      .then(({ data: page }) => {
+        if (version !== listVersion.current) return
+        if ((page?.secretLogs?.logs?.length ?? 0) < DEFAULT_PAGE_SIZE) setLastPageShort(true)
+      })
+      .catch((error) => console.error('Error loading more logs:', error))
   }
 
   useEffect(() => {
+    listVersion.current += 1
     setLastPageShort(false)
   }, [queryStart, queryEnd, eventTypes, selectedUser, selectedAccount, selectedEnvironment])
 
@@ -249,7 +257,8 @@ export default function SecretLogs(props: { app: string }) {
       variables: { appId, environmentId: log.environment.id, logId: log.id },
     })
 
-    const [secrets, setSecrets] = useState<ReadEventSecretType[] | null>(null)
+    type FetchedSecret = ReadEventSecretType & { undecrypted?: boolean }
+    const [secrets, setSecrets] = useState<FetchedSecret[] | null>(null)
     const [decryptFailed, setDecryptFailed] = useState(false)
 
     useEffect(() => {
@@ -260,22 +269,24 @@ export default function SecretLogs(props: { app: string }) {
         const { publicKey, privateKey } = envKeyPair.keys
         const fetched: ReadEventSecretType[] = data.secretReadEventSecrets ?? []
 
-        try {
-          const decrypted = await Promise.all(
-            fetched.map(async (secret) => ({
-              ...secret,
-              key: secret.key ? await decryptAsymmetric(secret.key, privateKey, publicKey) : '',
-            }))
+        // One name that can't be decrypted doesn't hide the rest
+        const results = await Promise.allSettled(
+          fetched.map((secret) =>
+            secret.key ? decryptAsymmetric(secret.key, privateKey, publicKey) : ''
           )
-          const name = (secret: ReadEventSecretType) => `${secret.path ?? ''}/${secret.key}`
-          setSecrets(
-            decrypted.sort(
-              (a, b) => Number(a.deleted) - Number(b.deleted) || name(a).localeCompare(name(b))
-            )
+        )
+        const decrypted: FetchedSecret[] = fetched.map((secret, index) => {
+          const result = results[index]
+          return result.status === 'fulfilled'
+            ? { ...secret, key: result.value }
+            : { ...secret, key: '', undecrypted: true }
+        })
+        const name = (secret: FetchedSecret) => `${secret.path ?? ''}/${secret.key}`
+        setSecrets(
+          decrypted.sort(
+            (a, b) => Number(a.deleted) - Number(b.deleted) || name(a).localeCompare(name(b))
           )
-        } catch {
-          setDecryptFailed(true)
-        }
+        )
       }
 
       if (data && envKeys.length > 0) decryptKeys()
@@ -326,13 +337,22 @@ export default function SecretLogs(props: { app: string }) {
                     secretId: secret.secretId,
                   })}
                 >
-                  {name}
+                  {secret.undecrypted ? (
+                    <span className="font-sans">Name could not be decrypted</span>
+                  ) : (
+                    name
+                  )}
                 </Link>
               )}
               <span className="text-neutral-500">v{secret.version}</span>
             </li>
           )
         })}
+        {secrets.length < log.secretCount && (
+          <li className="font-sans text-neutral-500">
+            The first {secrets.length} of {log.secretCount} secrets are listed.
+          </li>
+        )}
       </ul>
     )
   }

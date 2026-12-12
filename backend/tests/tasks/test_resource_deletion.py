@@ -1786,15 +1786,8 @@ class TestScopedPurgeSteps:
             Environment=environment_model, SecretEvent=event_model
         ), patch.object(
             purge, "delete_secret_events", return_value=(1, True)
-        ) as delete, patch(
-            "api.utils.secret_read_log.delete_environment_read_logs"
-        ) as delete_read_logs:
+        ) as delete:
             assert purge.delete_late_secret_events({"app": "app-1"}) is True
-
-        assert delete_read_logs.call_args_list == [
-            call("env-1", batch_size=10_000, sleep_ms=0),
-            call("env-2", batch_size=10_000, sleep_ms=0),
-        ]
 
         # all_objects: an environment pending deletion has events too.
         environment_model.all_objects.filter.assert_called_once_with(app="app-1")
@@ -1821,7 +1814,7 @@ class TestScopedPurgeSteps:
             Environment=environment_model, SecretEvent=event_model
         ), patch.object(
             purge, "delete_secret_events", side_effect=[(2, True), (0, False)]
-        ), patch("api.utils.secret_read_log.delete_environment_read_logs"):
+        ):
             assert purge.delete_late_secret_events({"app": "app-1"}) is False
 
     def test_the_cascade_can_be_looked_at_before_it_deletes(self):

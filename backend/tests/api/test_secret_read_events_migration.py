@@ -124,8 +124,10 @@ def test_the_model_declares_no_database_constraint_or_cascade():
         assert field.remote_field.related_name == "+"
 
 
-def _stream(sources):
-    return SimpleNamespace(sources=list(sources), save=MagicMock())
+def _stream(sources, cursors=None):
+    return SimpleNamespace(
+        sources=list(sources), cursors=dict(cursors or {}), save=MagicMock()
+    )
 
 
 def _migrate_streams(step, found):
@@ -144,7 +146,26 @@ def test_a_stream_that_ships_secret_events_also_ships_reads():
 
     model.objects.filter.assert_called_once_with(sources__contains=["secrets"])
     assert stream.sources == ["org_audit", "secrets", "secret_reads"]
-    stream.save.assert_called_once_with(update_fields=["sources"])
+    stream.save.assert_called_once_with(update_fields=["sources", "cursors"])
+
+
+def test_reads_carry_on_from_where_the_secrets_source_got_to():
+    # Reads waiting to ship there are the new source's to ship now
+    shipped_to = {"ts": "2026-12-11T10:30:00+00:00", "id": "e-5"}
+    stream = _stream(["secrets"], {"org_audit": {"ts": "x", "id": ""}, "secrets": shipped_to})
+
+    _migrate_streams(streams.add_secret_reads, [stream])
+
+    assert stream.cursors["secret_reads"] == shipped_to
+    assert stream.cursors["secrets"] == shipped_to
+
+
+def test_a_stream_that_has_shipped_nothing_gets_no_cursor():
+    stream = _stream(["secrets"])
+
+    _migrate_streams(streams.add_secret_reads, [stream])
+
+    assert stream.cursors == {}
 
 
 def test_a_stream_that_has_the_source_already_is_left_alone():
@@ -156,9 +177,13 @@ def test_a_stream_that_has_the_source_already_is_left_alone():
     stream.save.assert_not_called()
 
 
-def test_reversing_takes_the_source_off_again():
-    stream = _stream(["secrets", "secret_reads"])
+def test_reversing_takes_the_source_and_its_cursor_off_again():
+    kept = {"ts": "2026-12-11T10:30:00+00:00", "id": "e-5"}
+    stream = _stream(
+        ["secrets", "secret_reads"], {"secrets": kept, "secret_reads": {"ts": "y"}}
+    )
 
     _migrate_streams(streams.remove_secret_reads, [stream])
 
     assert stream.sources == ["secrets"]
+    assert stream.cursors == {"secrets": kept}

@@ -233,7 +233,8 @@ def _read_event_actor(event):
 
 
 def secret_read_event_to_envelope(event, organisation):
-    """`event.secret_ids` is attached by the source."""
+    """`event.secret_ids` and `event.secret_versions` are attached by the
+    source."""
     environment = event.environment
     app = environment.app
 
@@ -246,6 +247,7 @@ def secret_read_event_to_envelope(event, organisation):
         f"by {actor['name'] or actor['id']}"
     )
     secret_ids = [str(secret_id) for secret_id in getattr(event, "secret_ids", [])]
+    versions = list(getattr(event, "secret_versions", []))
 
     envelope = {
         "schema_version": SCHEMA_VERSION,
@@ -269,6 +271,8 @@ def secret_read_event_to_envelope(event, organisation):
             "secrets": {
                 "count": count,
                 "ids": secret_ids[:MAX_SECRET_IDS],
+                # The version read of each id, in the same order
+                "versions": versions[:MAX_SECRET_IDS],
                 "truncated": len(secret_ids) > MAX_SECRET_IDS,
             },
             "description": description[:2000],
