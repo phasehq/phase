@@ -55,8 +55,9 @@ export function SplitButton(buttonProps: ButtonProps) {
     buttonProps
   const Component = 'button'
 
+  // Grows to fill the split button where it's stretched, such as in a stack of full-width buttons
   const computedLeftButtonClassName = clsx(
-    'inline-flex gap-1 justify-center items-center overflow-hidden whitespace-nowrap text-xs font-medium transition-all ease-in-out rounded-l-full',
+    'inline-flex grow gap-1 justify-center items-center overflow-hidden whitespace-nowrap text-xs font-medium transition-all ease-in-out rounded-l-full',
     variantStyles[variant],
     classString,
     (buttonProps.disabled || isLoading) && 'opacity-60 cursor-not-allowed'
@@ -89,8 +90,11 @@ export function SplitButton(buttonProps: ButtonProps) {
         className={computedLeftButtonClassName}
         disabled={buttonProps.disabled || isLoading}
       >
-        {!isLoading && arrow === 'left' && arrowIcon}
-        {isLoading && <Spinner size={'sm'} color={spinnerColor} />}
+        {/* In a wrapper: nothing can go in before a label that page translation has replaced */}
+        <span className="contents">
+          {!isLoading && arrow === 'left' && arrowIcon}
+          {isLoading && <Spinner size={'sm'} color={spinnerColor} />}
+        </span>
         {children}
         {!isLoading && arrow === 'right' && arrowIcon}
       </button>
