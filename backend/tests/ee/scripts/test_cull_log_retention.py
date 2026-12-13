@@ -238,7 +238,7 @@ class TestCullPartitions:
         with patch.object(
             cull, "expired_partitions", return_value=list(pairs)
         ) as expired, patch.object(
-            cull, "leftover_leaves", return_value=list(leftovers)
+            cull, "leftover_leaves", return_value=(list(leftovers), ["kept"])
         ), patch.object(cull, "report_partitions") as report, patch.object(
             cull, "drop_partitions", side_effect=drop_effect
         ) as drop, patch.object(
@@ -311,19 +311,53 @@ class TestCullPartitions:
         assert self.ok is drop.return_value
 
 
-def test_leftovers_are_those_of_the_plans_selected():
+def _leftovers(*argv):
     detached = {
         SECRET_READ_EVENTS: [
             "api_secretreadevent_fr_20261201",
-            "api_secretreadevent_pr_20261101",
+            "api_secretreadevent_fr_20261209",
+            "api_secretreadevent_pr_20260801",
         ],
         SECRET_READ_SETS: ["api_secretreadset_en_20260601"],
     }
-    with patch.object(cull, "detached_leaves", side_effect=lambda table: detached[table]):
-        assert cull.leftover_leaves(_args("--plan", "free")) == [
-            "api_secretreadevent_fr_20261201"
-        ]
-        assert len(cull.leftover_leaves(_args())) == 3
+    with patch.object(
+        cull, "detached_leaves", side_effect=lambda table: detached[table]
+    ), patch("api.utils.partitions.settings.APP_HOST", "cloud"):
+        return cull.leftover_leaves(_args(*argv), _NOW)
+
+
+def test_a_detached_partition_past_its_retention_is_a_leftover_to_drop():
+    expired, kept = _leftovers()
+
+    assert expired == ["api_secretreadevent_fr_20261201", "api_secretreadevent_pr_20260801"]
+    # Detached two days ago: within a week of Free's day, so not a run's leftover
+    assert "api_secretreadevent_fr_20261209" in kept
+
+
+def test_one_whose_plan_has_no_retention_is_kept():
+    # Detached by hand: no run drops Enterprise without its days
+    _, kept = _leftovers()
+
+    assert "api_secretreadset_en_20260601" in kept
+    expired, _ = _leftovers("--enterprise-retain-days", "90")
+    assert "api_secretreadset_en_20260601" in expired
+
+
+def test_leftovers_are_those_of_the_plans_selected():
+    expired, kept = _leftovers("--plan", "free")
+
+    assert expired + kept == [
+        "api_secretreadevent_fr_20261201",
+        "api_secretreadevent_fr_20261209",
+    ]
+
+
+def test_the_report_names_what_is_left_alone(capsys):
+    cull.report_partitions([], [], _args(), kept=["api_secretreadevent_fr_20261209"])
+
+    assert "api_secretreadevent_fr_20261209  (detached, not past its retention" in (
+        capsys.readouterr().out
+    )
 
 
 @pytest.mark.parametrize(
@@ -362,22 +396,77 @@ def test_one_partition_that_cant_be_read_does_not_stop_the_report(capsys):
     assert "api_secretreadevent_pr_20260803" in out
 
 
-def _skip_read_log(*argv):
-    org = SimpleNamespace(id="org-1", name="acme", plan="FR")
-    with patch.object(cull, "call_command") as command:
+def _apply_purge(*argv, plan="FR", environments=("env-1",)):
+    org = SimpleNamespace(id="org-1", name="acme", plan=plan)
+    with patch.object(cull, "call_command") as command, patch.object(
+        cull, "Environment"
+    ) as environment, patch.object(
+        cull, "delete_environment_read_logs", return_value=(2, True)
+    ) as delete, patch.object(cull.timezone, "now", return_value=_NOW):
+        environment.objects.filter.return_value.values_list.return_value = list(
+            environments
+        )
         cull.apply_purge([org], _args("--apply", *argv))
-    return command.call_args.kwargs["skip_read_log"]
+    return command, delete
 
 
-def test_the_old_tables_purge_leaves_the_read_log_to_the_partition_drops():
-    assert _skip_read_log() is True
+def test_purge_app_logs_is_left_the_old_table_only():
+    command, delete = _apply_purge()
+
+    assert command.call_args.kwargs["skip_read_log"] is True
+    # The read log's partitions are dropped instead
+    delete.assert_not_called()
 
 
-def test_a_run_that_drops_no_partitions_deletes_the_read_logs_rows():
-    # One organisation's run, and any run with partitioning off
-    assert _skip_read_log("--org-id", "org-1") is False
-    with patch.object(cull.settings, "SECRET_READ_LOG_PARTITIONING", False):
-        assert _skip_read_log() is False
+class TestRowsOfTheReadLog:
+    """A run that drops no partitions deletes the read log's rows, each
+    kept for the longer of the plan it was logged under and the plan now."""
+
+    def _cutoffs(self, *argv, **options):
+        _, delete = _apply_purge(*argv, **options)
+        return {
+            c.kwargs["retention_class"]: (_NOW - c.kwargs["before"]).days
+            for c in delete.call_args_list
+        }
+
+    def test_one_organisations_run_deletes_them(self):
+        assert self._cutoffs("--org-id", "org-1") == {"FR": 1, "PR": 90}
+
+    def test_so_does_any_run_with_partitioning_off(self):
+        with patch.object(cull.settings, "SECRET_READ_LOG_PARTITIONING", False):
+            assert self._cutoffs() == {"FR": 1, "PR": 90}
+
+    def test_reads_logged_under_a_longer_plan_keep_its_retention(self):
+        # Downgraded from Enterprise: a lapse of a day must not cost 90 days
+        days = self._cutoffs(
+            "--org-id", "org-1", "--pro-retain-days", "30",
+            "--enterprise-retain-days", "90",
+        )
+
+        assert days == {"FR": 1, "PR": 30, "EN": 90}
+
+    def test_reads_logged_under_a_shorter_plan_get_the_plan_now(self):
+        days = self._cutoffs(
+            "--org-id", "org-1", "--plan", "pro", "--pro-retain-days", "30", plan="PR"
+        )
+
+        assert days == {"FR": 30, "PR": 30}
+
+    def test_a_plan_with_no_retention_is_never_deleted_from(self):
+        assert "EN" not in self._cutoffs("--org-id", "org-1")
+        assert self._cutoffs(
+            "--org-id", "org-1", "--plan", "enterprise", plan="EN"
+        ) == {}
+
+    def test_every_environment_is_trimmed_in_batches_as_the_old_table_is(self):
+        _, delete = _apply_purge(
+            "--org-id", "org-1", "--batch-size", "500", "--sleep-ms", "7",
+            environments=("env-1", "env-2"),
+        )
+
+        assert {c.args[0] for c in delete.call_args_list} == {"env-1", "env-2"}
+        assert delete.call_args.kwargs["batch_size"] == 500
+        assert delete.call_args.kwargs["sleep_ms"] == 7
 
 
 class _Main:

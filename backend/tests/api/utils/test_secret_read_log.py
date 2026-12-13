@@ -757,6 +757,18 @@ class TestDeleteEnvironmentReadLogs:
         assert result == (2, False)
         assert db.calls("DELETE FROM api_secretreadset") == []
 
+    def test_it_can_be_kept_to_the_reads_logged_under_one_plan(self):
+        cutoff = _NOW - timedelta(days=30)
+        db = _DeleteCursor(batch_ends=[None], rowcounts=[4])
+        db.run(before=cutoff, retention_class="EN")
+
+        (lookup,) = db.calls('SELECT "timestamp"')
+        (delete,) = db.calls("DELETE FROM api_secretreadevent")
+        (sets,) = db.calls("DELETE FROM api_secretreadset")
+        for statement, params in (lookup, delete, sets):
+            assert "WHERE environment_id = %s AND retention_class = %s" in statement
+            assert params[:2] == [ENV, "EN"]
+
     def test_a_delete_that_met_a_row_moved_under_it_runs_again(self):
         db = _DeleteCursor(batch_ends=[None], rowcounts=[_moved_under_it(), 6])
 
@@ -808,6 +820,32 @@ class TestKeepsLonger:
         assert not srl.keeps_longer("EN", "PR", {"PR": 90, "EN": 90})
 
 
+class TestKeptDays:
+    retain = {"FR": 1, "PR": 30, "EN": 90}
+
+    @pytest.mark.parametrize(
+        "logged_under, on_now, days",
+        [
+            ("FR", "FR", 1),
+            # Upgraded since: the plan it is on now keeps them longer
+            ("FR", "PR", 30),
+            # Downgraded since: the plan they were logged under still holds
+            ("EN", "FR", 90),
+            ("PR", "FR", 30),
+        ],
+    )
+    def test_the_longer_of_the_two_plans_retention(self, logged_under, on_now, days):
+        assert srl.kept_days(logged_under, on_now, self.retain) == days
+
+    @pytest.mark.parametrize(
+        "logged_under, on_now", [("EN", "FR"), ("FR", "EN"), ("FR", "ZZ"), ("ZZ", "FR")]
+    )
+    def test_a_plan_with_no_retention_keeps_them_for_good(self, logged_under, on_now):
+        retain = {"FR": 1, "PR": 30, "EN": None}
+
+        assert srl.kept_days(logged_under, on_now, retain) is None
+
+
 def _event_leaf(retention_class, start, end):
     return Leaf(
         SECRET_READ_EVENTS,
@@ -833,14 +871,13 @@ class TestPlanChanges:
         assert '"api_secretreadevent_fr_20261208"' in statement
         assert params == ["FR"]
 
-    def test_what_is_about_to_be_purged_is_not_looked_for(self):
+    def test_what_is_pending_deletion_is_looked_for_too(self):
+        # It can still be restored, and its reads with it
         cursor, connection = _cursor()
         with patch.object(srl, "connection", connection):
             srl.upgraded_reads(self.free_day, self.retain)
 
-        statement = cursor.execute.call_args.args[0]
-        for alias in ("env", "a", "o"):
-            assert f"{alias}.deleted_at IS NULL" in statement
+        assert "deleted_at" not in cursor.execute.call_args.args[0]
 
     def test_a_downgrade_moves_nothing(self):
         pro_week = _event_leaf("PR", date(2026, 11, 2), date(2026, 11, 9))

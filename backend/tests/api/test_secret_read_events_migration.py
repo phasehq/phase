@@ -5,6 +5,8 @@ import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.db import migrations
+
 from api.models import SecretReadEvent
 
 tables = importlib.import_module("api.migrations.0150_secret_read_events")
@@ -77,15 +79,15 @@ def test_the_primary_keys_hold_both_partition_keys():
     assert "PRIMARY KEY (environment_id, digest, bucket, retention_class)" in tables.SETS
 
 
-def test_reversing_drops_the_tables():
-    schema_editor = _schema_editor()
-
-    tables.drop_tables(None, schema_editor)
-
-    assert _executed(schema_editor) == [
-        "DROP TABLE IF EXISTS api_secretreadevent CASCADE",
-        "DROP TABLE IF EXISTS api_secretreadset CASCADE",
+def test_reversing_leaves_the_tables_and_the_log_in_them():
+    (create,) = [
+        operation
+        for operation in tables.Migration.operations
+        if isinstance(operation, migrations.RunPython)
     ]
+
+    assert create.reverse_code is migrations.RunPython.noop
+    assert "DROP" not in open(tables.__file__).read()
 
 
 def test_the_model_has_the_tables_columns():

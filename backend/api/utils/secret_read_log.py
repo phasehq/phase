@@ -464,11 +464,18 @@ def delete_environment_read_logs(
     batch_size=DELETE_BATCH_SIZE,
     sleep_ms=0,
     deadline=None,
+    retention_class=None,
 ):
     """Delete an environment's read events, oldest first in batches, then
-    their sets. With `before`, only what is older than that time. Stops once
+    their sets. With `before`, only what is older than that time; with
+    `retention_class`, only what was logged under that plan. Stops once
     `deadline` (a `time.monotonic()` value) has passed. Returns
     `(events deleted, finished)`."""
+    of = "environment_id = %s"
+    scope = [environment_id]
+    if retention_class is not None:
+        of += " AND retention_class = %s"
+        scope.append(retention_class)
     deleted = 0
     for start, end in reversed(read_log_spans(upper=before)):
         # The newest span has no end: up to `before`, or everything
@@ -483,32 +490,31 @@ def delete_environment_read_logs(
             with connection.cursor() as cursor:
                 cursor.execute(
                     f'SELECT "timestamp" FROM {EVENTS_TABLE} '
-                    f"WHERE environment_id = %s{newer}{older} "
+                    f"WHERE {of}{newer}{older} "
                     'ORDER BY "timestamp" OFFSET %s LIMIT 1',
-                    [environment_id, *bounds, batch_size - 1],
+                    [*scope, *bounds, batch_size - 1],
                 )
                 last = cursor.fetchone()
             if last is None:
                 deleted += _delete(
-                    f"DELETE FROM {EVENTS_TABLE} "
-                    f"WHERE environment_id = %s{newer}{older}",
-                    [environment_id, *bounds],
+                    f"DELETE FROM {EVENTS_TABLE} WHERE {of}{newer}{older}",
+                    [*scope, *bounds],
                 )
                 break
             deleted += _delete(
                 f"DELETE FROM {EVENTS_TABLE} "
-                f'WHERE environment_id = %s{newer} AND "timestamp" <= %s',
-                [environment_id, *since, last[0]],
+                f'WHERE {of}{newer} AND "timestamp" <= %s',
+                [*scope, *since, last[0]],
             )
             if sleep_ms:
                 time.sleep(sleep_ms / 1000.0)
 
         # The day `before` falls in keeps its sets: later events use them
         _delete(
-            f"DELETE FROM {SETS_TABLE} WHERE environment_id = %s"
+            f"DELETE FROM {SETS_TABLE} WHERE {of}"
             + (" AND bucket >= %s" if start is not None else "")
             + (" AND bucket < %s" if until is not None else ""),
-            [environment_id]
+            scope
             + ([utc_date(start)] if start is not None else [])
             + ([utc_date(until)] if until is not None else []),
         )
@@ -527,6 +533,16 @@ def keeps_longer(plan, retention_class, retain_days):
     return longer is None or longer > kept
 
 
+def kept_days(retention_class, plan, retain_days):
+    """Days a read logged under `retention_class` is kept while its
+    organisation is on `plan`: the longer of the two plans' retention. None
+    is forever, as is a plan with no retention."""
+    logged_under, on_now = retain_days.get(retention_class), retain_days.get(plan)
+    if logged_under is None or on_now is None:
+        return None
+    return max(logged_under, on_now)
+
+
 def upgraded_reads(leaf, retain_days):
     """Reads in an event leaf whose organisation is now on a plan that keeps
     them longer: {plan: {environment id: rows}}."""
@@ -537,10 +553,10 @@ def upgraded_reads(leaf, retain_days):
             f"JOIN {Environment._meta.db_table} env ON env.id = e.environment_id "
             f"JOIN {App._meta.db_table} a ON a.id = env.app_id "
             f"JOIN {Organisation._meta.db_table} o ON o.id = a.organisation_id "
-            # Not what is about to be purged: its reads go with the leaf
-            "WHERE o.plan <> %s AND env.deleted_at IS NULL "
-            "AND a.deleted_at IS NULL AND o.deleted_at IS NULL "
-            "GROUP BY o.plan, e.environment_id",
+            # The plan as the database has it now, never a cached copy: a
+            # stale one could leave an upgraded organisation's reads behind.
+            # What is pending deletion counts too: it can still be restored.
+            "WHERE o.plan <> %s GROUP BY o.plan, e.environment_id",
             [leaf.retention_class],
         )
         found = {}

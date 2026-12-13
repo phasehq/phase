@@ -49,11 +49,6 @@ def create_tables(apps, schema_editor):
     ensure_partitions(SECRET_READ_TABLES, using=schema_editor.connection.alias)
 
 
-def drop_tables(apps, schema_editor):
-    schema_editor.execute("DROP TABLE IF EXISTS api_secretreadevent CASCADE")
-    schema_editor.execute("DROP TABLE IF EXISTS api_secretreadset CASCADE")
-
-
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -78,5 +73,6 @@ class Migration(migrations.Migration):
             },
         ),
         # SecretReadEvent is unmanaged: Django can't create a partitioned table
-        migrations.RunPython(create_tables, drop_tables),
+        # Reversing leaves the tables where they are: they hold the log
+        migrations.RunPython(create_tables, migrations.RunPython.noop),
     ]

@@ -14,6 +14,10 @@ organisation, in batches. With --org-id, or with SECRET_READ_LOG_PARTITIONING
 off, no partition is dropped and the read log's rows are deleted per
 organisation too.
 
+A read in the read log is kept for the longer of two retentions: that of the
+plan it was logged under, and that of the plan its organisation is on now.
+SecretEvent rows record no plan, and go by the organisation's plan now.
+
 The read log always keeps its current and previous windows, whatever the
 retention.
 
@@ -54,12 +58,14 @@ from django.conf import settings  # noqa: E402
 from django.core.management import call_command  # noqa: E402
 from django.db import connection  # noqa: E402
 from django.utils import timezone  # noqa: E402
-from datetime import timedelta  # noqa: E402
+from datetime import datetime, timedelta  # noqa: E402
 
-from api.models import Organisation, SecretEvent  # noqa: E402
+from api.models import Environment, Organisation, SecretEvent  # noqa: E402
 from api.utils.partitions import (  # noqa: E402
+    RETENTION_CLASSES,
     SECRET_READ_EVENTS,
     SECRET_READ_SETS,
+    Leaf,
     detached_leaves,
     drop_detached_leaf,
     drop_leaf,
@@ -71,6 +77,8 @@ from api.utils.partitions import (  # noqa: E402
     try_run_lock,
 )
 from api.utils.secret_read_log import (  # noqa: E402
+    delete_environment_read_logs,
+    kept_days,
     rescue_upgraded_reads,
     upgraded_reads,
 )
@@ -289,7 +297,8 @@ def apply_purge(orgs, args):
                 retain=retain,
                 batch_size=args.batch_size,
                 sleep_ms=args.sleep_ms,
-                skip_read_log=drops_partitions(args),
+                # Trimmed below, by the plan each read was logged under too
+                skip_read_log=True,
                 stdout=captured,
             )
             output = captured.getvalue()
@@ -298,6 +307,8 @@ def apply_purge(orgs, args):
             m = re.search(r"Log deletion completed:\s+(\d+)\s+rows", output)
             if m:
                 grand_total_rows += int(m.group(1))
+            if not drops_partitions(args):
+                print(f"  Read log: deleted {trim_read_log(org, args):,} fetches")
         except Exception as e:
             sys.stdout.write(captured.getvalue())
             sys.stdout.flush()
@@ -315,6 +326,29 @@ def apply_purge(orgs, args):
         print(f"Failures ({len(failures)}):")
         for org_id, name, err in failures:
             print(f"  - {org_id}  {name!r}: {err}")
+
+
+def trim_read_log(org, args):
+    """Delete the organisation's read-log rows that neither the plan they
+    were logged under nor its plan now still keeps. For runs that drop no
+    partitions. Returns the number of fetches deleted."""
+    now = timezone.now()
+    deleted = 0
+    environments = Environment.objects.filter(app__organisation=org)
+    for environment_id in environments.values_list("id", flat=True):
+        for retention_class in RETENTION_CLASSES:
+            days = kept_days(retention_class, org.plan, retain_days(args))
+            if days is None:
+                continue
+            fetches, _ = delete_environment_read_logs(
+                str(environment_id),
+                before=now - timedelta(days=days),
+                retention_class=retention_class,
+                batch_size=args.batch_size,
+                sleep_ms=args.sleep_ms,
+            )
+            deleted += fetches
+    return deleted
 
 
 def expired_partitions(args, now):
@@ -352,24 +386,31 @@ def _upgraded(event_leaf, args):
     return upgraded_reads(event_leaf, retain_days(args))
 
 
-def leftover_leaves(args):
-    """Partitions of the selected plans that an interrupted run detached and
-    did not drop."""
-    return [
-        name
-        for table in (SECRET_READ_EVENTS, SECRET_READ_SETS)
-        for name in detached_leaves(table)
-        if any(
-            name.startswith(table.class_table(plan) + "_")
-            for plan in PLANS[args.plan]
-        )
-    ]
+def leftover_leaves(args, now):
+    """Detached partitions of the selected plans, as (expired, kept). An
+    interrupted run leaves one it detached and did not drop, which is past
+    its retention. One that is not was detached by hand, and is kept."""
+    retain = {plan: retain_days(args)[plan] for plan in PLANS[args.plan]}
+    expired, kept = [], []
+    for table in (SECRET_READ_EVENTS, SECRET_READ_SETS):
+        for name in detached_leaves(table):
+            plan = name[len(table.name) + 1 :][:2].upper()
+            if plan not in retain:
+                continue
+            start = datetime.strptime(name[-8:], "%Y%m%d").date()
+            # Its bounds went with the detach: taken to be the widest window
+            end = start + timedelta(days=7)
+            leaf = Leaf(table, plan, name, start, end)
+            (expired if is_expired(leaf, now, retain) else kept).append(name)
+    return expired, kept
 
 
-def report_partitions(pairs, leftovers, args):
+def report_partitions(pairs, leftovers, args, kept=()):
     print(f"\nRead log — {len(pairs)} expired partition window(s)")
     for name in leftovers:
         print(f"  {name}  (detached by an earlier run, not dropped)")
+    for name in kept:
+        print(f"  {name}  (detached, not past its retention: left alone)")
     for event_leaf, set_leaf in pairs:
         for leaf in (event_leaf, set_leaf):
             if leaf is None:
@@ -479,9 +520,10 @@ def cull_partitions(args):
         print("\nAnother run is dropping read log partitions; this one doesn't.")
         return True
     try:
-        pairs = expired_partitions(args, timezone.now())
-        leftovers = leftover_leaves(args)
-        report_partitions(pairs, leftovers, args)
+        now = timezone.now()
+        pairs = expired_partitions(args, now)
+        leftovers, kept = leftover_leaves(args, now)
+        report_partitions(pairs, leftovers, args, kept)
         if args.apply and (pairs or leftovers):
             print()
             return drop_partitions(pairs, leftovers, args)
