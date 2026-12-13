@@ -67,6 +67,9 @@ from api.utils.partitions import (  # noqa: E402
     SECRET_READ_SETS,
     Leaf,
     detached_leaves,
+    reattach_leaf,
+    window,
+    window_kind,
     drop_detached_leaf,
     drop_leaf,
     LEAF_DROP_LOCK_ID,
@@ -397,10 +400,9 @@ def leftover_leaves(args, now):
             plan = name[len(table.name) + 1 :][:2].upper()
             if plan not in retain:
                 continue
-            start = datetime.strptime(name[-8:], "%Y%m%d").date()
-            # Its bounds went with the detach: taken to be the widest window
-            end = start + timedelta(days=7)
-            leaf = Leaf(table, plan, name, start, end)
+            # Its bounds went with the detach: those of its plan's window
+            day = datetime.strptime(name[-8:], "%Y%m%d").date()
+            leaf = Leaf(table, plan, name, *window(window_kind(plan), day))
             (expired if is_expired(leaf, now, retain) else kept).append(name)
     return expired, kept
 
@@ -441,6 +443,12 @@ def drop_partitions(pairs, leftovers, args):
     # Class tables with a detach that did not finish. One takes a single
     # pending detach at a time, so its other leaves wait for the next run.
     blocked = {}
+    now = timezone.now()
+    retain = {plan: retain_days(args)[plan] for plan in selected_plans(args)}
+
+    def begun_under_other_flags(leaf):
+        """A detach an earlier run began, of a leaf this run would keep."""
+        return leaf.detach_pending and not is_expired(leaf, now, retain)
 
     def failed(name, error):
         print(
@@ -469,7 +477,8 @@ def drop_partitions(pairs, leftovers, args):
             failures.append(first.name)
             continue
         try:
-            upgraded = _upgraded(event_leaf, args)
+            staying = event_leaf is None or begun_under_other_flags(event_leaf)
+            upgraded = {} if staying else _upgraded(event_leaf, args)
             if upgraded:
                 moved = rescue_upgraded_reads(event_leaf, upgraded, retain_days(args))
                 print(
@@ -486,6 +495,14 @@ def drop_partitions(pairs, leftovers, args):
                     failures.append(leaf.name)
                     break
                 try:
+                    if begun_under_other_flags(leaf):
+                        reattach_leaf(leaf)
+                        print(
+                            f"  Attached {leaf.name} again: its detach was "
+                            "begun under a shorter retention",
+                            flush=True,
+                        )
+                        continue
                     drop_leaf(leaf)
                 except Exception:
                     blocked[leaf.parent] = 0

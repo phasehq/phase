@@ -350,6 +350,30 @@ def drop_leaf(leaf, using="default"):
             cursor.execute("RESET lock_timeout")
 
 
+def reattach_leaf(leaf, using="default"):
+    """Attach again a leaf whose detach is pending. A detach can't be called
+    off, so it is finished first."""
+    connection = connections[using]
+    if connection.in_atomic_block:
+        raise RuntimeError("A detach can't be finished inside a transaction")
+    quote = connection.ops.quote_name
+    table = leaf.table
+    with connection.cursor() as cursor:
+        cursor.execute(f"SET lock_timeout = '{DROP_LOCK_TIMEOUT}'")
+        try:
+            cursor.execute(
+                f"ALTER TABLE {quote(leaf.parent)} "
+                f"DETACH PARTITION {quote(leaf.name)} FINALIZE"
+            )
+            cursor.execute(
+                f"ALTER TABLE {quote(leaf.parent)} ATTACH PARTITION {quote(leaf.name)} "
+                f"FOR VALUES FROM ('{table.bound(leaf.start)}') "
+                f"TO ('{table.bound(leaf.end)}')"
+            )
+        finally:
+            cursor.execute("RESET lock_timeout")
+
+
 def try_run_lock(lock_id, using="default"):
     """Take a lock that lets one retention run at a time do a step. False if
     another run holds it. It belongs to the session: Postgres releases it

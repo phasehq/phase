@@ -186,7 +186,8 @@ export default function SecretLogs(props: { app: string }) {
     fetchMore({
       variables: { before: last?.timestamp ?? null, beforeId: last?.id ?? null },
       updateQuery: (prev, { fetchMoreResult }) => {
-        if (!fetchMoreResult?.secretLogs?.logs?.length) {
+        // A page asked for before the list started over belongs to the old list
+        if (version !== listVersion.current || !fetchMoreResult?.secretLogs?.logs?.length) {
           return prev
         }
 

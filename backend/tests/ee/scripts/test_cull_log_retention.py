@@ -123,6 +123,12 @@ class _Drop:
         ), patch.object(
             cull, "drop_leaf", self.order.drop
         ), patch.object(
+            cull, "reattach_leaf", self.order.reattach
+        ), patch.object(
+            cull.timezone, "now", return_value=_NOW
+        ), patch(
+            "api.utils.partitions.settings.APP_HOST", "cloud"
+        ), patch.object(
             cull, "drop_detached_leaf", self.order.drop_detached
         ):
             self.ok = cull.drop_partitions(pairs, list(leftovers), args or _args())
@@ -173,6 +179,28 @@ class TestDropPartitions:
         run = _Drop(upgraded=upgraded)([(pending, None)])
 
         assert [c[0] for c in run.order.mock_calls] == ["upgraded", "rescue", "drop"]
+        assert run.dropped() == [pending]
+
+    def test_a_detach_begun_under_a_shorter_retention_is_undone(self):
+        # One run was given 30 days for Enterprise and timed out on a detach.
+        # This one is given none: the leaf goes back, with its reads.
+        pending = _leaf(
+            SECRET_READ_EVENTS, "EN", date(2026, 10, 1), date(2026, 10, 2), True
+        )
+        run = _Drop(upgraded={"PR": {"env-1": 3}})([(pending, None)])
+
+        run.order.reattach.assert_called_once_with(pending)
+        assert run.dropped() == []
+        run.order.upgraded.assert_not_called()
+        assert run.ok is True
+
+    def test_one_begun_under_these_flags_is_finished_and_dropped(self):
+        pending = _leaf(
+            SECRET_READ_EVENTS, "EN", date(2026, 6, 1), date(2026, 6, 2), True
+        )
+        run = _Drop()([(pending, None)], args=_args("--enterprise-retain-days", "90"))
+
+        run.order.reattach.assert_not_called()
         assert run.dropped() == [pending]
 
     def test_a_pending_detach_is_finished_before_any_other(self):
@@ -315,7 +343,7 @@ def _leftovers(*argv):
     detached = {
         SECRET_READ_EVENTS: [
             "api_secretreadevent_fr_20261201",
-            "api_secretreadevent_fr_20261209",
+            "api_secretreadevent_fr_20261210",
             "api_secretreadevent_pr_20260801",
         ],
         SECRET_READ_SETS: ["api_secretreadset_en_20260601"],
@@ -330,8 +358,8 @@ def test_a_detached_partition_past_its_retention_is_a_leftover_to_drop():
     expired, kept = _leftovers()
 
     assert expired == ["api_secretreadevent_fr_20261201", "api_secretreadevent_pr_20260801"]
-    # Detached two days ago: within a week of Free's day, so not a run's leftover
-    assert "api_secretreadevent_fr_20261209" in kept
+    # Yesterday's: no run detaches the window before the current one
+    assert "api_secretreadevent_fr_20261210" in kept
 
 
 def test_one_whose_plan_has_no_retention_is_kept():
@@ -348,7 +376,7 @@ def test_leftovers_are_those_of_the_plans_selected():
 
     assert expired + kept == [
         "api_secretreadevent_fr_20261201",
-        "api_secretreadevent_fr_20261209",
+        "api_secretreadevent_fr_20261210",
     ]
 
 
