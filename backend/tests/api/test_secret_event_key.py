@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from api.models import SecretEvent
+from backend.graphene import types
 from backend.graphene.types import SecretEventType, attach_keys_when_read
 
 
@@ -57,27 +58,50 @@ def test_a_page_of_reads_takes_one_query():
 
     objects = _attach(
         [first, second, missing],
-        [("sec-1", 1, "ph:v1:one"), ("sec-1", 2, "ph:v1:two")],
+        [("sec-1", 1, "ph:v1:one", "/"), ("sec-1", 2, "ph:v1:two", "/api")],
     )
 
     # Only the versions read, so a secret rotated many times stays cheap
-    objects.filter.assert_called_once_with(
-        secret_id__in={"sec-1"},
-        version__in={1, 2, 3},
-        event_type__in=[SecretEvent.CREATE, SecretEvent.UPDATE],
-    )
+    objects.filter.assert_called_once()
+    (versions,) = objects.filter.call_args.args
+    assert versions.connector == "OR"
+    assert [dict(pair.children) for pair in versions.children] == [
+        {"secret_id": "sec-1", "version": version} for version in (1, 2, 3)
+    ]
+    assert objects.filter.call_args.kwargs == {
+        "event_type__in": [SecretEvent.CREATE, SecretEvent.UPDATE]
+    }
     objects.filter.return_value.order_by.assert_called_once_with("timestamp")
     assert first._key_when_read == "ph:v1:one"
     assert second._key_when_read == "ph:v1:two"
     assert missing._key_when_read is None
+    # And where each version was written
+    assert (first._path_when_read, second._path_when_read) == ("/", "/api")
+    assert missing._path_when_read is None
 
 
 def test_the_latest_write_of_a_version_wins():
     read = _event(secret_key="ph:v1:current")
 
-    _attach([read], [("sec-1", 1, "ph:v1:older"), ("sec-1", 1, "ph:v1:newer")])
+    _attach(
+        [read], [("sec-1", 1, "ph:v1:older", "/"), ("sec-1", 1, "ph:v1:newer", "/")]
+    )
 
     assert read._key_when_read == "ph:v1:newer"
+
+
+def test_many_versions_are_looked_up_a_chunk_at_a_time():
+    reads = [_event(secret_key="ph:v1:current", version=n) for n in range(1, 6)]
+
+    with patch.object(types, "VERSIONS_CHUNK", 2):
+        objects = _attach(reads, [])
+
+    # Two, two, and the one left over
+    assert objects.filter.call_count == 3
+    assert dict(objects.filter.call_args.args[0].children) == {
+        "secret_id": "sec-1",
+        "version": 5,
+    }
 
 
 def test_events_with_their_own_key_take_no_query():
