@@ -943,6 +943,9 @@ class CreateUserTokenMutation(graphene.Mutation):
         # request, or neither.
         pin_session_id = graphene.ID(required=False)
         pin_session_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     ok = graphene.Boolean()
     user_token = graphene.Field(UserTokenType)
@@ -960,6 +963,7 @@ class CreateUserTokenMutation(graphene.Mutation):
         expiry,
         pin_session_id=None,
         pin_session_key=None,
+        offline_access=None,
     ):
         user = info.context.user
         if user_is_org_member(user.userId, org_id):
@@ -986,6 +990,7 @@ class CreateUserTokenMutation(graphene.Mutation):
                 token=token,
                 wrapped_key_share=wrapped_key_share,
                 expires_at=expires_at,
+                offline_access=offline_access is not False,
             )
 
             actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org_member.organisation)

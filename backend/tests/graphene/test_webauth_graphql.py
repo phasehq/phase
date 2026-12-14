@@ -259,6 +259,8 @@ def test_the_token_mutations_take_two_optional_pin_arguments(mutation):
 
     assert arguments["pinSessionId"] == "ID"
     assert arguments["pinSessionKey"] == "String"
+    # An Agent token is never kept for offline use; the others may be.
+    assert arguments.get("offlineAccess") == (None if mutation == "mintAgentToken" else "Boolean")
     field = schema.graphql_schema.mutation_type.fields[mutation]
     for name in ("pinSessionId", "pinSessionKey"):
         assert not isinstance(field.args[name].type, GraphQLNonNull)

@@ -546,6 +546,9 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         # request, or neither.
         pin_session_id = graphene.ID(required=False)
         pin_session_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     token = graphene.Field(ServiceAccountTokenType)
 
@@ -563,6 +566,7 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         signature,
         pin_session_id=None,
         pin_session_key=None,
+        offline_access=None,
     ):
         user = info.context.user
         service_account = ServiceAccount.objects.get(
@@ -609,6 +613,7 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
             wrapped_key_share=wrapped_key_share,
             created_by=org_member,
             expires_at=expires_at,
+            offline_access=offline_access is not False,
         )
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=service_account.organisation)
@@ -695,6 +700,9 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         # request, or neither.
         pin_session_id = graphene.ID(required=False)
         pin_session_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     token_string = graphene.String()
     token = graphene.Field(ServiceAccountTokenType)
@@ -709,6 +717,7 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         expiry=None,
         pin_session_id=None,
         pin_session_key=None,
+        offline_access=None,
     ):
         from api.utils.crypto import (
             split_secret_hex,
@@ -768,6 +777,7 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
             wrapped_key_share=wrapped_share_b,
             created_by=org_member,
             expires_at=expires_at,
+            offline_access=offline_access is not False,
         )
 
         full_token = f"pss_service:v2:{token_value}:{kx_pub}:{share_a}:{wrap_key}"

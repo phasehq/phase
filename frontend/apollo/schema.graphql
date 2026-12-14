@@ -2328,7 +2328,7 @@ type Mutation {
   updateServiceAccountHandlers(handlers: [ServiceAccountHandlerInput], organisationId: ID): UpdateServiceAccountHandlersMutation
   updateServiceAccount(identityIds: [ID!], name: String, roleId: ID, serviceAccountId: ID): UpdateServiceAccountMutation
   deleteServiceAccount(serviceAccountId: ID): DeleteServiceAccountMutation
-  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
+  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
 
   """
   Create a service account token using server-side key management.
@@ -2337,7 +2337,7 @@ type Mutation {
   and returns the full token string. Requires SSK to be enabled on the SA.
   This allows team members who are not SA handlers to create tokens.
   """
-  createServerSideServiceAccountToken(expiry: BigInt, name: String!, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
+  createServerSideServiceAccountToken(expiry: BigInt, name: String!, offlineAccess: Boolean, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
   deleteServiceAccountToken(tokenId: ID): DeleteServiceAccountTokenMutation
   initEnvSync(appId: ID, envKeys: [EnvironmentKeyInput]): InitEnvSync
   deleteEnvSync(syncId: ID): DeleteSync
@@ -2380,7 +2380,7 @@ type Mutation {
   """
   validateGcpWorkloadIdentity(credentials: JSONString!, organisationId: ID!): ValidateGCPWorkloadIdentity
   createGcpSecretManagerSync(credentialId: ID, envId: ID, kmsKeyName: String, location: String, path: String, prefix: String, projectId: String, secretName: String, syncMode: String): CreateGCPSecretManagerSync
-  createUserToken(expiry: BigInt, identityKey: String!, name: String!, orgId: ID!, pinSessionId: ID, pinSessionKey: String, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
+  createUserToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, orgId: ID!, pinSessionId: ID, pinSessionKey: String, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
 
   """
   Hand the sealed token for an approved CLI login to the backend, which

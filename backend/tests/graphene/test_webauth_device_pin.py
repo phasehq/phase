@@ -1054,3 +1054,64 @@ def test_listing_pinned_tokens_does_not_query_once_per_token(browser, account, k
     _add(6)
 
     assert _count() == few
+
+
+# ---------------------------------------------------------------------------
+# Offline access: whether the CLI may keep the token's key share on disk
+# ---------------------------------------------------------------------------
+
+OFFLINE_USER_TOKEN = """
+mutation Create(
+  $orgId: ID!, $name: String!, $identityKey: String!, $token: String!,
+  $wrappedKeyShare: String!, $expiry: BigInt, $offlineAccess: Boolean
+) {
+  createUserToken(
+    orgId: $orgId, name: $name, identityKey: $identityKey, token: $token,
+    wrappedKeyShare: $wrappedKeyShare, expiry: $expiry, offlineAccess: $offlineAccess
+  ) { ok userToken { id } }
+}
+"""
+
+OFFLINE_SERVER_SIDE_TOKEN = """
+mutation Create($serviceAccountId: ID!, $name: String!, $offlineAccess: Boolean) {
+  createServerSideServiceAccountToken(
+    serviceAccountId: $serviceAccountId, name: $name, offlineAccess: $offlineAccess
+  ) { tokenString token { id } }
+}
+"""
+
+
+@pytest.mark.parametrize("offline_access,stored", [(False, False), (True, True), (None, True)])
+def test_a_personal_token_keeps_the_offline_access_asked_for(
+    browser, account, offline_access, stored
+):
+    variables = {**_user_token_variables(account), "offlineAccess": offline_access}
+    body = _graphql(browser, OFFLINE_USER_TOKEN, variables)
+
+    assert "errors" not in body, body
+    token = UserToken.objects.get(id=body["data"]["createUserToken"]["userToken"]["id"])
+    assert token.offline_access is stored
+    # The token-info endpoint the CLI reads says the same; the 1.x CLI's flag stays off.
+    answer = Client().get(
+        "/secrets/tokens/", HTTP_AUTHORIZATION=f"Bearer User {token.token}"
+    ).json()
+    assert answer["offline_access"] is stored
+    assert answer["offline_enabled"] is False
+
+
+@pytest.mark.parametrize("offline_access,stored", [(False, False), (None, True)])
+def test_a_service_account_token_keeps_the_offline_access_asked_for(
+    browser, account, offline_access, stored
+):
+    variables = _server_side_variables(account)
+    del variables["expiry"]
+
+    body = _graphql(
+        browser, OFFLINE_SERVER_SIDE_TOKEN, {**variables, "offlineAccess": offline_access}
+    )
+
+    assert "errors" not in body, body
+    token = ServiceAccountToken.objects.get(
+        id=body["data"]["createServerSideServiceAccountToken"]["token"]["id"]
+    )
+    assert token.offline_access is stored

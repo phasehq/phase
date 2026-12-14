@@ -892,6 +892,9 @@ class ServiceAccountToken(models.Model):
         on_delete=models.RESTRICT,
         related_name="service_account_tokens",
     )
+    # Whether the CLI may keep this token's key share on disk, which is what
+    # PHASE_OFFLINE needs. Tokens made before the CLI login asked keep it.
+    offline_access = models.BooleanField(default=True)
     # SET_NULL: tokens power live workloads — deleting their creator's
     # account must not revoke them.
     created_by = models.ForeignKey(
@@ -964,6 +967,9 @@ class UserToken(models.Model):
         on_delete=models.RESTRICT,
         related_name="user_tokens",
     )
+    # Whether the CLI may keep this token's key share on disk, which is what
+    # PHASE_OFFLINE needs. Tokens made before the CLI login asked keep it.
+    offline_access = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
     deleted_at = models.DateTimeField(blank=True, null=True)

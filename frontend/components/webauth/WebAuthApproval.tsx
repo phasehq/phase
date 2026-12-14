@@ -347,6 +347,8 @@ export function WebAuthApproval({
   const [kind, setKind] = useState<WebAuthTokenKind>(() => initialTokenKind(session.requestedType))
   const [name, setName] = useState(() => (session.tokenName ?? '').slice(0, TOKEN_NAME_MAX))
   const [pinTicked, setPinTicked] = useState(true)
+  // Off by default: with it on, the CLI keeps this token's key share on disk for PHASE_OFFLINE
+  const [offlineTicked, setOfflineTicked] = useState(false)
   const [serviceAccountId, setServiceAccountId] = useState('')
   const [agentId, setAgentId] = useState('')
   const [workflowId, setWorkflowId] = useState('')
@@ -478,6 +480,9 @@ export function WebAuthApproval({
 
   const pinOffered = canPinToken(!!session.device)
   const pinned = pinOffered && pinTicked
+  // An Agent login is checked by the Console on every call, so it is never kept for offline use
+  const offlineOffered = kind !== 'agent'
+  const offlineAccess = offlineOffered && offlineTicked
 
   const tokenName = name.trim()
   // A locked keyring does not hold Approve back: Approve is what asks for it
@@ -562,7 +567,9 @@ export function WebAuthApproval({
           tokenName,
           expiresAt
         )
-        const { data } = await createUserToken({ variables: { ...mutationPayload, ...pin } })
+        const { data } = await createUserToken({
+          variables: { ...mutationPayload, ...pin, offlineAccess },
+        })
         const id = data?.createUserToken?.userToken?.id
         if (!data?.createUserToken?.ok || !id) throw new NotDone()
         made = { kind, id }
@@ -592,7 +599,9 @@ export function WebAuthApproval({
             tokenName,
             expiresAt
           )
-          const { data } = await createAccountToken({ variables: { ...mutationPayload, ...pin } })
+          const { data } = await createAccountToken({
+            variables: { ...mutationPayload, ...pin, offlineAccess },
+          })
           const id = data?.createServiceAccountToken?.token?.id
           if (!id) throw new NotDone()
           made = { kind, id }
@@ -600,7 +609,13 @@ export function WebAuthApproval({
         } else if (route === 'server') {
           // The account's keys are managed on the server, which makes the token
           const { data } = await createServerSideAccountToken({
-            variables: { serviceAccountId: account.id, name: tokenName, expiry: expiresAt, ...pin },
+            variables: {
+              serviceAccountId: account.id,
+              name: tokenName,
+              expiry: expiresAt,
+              ...pin,
+              offlineAccess,
+            },
           })
           const created = data?.createServerSideServiceAccountToken
           if (!created?.tokenString) throw new NotDone()
@@ -802,6 +817,36 @@ export function WebAuthApproval({
                   {deviceKeyKindLabel(session.device.keyKind)}
                 </AgentBadge>
               </span>
+            </div>
+          )}
+          {organisation && (
+            <div
+              data-testid="webauth-offline"
+              aria-disabled={!offlineOffered || undefined}
+              className={clsx(
+                'flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3',
+                offlineOffered && working === null ? 'cursor-pointer' : 'cursor-not-allowed'
+              )}
+              onClick={() => {
+                if (offlineOffered && working === null) setOfflineTicked((ticked) => !ticked)
+              }}
+            >
+              <Checkbox
+                checked={offlineAccess}
+                onChange={setOfflineTicked}
+                disabled={!offlineOffered || working !== null}
+                aria-label="Allow offline access"
+              />
+              <div className={clsx('min-w-0 flex-1', !offlineOffered && 'opacity-60')}>
+                <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  Allow offline access
+                </div>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  {offlineOffered
+                    ? 'Keeps a copy on disk for PHASE_OFFLINE=1, readable even after the token is revoked.'
+                    : 'Not available for an Agent token.'}
+                </p>
+              </div>
             </div>
           )}
         </WebAuthDevice>
