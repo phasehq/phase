@@ -570,6 +570,39 @@ describe('Agent page', () => {
     expect(revoke.parentElement!.className).toContain('group-hover:opacity-100')
   })
 
+  // Translation replaces "Never", which React then can't remove for the time of a first use
+  test('shows a token used for the first time on a page the browser has translated', async () => {
+    const used = (lastUsedAt: string | null) =>
+      mockDetail(
+        [workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [staging])],
+        [],
+        [
+          {
+            id: 'token-1',
+            name: 'ops-runner',
+            createdAt: '2026-09-02T00:00:00Z',
+            expiresAt: '2999-01-01T00:00:00Z',
+            lastUsedAt,
+            workflow: { id: 'default-workflow', name: 'Default' },
+          },
+        ]
+      )
+    used(null)
+    await render('tokens')
+    const row = Array.from(container.querySelectorAll('tbody tr')).find((element) =>
+      element.textContent?.includes('ops-runner')
+    )!
+    expect(row.textContent).toContain('Never')
+    expect(row.querySelectorAll('time')).toHaveLength(2)
+
+    translatePage(document.body)
+    used('2026-09-03T00:00:00Z')
+    await render('tokens')
+
+    expect(container.contains(row)).toBe(true)
+    expect(row.querySelectorAll('time')).toHaveLength(3)
+  })
+
   test('links each tab to a page of its own, and opens the one the path names', async () => {
     mockDetail([workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [staging])])
 

@@ -34,9 +34,9 @@ export function AgentTime({
   value?: string | null
   fallback?: string
 }) {
-  if (!value) return <>{fallback}</>
+  if (!value) return <span>{fallback}</span>
   const date = new Date(value)
-  if (Number.isNaN(date.valueOf())) return <>Unknown</>
+  if (Number.isNaN(date.valueOf())) return <span>Unknown</span>
   return (
     <time dateTime={date.toISOString()} title={date.toLocaleString()}>
       {relativeTimeFromDates(date)}
