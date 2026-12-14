@@ -112,6 +112,7 @@ from .graphene.mutations.syncing import (
     CreateGCPSecretManagerSync,
     CreateRenderSync,
     CreateVercelSync,
+    GenerateAWSExternalId,
     GenerateGCPWorkloadIdentityKey,
     ValidateGCPWorkloadIdentity,
 )
@@ -679,9 +680,10 @@ class Query(graphene.ObjectType):
 
     validate_aws_assume_role_credentials = graphene.Field(
         AWSValidationResultType,
+        organisation_id=graphene.ID(required=True),
         role_arn=graphene.String(required=True),
+        external_id=graphene.String(required=True),
         region=graphene.String(),
-        external_id=graphene.String(),
     )
 
     stripe_checkout_details = graphene.Field(
@@ -1715,6 +1717,7 @@ class Mutation(graphene.ObjectType):
     create_azure_key_vault_sync = CreateAzureKeyVaultSync.Field()
 
     # GCP Secret Manager
+    generate_aws_external_id = GenerateAWSExternalId.Field()
     generate_gcp_workload_identity_key = GenerateGCPWorkloadIdentityKey.Field()
     validate_gcp_workload_identity = ValidateGCPWorkloadIdentity.Field()
     create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
