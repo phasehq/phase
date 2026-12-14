@@ -5,6 +5,14 @@ and polls. A signed-in Console user approves the request in a browser, which
 makes a token and seals it to the CLI's one-time key. The backend only relays
 the sealed value; it can never read it.
 
+The one-time key is an X-Wing public key (ML-KEM-768 with X25519): 1216 bytes,
+too long for a link. The link carries the key's BLAKE2b-256 hash, the "link
+key". The backend keeps the key and hands it to the approval page, which
+seals to it only after checking it against the hash in its link. The link key
+is also what the page sends to read a request or to act on one, so the
+request id alone is never enough: the key is handed only to someone who
+already holds its hash.
+
 Everything a caller without credentials can do stays in the cache. The
 database is written only at approval, by a signed-in user.
 
@@ -46,7 +54,7 @@ PAYLOAD_TTL_SECONDS = 120
 # What the CLI is told to wait between polls.
 POLL_INTERVAL_SECONDS = 2
 
-MAX_OPEN_BODY_BYTES = 4096
+MAX_OPEN_BODY_BYTES = 8192
 MAX_WRAPPED_PAYLOAD_BYTES = 8192
 
 # Rate limits, a minute. Constants, so every install gets the same ones; only
@@ -89,10 +97,17 @@ STATUS_COMPLETE = "complete"
 STATUS_DENIED = "denied"
 
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{22}")
-SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}")
+# An X-Wing public key: an ML-KEM-768 key (1184 bytes) then an X25519 key (32).
+SESSION_KEY_BYTES = 1216
+SESSION_KEY_RE = re.compile(r"[0-9a-f]{%d}" % (2 * SESSION_KEY_BYTES))
+# The BLAKE2b-256 hash of a session key, as the link carries it.
+LINK_KEY_RE = re.compile(r"[0-9a-f]{64}")
 POLL_SECRET_RE = re.compile(r"[0-9a-f]{64}")
 DEVICE_SIGNATURE_RE = re.compile(r"[A-Za-z0-9_-]{86}")
-SEALED_VALUE_RE = re.compile(r"ph:v1:[0-9a-fA-F]{64}:([A-Za-z0-9+/]+={0,2})")
+SEALED_VALUE_RE = re.compile(r"ph:xw1:([A-Za-z0-9+/]+={0,2})")
+# The least a sealed value can hold: an X-Wing ciphertext (1120 bytes), a
+# nonce (24) and the tag of an empty box (16).
+SEALED_VALUE_MIN_BYTES = 1120 + 24 + 16
 
 # What the device key signs when a request is opened, followed by the request's
 # one-time public key in lowercase hex.
@@ -168,6 +183,15 @@ def clean_text(value):
 def device_binding_message(session_public_key):
     """The bytes a device key signs to tie itself to one login request."""
     return (DEVICE_BINDING_PREFIX + session_public_key).encode("utf-8")
+
+
+def link_key_for(session_public_key):
+    """What a login request's link carries for its key: the BLAKE2b-256 hash
+    of the key's bytes, in lowercase hex. libsodium's `crypto_generichash`
+    with 32 bytes of output and no key gives the same value in the browser."""
+    return hashlib.blake2b(
+        bytes.fromhex(session_public_key), digest_size=32
+    ).hexdigest()
 
 
 def _text(source, field, label, limit):
@@ -257,7 +281,10 @@ def validate_open_request(body):
 
     public_key = body.get("publicKey")
     if not isinstance(public_key, str) or not SESSION_KEY_RE.fullmatch(public_key):
-        raise InvalidRequest("publicKey must be 64 lowercase hex characters.")
+        raise InvalidRequest(
+            "publicKey must be an X-Wing public key: "
+            f"{2 * SESSION_KEY_BYTES} lowercase hex characters."
+        )
 
     requested_type = body.get("requestedType")
     if requested_type is not None and requested_type not in REQUESTED_TYPES:
@@ -286,6 +313,7 @@ def validate_open_request(body):
 
     return {
         "publicKey": public_key,
+        "linkKey": link_key_for(public_key),
         "requestedType": requested_type,
         "tokenName": token_name or None,
         "requestedLifetime": lifetime,
@@ -464,18 +492,32 @@ def session_state(session_id):
     return STATUS_PENDING, None
 
 
-def _session_for_link(session_id, session_public_key):
-    """The live request, for someone who holds its link. The key in the link
-    must be the request's key, so the id alone is not enough to act on it."""
+def _require_link_key(session, link_key):
+    """Refuse anyone who does not hold this request's link. The link key is
+    the hash of the request's key, so the id alone is not enough to read the
+    request or to act on it."""
+    if not isinstance(link_key, str) or not LINK_KEY_RE.fullmatch(link_key):
+        raise _link_not_valid()
+    if not hmac.compare_digest(link_key, session["linkKey"]):
+        raise _link_not_valid()
+
+
+def session_for_holder(session_id, link_key):
+    """The live request, for someone who holds its link to read: None when it
+    is unknown or has expired. This is the only way the request's key leaves
+    the backend, and it goes only to someone who already holds its hash."""
     session = get_session(str(session_id))
     if session is None:
+        return None
+    _require_link_key(session, link_key)
+    return session
+
+
+def _session_for_link(session_id, link_key):
+    """The live request, for someone who holds its link to act on."""
+    session = session_for_holder(session_id, link_key)
+    if session is None:
         raise _expired()
-    if not isinstance(session_public_key, str) or not SESSION_KEY_RE.fullmatch(
-        session_public_key
-    ):
-        raise _link_not_valid()
-    if not hmac.compare_digest(session_public_key, session["publicKey"]):
-        raise _link_not_valid()
     return session
 
 
@@ -492,17 +534,18 @@ def _remaining_seconds(session):
 
 
 def _sealed(value):
-    """True for a `ph:v1:<64 hex>:<base64>` sealed value."""
+    """True for a `ph:xw1:<base64>` sealed value that is long enough to be
+    one. Only its shape is checked: the backend cannot open it."""
     if not isinstance(value, str):
         return False
     match = SEALED_VALUE_RE.fullmatch(value)
     if not match:
         return False
     try:
-        b64decode(match.group(1), validate=True)
+        raw = b64decode(match.group(1), validate=True)
     except ValueError:
         return False
-    return True
+    return len(raw) >= SEALED_VALUE_MIN_BYTES
 
 
 def clean_wrapped_payload(wrapped_payload):
@@ -556,9 +599,9 @@ def clean_wrapped_payload(wrapped_payload):
     return json.dumps(payload, separators=(",", ":"))
 
 
-def submit_payload(session_id, session_public_key, wrapped_payload):
+def submit_payload(session_id, link_key, wrapped_payload):
     """Hand in the sealed token for a pending request. Works once."""
-    session = _session_for_link(session_id, session_public_key)
+    session = _session_for_link(session_id, link_key)
     _require_pending(session["id"])
     payload = clean_wrapped_payload(wrapped_payload)
 
@@ -579,9 +622,9 @@ def submit_payload(session_id, session_public_key, wrapped_payload):
     cache.touch(_session_key(session["id"]), ttl - 1)
 
 
-def deny_session(session_id, session_public_key):
+def deny_session(session_id, link_key):
     """Deny a pending request. Works once."""
-    session = _session_for_link(session_id, session_public_key)
+    session = _session_for_link(session_id, link_key)
     _require_pending(session["id"])
 
     ttl = _remaining_seconds(session)

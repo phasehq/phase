@@ -7,11 +7,11 @@ import { WebAuthRequest } from '@/components/webauth/WebAuthRequest'
 import { parseWebAuthLink } from '@/utils/webAuthV2'
 
 /**
- * The approval page of the relayed CLI login, `/webauth/v2/<request id>/<key>`.
+ * The approval page of the relayed CLI login, `/webauth/v2/<request id>/<link key>`.
  *
- * It owns everything under `/webauth/v2`. Anything but a request id followed by a key is not a
- * link, and says so without asking the backend, so a link that was cut short is never taken for
- * one from an older CLI.
+ * It owns everything under `/webauth/v2`. Anything but a request id followed by a link key is
+ * not a link, and says so without asking the backend, so a link that was cut short is never
+ * taken for one from an older CLI.
  */
 export default function WebAuthV2(props: { params: Promise<{ parts?: string[] }> }) {
   const params = use(props.params)

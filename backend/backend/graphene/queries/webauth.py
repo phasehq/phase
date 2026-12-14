@@ -41,12 +41,15 @@ class WebAuthSessionDeviceType(graphene.ObjectType):
 class WebAuthSessionType(graphene.ObjectType):
     """A CLI login request waiting for approval.
 
-    Neither the request's key nor the sealed token is a field here. The page
-    takes the key from its link only, and the sealed token goes to the CLI
-    alone.
+    `public_key` is the request's one-time X-Wing key in lowercase hex. The
+    link carries only its BLAKE2b-256 hash, the link key, and the page seals
+    to this key only after checking it against that hash. The query needs the
+    link key, so the request is shown only to someone who holds its link. The
+    sealed token is not a field here: it goes to the CLI alone.
     """
 
     id = graphene.ID()
+    public_key = graphene.String()
     requested_type = graphene.String()
     token_name = graphene.String()
     requested_lifetime = graphene.Int()
@@ -102,6 +105,11 @@ def resolve_web_auth_last_organisation_id(root, info):
     return str(newest[1]) if newest else None
 
 
+def as_graphql_error(error):
+    """A refusal from the login request code, with its code for the page."""
+    return GraphQLError(str(error), extensions={"code": error.code})
+
+
 def unavailable(error):
     """The error to raise when the cache that holds login requests cannot be
     used. Only the kind of failure is logged."""
@@ -112,14 +120,16 @@ def unavailable(error):
     )
 
 
-def resolve_web_auth_session(root, info, session_id):
+def resolve_web_auth_session(root, info, session_id, link_key):
     require_signed_in(info)
 
     try:
-        session = webauth.get_session(session_id)
+        session = webauth.session_for_holder(session_id, link_key)
         if session is None:
             return None
         status, _ = webauth.session_state(session["id"])
+    except webauth.WebAuthError as error:
+        raise as_graphql_error(error)
     except Exception as error:
         raise unavailable(error)
 
@@ -127,6 +137,7 @@ def resolve_web_auth_session(root, info, session_id):
     device = session["device"]
     return WebAuthSessionType(
         id=session["id"],
+        public_key=session["publicKey"],
         requested_type=session["requestedType"],
         token_name=session["tokenName"],
         requested_lifetime=session["requestedLifetime"],

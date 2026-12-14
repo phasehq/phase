@@ -25,13 +25,14 @@ const selection = (document: string, field: string) => {
 describe('the login request the approval page loads', () => {
   const query = read('queries', 'webauth', 'getWebAuthSession.gql')
 
-  test('is asked for by request id only', () => {
-    expect(flat(query)).toContain('webAuthSession(sessionId: $sessionId)')
-    expect(flat(query)).toContain('query GetWebAuthSession($sessionId: ID!)')
+  test('is asked for by request id and link key, so only a link holder sees it', () => {
+    expect(flat(query)).toContain('webAuthSession(sessionId: $sessionId, linkKey: $linkKey)')
+    expect(flat(query)).toContain('query GetWebAuthSession($sessionId: ID!, $linkKey: String!)')
   })
 
-  test('never asks the backend for a key: the key comes from the link', () => {
-    expect(query).not.toMatch(/publicKey|cliPublicKey|sessionKey|wrappedPayload|pollSecret/)
+  test("asks for the request's key, to check against the link, and for no secret", () => {
+    expect(query).toMatch(/^\s+publicKey$/m)
+    expect(query).not.toMatch(/cliPublicKey|sessionKey|wrappedPayload|pollSecret/)
   })
 
   test('reads what the page shows', () => {
@@ -67,20 +68,18 @@ describe('the login request the approval page loads', () => {
 })
 
 describe('answering a login request', () => {
-  test('approving hands over the sealed payload with the key from the link', () => {
+  test('approving hands over the sealed payload with the link key', () => {
     const mutation = flat(read('mutations', 'webauth', 'submitWebAuthToken.gql'))
     expect(mutation).toContain(
-      'submitWebAuthToken( sessionId: $sessionId wrappedPayload: $wrappedPayload cliPublicKey: $cliPublicKey )'
+      'submitWebAuthToken(sessionId: $sessionId, wrappedPayload: $wrappedPayload, linkKey: $linkKey)'
     )
-    expect(mutation).toContain('$sessionId: ID!, $wrappedPayload: String!, $cliPublicKey: String!')
+    expect(mutation).toContain('$sessionId: ID!, $wrappedPayload: String!, $linkKey: String!')
   })
 
-  test('denying needs the key from the link too', () => {
+  test('denying needs the link key too', () => {
     const mutation = flat(read('mutations', 'webauth', 'denyWebAuthSession.gql'))
-    expect(mutation).toContain(
-      'denyWebAuthSession(sessionId: $sessionId, cliPublicKey: $cliPublicKey)'
-    )
-    expect(mutation).toContain('$sessionId: ID!, $cliPublicKey: String!')
+    expect(mutation).toContain('denyWebAuthSession(sessionId: $sessionId, linkKey: $linkKey)')
+    expect(mutation).toContain('$sessionId: ID!, $linkKey: String!')
   })
 })
 

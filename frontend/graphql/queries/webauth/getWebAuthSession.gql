@@ -1,6 +1,8 @@
-query GetWebAuthSession($sessionId: ID!) {
-  webAuthSession(sessionId: $sessionId) {
+query GetWebAuthSession($sessionId: ID!, $linkKey: String!) {
+  webAuthSession(sessionId: $sessionId, linkKey: $linkKey) {
     id
+    # The request's key. The page checks it against the link before sealing to it
+    publicKey
     requestedType
     tokenName
     requestedLifetime

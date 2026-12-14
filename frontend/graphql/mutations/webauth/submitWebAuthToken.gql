@@ -1,9 +1,5 @@
-mutation SubmitWebAuthTokenOp($sessionId: ID!, $wrappedPayload: String!, $cliPublicKey: String!) {
-  submitWebAuthToken(
-    sessionId: $sessionId
-    wrappedPayload: $wrappedPayload
-    cliPublicKey: $cliPublicKey
-  ) {
+mutation SubmitWebAuthTokenOp($sessionId: ID!, $wrappedPayload: String!, $linkKey: String!) {
+  submitWebAuthToken(sessionId: $sessionId, wrappedPayload: $wrappedPayload, linkKey: $linkKey) {
     ok
   }
 }

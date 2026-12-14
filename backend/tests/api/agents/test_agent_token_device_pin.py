@@ -15,7 +15,14 @@ from api.models import AgentToken, AuditEvent, Device
 from api.utils import webauth
 from api.utils.rest import get_agent_token
 from tests.api.agents.test_runtime_authorization import _runtime
-from tests.webauth_fixtures import SESSION_KEY, DeviceKey, make_device, open_body
+from tests.webauth_fixtures import (
+    LINK_KEY,
+    OTHER_LINK_KEY,
+    OTHER_SESSION_KEY,
+    DeviceKey,
+    make_device,
+    open_body,
+)
 
 IDENTITY = "/v1/agents/identity/"
 HOST_URL = "https://console.example.com"
@@ -134,8 +141,8 @@ def _mint(browser, runtime, query=MINT, **pin):
     return _graphql(browser, query, variables)
 
 
-def _pin(session_id, session_key=SESSION_KEY):
-    return {"pinSessionId": session_id, "pinSessionKey": session_key}
+def _pin(session_id, link_key=LINK_KEY):
+    return {"pinSessionId": session_id, "pinSessionKey": link_key}
 
 
 def _tokens(runtime):
@@ -301,7 +308,7 @@ def test_minting_without_a_pin_is_as_before(runtime, browser, key):
     assert Device.objects.count() == 0
 
 
-@pytest.mark.parametrize("pin", [{"pinSessionId": "x" * 22}, {"pinSessionKey": SESSION_KEY}])
+@pytest.mark.parametrize("pin", [{"pinSessionId": "x" * 22}, {"pinSessionKey": LINK_KEY}])
 def test_one_pin_argument_without_the_other_mints_nothing(runtime, browser, pin):
     body = _mint(browser, runtime, **pin)
 
@@ -367,7 +374,11 @@ def test_the_same_device_pins_an_agent_token_and_a_personal_one_to_one_record(
     """One device key is one record in an organisation, whatever kind of
     token is pinned to it."""
     _mint(browser, runtime, **_pin(_open(key)))
-    _mint(browser, runtime, **_pin(_open(key, session_key="ef" * 32), "ef" * 32))
+    _mint(
+        browser,
+        runtime,
+        **_pin(_open(key, session_key=OTHER_SESSION_KEY), OTHER_LINK_KEY),
+    )
 
     assert Device.objects.count() == 1
     assert Device.objects.get().agent_tokens.count() == 2

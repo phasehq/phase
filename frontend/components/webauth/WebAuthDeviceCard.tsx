@@ -14,15 +14,15 @@ import {
 } from '@/utils/webAuthV2'
 
 /**
- * The code derived from the key in the link, for the user to compare with their terminal. One
+ * The code derived from the link key, for the user to compare with their terminal. One
  * of the device's facts, and no larger than it needs to be read.
  */
-function VerificationCode({ publicKey }: { publicKey: string }) {
+function VerificationCode({ linkKey }: { linkKey: string }) {
   const [code, setCode] = useState('')
 
   useEffect(() => {
     let current = true
-    verificationCode(publicKey)
+    verificationCode(linkKey)
       .then((value) => {
         if (current) setCode(value)
       })
@@ -30,7 +30,7 @@ function VerificationCode({ publicKey }: { publicKey: string }) {
     return () => {
       current = false
     }
-  }, [publicKey])
+  }, [linkKey])
 
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
@@ -60,12 +60,12 @@ const KIND_ICONS: Record<string, IconType> = {
  */
 export function WebAuthDevice({
   session,
-  publicKey,
+  linkKey,
   children,
 }: {
   session: WebAuthSessionType
-  /** The key from the link, which the verification code is made from. */
-  publicKey: string
+  /** The link key, which the verification code is made from. */
+  linkKey: string
   children?: ReactNode
 }) {
   const Icon = KIND_ICONS[session.client?.kind ?? ''] ?? FaTerminal
@@ -103,7 +103,7 @@ export function WebAuthDevice({
         )}
       </div>
 
-      <VerificationCode publicKey={publicKey} />
+      <VerificationCode linkKey={linkKey} />
 
       {children}
     </section>

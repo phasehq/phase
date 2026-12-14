@@ -40,7 +40,7 @@ type Query {
   environmentKeys(appId: ID, environmentId: ID, memberId: ID, memberType: MemberType): [EnvironmentKeyType]
   environmentTokens(environmentId: ID): [EnvironmentTokenType]
   userTokens(organisationId: ID): [UserTokenType]
-  webAuthSession(sessionId: ID!): WebAuthSessionType
+  webAuthSession(sessionId: ID!, linkKey: String!): WebAuthSessionType
   webAuthLastOrganisationId: ID
   serviceAccounts(orgId: ID, serviceAccountId: ID): [ServiceAccountType]
   serviceAccountHandlers(orgId: ID): [OrganisationMemberType]
@@ -1228,12 +1228,15 @@ type EnvironmentTokenType {
 """
 A CLI login request waiting for approval.
 
-Neither the request's key nor the sealed token is a field here. The page
-takes the key from its link only, and the sealed token goes to the CLI
-alone.
+`public_key` is the request's one-time X-Wing key in lowercase hex. The
+link carries only its BLAKE2b-256 hash, the link key, and the page seals
+to this key only after checking it against that hash. The query needs the
+link key, so the request is shown only to someone who holds its link. The
+sealed token is not a field here: it goes to the CLI alone.
 """
 type WebAuthSessionType {
   id: ID
+  publicKey: String
   requestedType: String
   tokenName: String
   requestedLifetime: Int
@@ -2384,19 +2387,20 @@ type Mutation {
 
   """
   Hand the sealed token for an approved CLI login to the backend, which
-  passes it to the CLI. The browser seals the token to the key in its link
+  passes it to the CLI. The browser seals the token to the request's key
   before this call, so the backend relays a value it cannot read.
   
-  `cliPublicKey` is that key. It must be the request's own key, so only
-  someone who holds the whole link can approve. Works once per request.
+  `linkKey` is the last part of the link: the hash of the request's key. It
+  must match, so only someone who holds the whole link can approve. Works
+  once per request.
   """
-  submitWebAuthToken(cliPublicKey: String!, sessionId: ID!, wrappedPayload: String!): SubmitWebAuthTokenMutation
+  submitWebAuthToken(linkKey: String!, sessionId: ID!, wrappedPayload: String!): SubmitWebAuthTokenMutation
 
   """
   Deny a CLI login request. The CLI is told on its next poll. Works once
-  per request, and needs the key from the link like an approval does.
+  per request, and needs the link key like an approval does.
   """
-  denyWebAuthSession(cliPublicKey: String!, sessionId: ID!): DenyWebAuthSessionMutation
+  denyWebAuthSession(linkKey: String!, sessionId: ID!): DenyWebAuthSessionMutation
   deleteUserToken(tokenId: ID!): DeleteUserTokenMutation
   createSecretFolder(envId: ID, name: String, path: String): CreateSecretFolderMutation
 
@@ -3198,11 +3202,12 @@ type CreateUserTokenMutation {
 
 """
 Hand the sealed token for an approved CLI login to the backend, which
-passes it to the CLI. The browser seals the token to the key in its link
+passes it to the CLI. The browser seals the token to the request's key
 before this call, so the backend relays a value it cannot read.
 
-`cliPublicKey` is that key. It must be the request's own key, so only
-someone who holds the whole link can approve. Works once per request.
+`linkKey` is the last part of the link: the hash of the request's key. It
+must match, so only someone who holds the whole link can approve. Works
+once per request.
 """
 type SubmitWebAuthTokenMutation {
   ok: Boolean
@@ -3210,7 +3215,7 @@ type SubmitWebAuthTokenMutation {
 
 """
 Deny a CLI login request. The CLI is told on its next poll. Works once
-per request, and needs the key from the link like an approval does.
+per request, and needs the link key like an approval does.
 """
 type DenyWebAuthSessionMutation {
   ok: Boolean

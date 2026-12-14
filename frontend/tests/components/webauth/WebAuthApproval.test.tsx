@@ -14,6 +14,8 @@ import {
   encryptAsymmetric,
   getUserKxPublicKey,
 } from '@/utils/crypto'
+import { WebAuthSealedField } from '@/utils/webAuthV2'
+import { LoginKeyPair, newLoginKeyPair, openSealedForLogin } from '../../helpers/webAuthXWing'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   MintAgentTokenOp: 'MintAgentTokenOp',
@@ -211,8 +213,11 @@ const organisation = (extra: Record<string, unknown> = {}): any => ({
   ...extra,
 })
 
+// The key the CLI opened the request with. The link carries its hash.
+let sessionPublicKey = ''
 const pendingSession = (extra: Record<string, unknown> = {}): any => ({
   id: SESSION_ID,
+  publicKey: sessionPublicKey,
   requestedType: null,
   tokenName: 'nimish@Nimishs-MacBook-Pro',
   requestedLifetime: null,
@@ -252,8 +257,8 @@ const refusal = (message: string, code?: string) => ({
 describe('the CLI login approval form', () => {
   let container: HTMLDivElement
   let root: Root
-  // The CLI's one-time key pair. Its public half is the key in the link.
-  let cli: { publicKey: string; privateKey: string }
+  // The CLI's one-time key pair. The hash of its public half is the key in the link.
+  let cli: LoginKeyPair
   let userKeyring: OrganisationKeyring
   let mutations: Record<string, jest.Mock>
   let queries: Record<string, unknown>
@@ -265,11 +270,8 @@ describe('the CLI login approval form', () => {
 
   beforeAll(async () => {
     await _sodium.ready
-    const session = _sodium.crypto_kx_keypair()
-    cli = {
-      publicKey: _sodium.to_hex(session.publicKey),
-      privateKey: _sodium.to_hex(session.privateKey),
-    }
+    cli = await newLoginKeyPair()
+    sessionPublicKey = cli.publicKey
     const signing = _sodium.crypto_sign_keypair()
     userKeyring = {
       publicKey: _sodium.to_hex(signing.publicKey),
@@ -368,7 +370,7 @@ describe('the CLI login approval form', () => {
         >
           <KeyringContext.Provider value={{ keyring, setKeyring: () => {} }}>
             <WebAuthApproval
-              link={{ sessionId: SESSION_ID, publicKey: cli.publicKey }}
+              link={{ sessionId: SESSION_ID, linkKey: cli.linkKey }}
               session={session}
               lastOrganisationId={lastOrganisationId}
               organisations={organisations}
@@ -449,7 +451,9 @@ describe('the CLI login approval form', () => {
     const { variables } = mutations.SubmitWebAuthTokenOp.mock.calls[0][0]
     return { variables, payload: JSON.parse(variables.wrappedPayload) }
   }
-  const open = (sealed: string) => decryptAsymmetric(sealed, cli.privateKey, cli.publicKey)
+  // The CLI's half: opens what the page sealed for one field of this request
+  const open = (sealed: string, field: WebAuthSealedField = 'pss') =>
+    openSealedForLogin(sealed, cli.privateKey, SESSION_ID, field)
 
   describe('what it shows', () => {
     test('the verification code, with nothing to tick', async () => {
@@ -482,9 +486,7 @@ describe('the CLI login approval form', () => {
     test('the three ways to sign in, each with its line', async () => {
       await mount()
       expect(radio('Personal access token').textContent).toContain('Carries your own permissions')
-      expect(radio('Service account').textContent).toContain(
-        'Scoped access to specific resources'
-      )
+      expect(radio('Service account').textContent).toContain('Scoped access to specific resources')
       expect(radio('Agent').textContent).toContain('For your AI coding harness')
     })
 
@@ -1016,7 +1018,7 @@ describe('the CLI login approval form', () => {
       const path = mockPush.mock.calls[0][0] as string
       expect(path.startsWith('/acme/account-init?callbackUrl=')).toBe(true)
       expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
-        `/webauth/v2/${SESSION_ID}/${cli.publicKey}`
+        `/webauth/v2/${SESSION_ID}/${cli.linkKey}`
       )
       // Nothing of the form is offered meanwhile
       expect(button('Approve')).toBeUndefined()
@@ -1035,7 +1037,7 @@ describe('the CLI login approval form', () => {
         orgId: 'org-1',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.publicKey,
+        pinSessionKey: cli.linkKey,
       })
       expect(variables.identityKey).toBe(await getUserKxPublicKey(userKeyring.publicKey))
       expect(variables.token).toMatch(/^[0-9a-f]{64}$/)
@@ -1115,13 +1117,17 @@ describe('the CLI login approval form', () => {
       expect(submitted().payload.pinned).toBe(false)
     })
 
-    test('seals the token and the email to the key from the link', async () => {
+    test("seals the token and the email to the request's key", async () => {
       await mount()
       await approve()
 
       const { variables, payload } = submitted()
       expect(variables.sessionId).toBe(SESSION_ID)
-      expect(variables.cliPublicKey).toBe(cli.publicKey)
+      // The backend is sent the link key, never the 1216-byte key
+      expect(variables.linkKey).toBe(cli.linkKey)
+      expect(variables).not.toHaveProperty('cliPublicKey')
+      expect(payload.pss.startsWith('ph:xw1:')).toBe(true)
+      expect(payload.email.startsWith('ph:xw1:')).toBe(true)
       expect(Object.keys(payload).sort()).toEqual(['email', 'lifetime', 'pinned', 'pss'])
       expect(payload.pinned).toBe(true)
       expect(payload.lifetime).toBe(DAY)
@@ -1129,7 +1135,9 @@ describe('the CLI login approval form', () => {
       const made = mutations.CreateNewUserToken.mock.calls[0][0].variables
       const token = await open(payload.pss)
       expect(token.startsWith(`pss_user:v1:${made.token}:${made.identityKey}:`)).toBe(true)
-      expect(await open(payload.email)).toBe('nimish@example.com')
+      expect(await open(payload.email, 'email')).toBe('nimish@example.com')
+      // Each is sealed for its own field: the email does not open as the token
+      await expect(open(payload.email, 'pss')).rejects.toThrow()
       // Only the sealed copy leaves the browser
       expect(variables.wrappedPayload).not.toContain(made.token)
     })
@@ -1335,7 +1343,7 @@ describe('the CLI login approval form', () => {
         name: 'nimish@Nimishs-MacBook-Pro',
         identityKey: await getUserKxPublicKey(accountKeyring.publicKey),
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.publicKey,
+        pinSessionKey: cli.linkKey,
       })
       expect(variables.signature).toMatch(/^[0-9a-f]{128}$/)
 
@@ -1360,7 +1368,7 @@ describe('the CLI login approval form', () => {
         serviceAccountId: 'sa-2',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.publicKey,
+        pinSessionKey: cli.linkKey,
       })
       expect(typeof variables.expiry).toBe('number')
       expect(await open(submitted().payload.pss)).toBe('pss_service:v2:server-made')
@@ -1620,7 +1628,7 @@ describe('the CLI login approval form', () => {
         name: 'nimish@Nimishs-MacBook-Pro',
         // The request and the key from the link, never ones the backend names
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.publicKey,
+        pinSessionKey: cli.linkKey,
       })
       expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
       expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
@@ -1769,6 +1777,28 @@ describe('the CLI login approval form', () => {
       expect(onEnded).toHaveBeenCalledWith('expired')
     })
 
+    test("no token is made when the request's key is not the one in the link", async () => {
+      const swapped = await newLoginKeyPair()
+      await mount({ session: pendingSession({ publicKey: swapped.publicKey }) })
+      await approve()
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['missing', null],
+      ['empty', ''],
+      ['the key of the login before this one', 'ab'.repeat(32)],
+    ])("no token is made when the request's key is %s", async (_name, publicKey) => {
+      await mount({ session: pendingSession({ publicKey }) })
+      await approve()
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+      expect(onEnded).toHaveBeenCalledWith('invalid')
+    })
+
     test('a token that could not be made leaves the form up, with the reason', async () => {
       mutations.CreateNewUserToken.mockRejectedValue(
         refusal("You don't have permission to perform this action")
@@ -1844,13 +1874,13 @@ describe('the CLI login approval form', () => {
   })
 
   describe('denying', () => {
-    test('tells the backend, with the key from the link, and says it is done', async () => {
+    test('tells the backend, with the link key, and says it is done', async () => {
       await mount()
       await click(button('Deny'))
       expect(mutations.DenyWebAuthSessionOp).toHaveBeenCalledTimes(1)
       expect(mutations.DenyWebAuthSessionOp.mock.calls[0][0].variables).toEqual({
         sessionId: SESSION_ID,
-        cliPublicKey: cli.publicKey,
+        linkKey: cli.linkKey,
       })
       expect(onDone).toHaveBeenCalledWith({ result: 'denied' })
       expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()

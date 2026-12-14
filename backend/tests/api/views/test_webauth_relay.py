@@ -19,8 +19,10 @@ from django.test import Client, override_settings
 from api.utils import webauth
 from tests.webauth_fixtures import (
     POLL_SECRET_HEADER,
+    LINK_KEY,
     SESSION_KEY,
     VECTOR_BINDING_MESSAGE_SHA256,
+    VECTOR_LINK_KEY,
     VECTOR_SESSION_KEY,
     VECTOR_VERIFICATION_CODE,
     DeviceKey,
@@ -127,6 +129,7 @@ def test_open_stores_the_validated_fields(client, clock, device):
     stored = _session(body["sessionId"])
     assert stored["id"] == body["sessionId"]
     assert stored["publicKey"] == SESSION_KEY
+    assert stored["linkKey"] == LINK_KEY
     assert stored["requestedType"] == "personal"
     assert stored["tokenName"] == "nimish@Nimishs-MacBook-Pro"
     assert stored["requestedLifetime"] == 2592000
@@ -274,16 +277,16 @@ def _padded(size):
 
 
 def test_a_body_at_the_size_cap_is_accepted(client):
-    response = _post(client, _padded(4096))
+    response = _post(client, _padded(8192))
 
     assert response.status_code == 201
 
 
 def test_a_body_over_the_size_cap_is_refused(client):
-    response = _post(client, _padded(4097))
+    response = _post(client, _padded(8193))
 
     assert response.status_code == 413
-    assert response.json() == {"error": "The request body can be at most 4096 bytes."}
+    assert response.json() == {"error": "The request body can be at most 8192 bytes."}
     assert _stored("webauth:") == []
 
 
@@ -296,14 +299,14 @@ def test_the_size_is_refused_from_the_declared_length_before_reading(client):
             lambda self: pytest.fail("the body was read")
         ),
     ):
-        response = _post(client, open_body(), CONTENT_LENGTH="5000")
+        response = _post(client, open_body(), CONTENT_LENGTH="9000")
 
     assert response.status_code == 413
     assert _stored("webauth:") == []
 
 
 def test_the_size_check_comes_before_the_rate_limit(client):
-    _post(client, _padded(4097))
+    _post(client, _padded(8193))
 
     assert _stored("webauth:rate:") == []
 
@@ -339,17 +342,19 @@ def test_deeply_nested_json_is_refused_not_an_error(client):
     [
         None,
         "",
-        "ab" * 31,
-        "ab" * 33,
-        "AB" * 32,
-        "zz" * 32,
-        "ab" * 31 + "a\n",
-        " " + "ab" * 32,
+        "ab" * 1215,
+        "ab" * 1217,
+        "AB" * 1216,
+        "zz" * 1216,
+        "ab" * 1215 + "a\n",
+        " " + "ab" * 1216,
+        # The earlier login's key: an X25519 key.
+        "ab" * 32,
         12,
-        ["ab" * 32],
+        ["ab" * 1216],
     ],
 )
-def test_the_session_key_must_be_64_lowercase_hex_characters(client, public_key):
+def test_the_session_key_must_have_the_shape_of_an_xwing_public_key(client, public_key):
     body = open_body()
     if public_key is None:
         del body["publicKey"]
@@ -360,7 +365,8 @@ def test_the_session_key_must_be_64_lowercase_hex_characters(client, public_key)
 
     assert response.status_code == 400
     assert response.json() == {
-        "error": "publicKey must be 64 lowercase hex characters."
+        "error": "publicKey must be an X-Wing public key: 2432 lowercase hex "
+        "characters."
     }
     assert _stored("webauth:session:") == []
 
@@ -512,6 +518,8 @@ def test_fields_that_are_not_on_the_list_are_dropped(client, device):
     body["ipAddress"] = "10.0.0.1"
     body["pollSecretDigest"] = "0" * 64
     body["expiresAt"] = 9999999999
+    # The link key is worked out from the key, never taken from the caller.
+    body["linkKey"] = "0" * 64
     body["client"]["serialNumber"] = "C02XXXXXXX"
     body["client"]["macAddress"] = "aa:bb:cc:dd:ee:ff"
     body["device"]["attested"] = True
@@ -522,6 +530,7 @@ def test_fields_that_are_not_on_the_list_are_dropped(client, device):
     assert set(stored) == {
         "id",
         "publicKey",
+        "linkKey",
         "requestedType",
         "tokenName",
         "requestedLifetime",
@@ -532,6 +541,7 @@ def test_fields_that_are_not_on_the_list_are_dropped(client, device):
         "createdAt",
         "expiresAt",
     }
+    assert stored["linkKey"] == LINK_KEY
     assert set(stored["client"]) == set(client_body())
     assert set(stored["device"]) == {"name", "keyKind", "publicKey"}
     assert stored["ipAddress"] == "203.0.113.9"
@@ -766,14 +776,20 @@ def test_the_shared_test_vector(client):
 
     assert message == b"phase-webauth-device-v1\n" + VECTOR_SESSION_KEY.encode()
     assert hashlib.sha256(message).hexdigest() == VECTOR_BINDING_MESSAGE_SHA256
+    # The link key is the key's BLAKE2b-256 hash, as libsodium works it out in
+    # the browser.
+    assert webauth.link_key_for(VECTOR_SESSION_KEY) == VECTOR_LINK_KEY
     # The code people compare is made by the CLI and the page, never here. It
     # is checked only so this file's vector stays the shared one.
-    code = hashlib.sha256(bytes.fromhex(VECTOR_SESSION_KEY)).digest()[:4].hex().upper()
+    code = hashlib.blake2b(bytes.fromhex(VECTOR_LINK_KEY), digest_size=32).digest()
+    code = code[:4].hex().upper()
     assert f"{code[:4]}-{code[4:]}" == VECTOR_VERIFICATION_CODE
 
     device = DeviceKey()
     opened = _open(client, open_body(device, session_key=VECTOR_SESSION_KEY))
-    assert _session(opened["sessionId"])["publicKey"] == VECTOR_SESSION_KEY
+    stored = _session(opened["sessionId"])
+    assert stored["publicKey"] == VECTOR_SESSION_KEY
+    assert stored["linkKey"] == VECTOR_LINK_KEY
 
 
 # -- 2. per-address limit ------------------------------------------------------
@@ -1008,7 +1024,7 @@ def test_only_requests_that_are_stored_count_towards_the_ceiling(client, device)
     for n in range(5):
         _post(client, {"publicKey": "bad"}, REMOTE_ADDR=f"198.51.100.{n}")
         _post(client, bad_signature, REMOTE_ADDR=f"198.51.100.{n}")
-        _post(client, _padded(4097), REMOTE_ADDR=f"198.51.100.{n}")
+        _post(client, _padded(8193), REMOTE_ADDR=f"198.51.100.{n}")
         client.post(OPEN, data="{}", content_type="text/plain")
     assert _stored("webauth:opens:") == []
 
@@ -1049,7 +1065,7 @@ def test_a_new_request_is_pending(client):
 
 def test_an_approved_request_hands_over_the_sealed_payload(client):
     opened = _open(client)
-    webauth.submit_payload(opened["sessionId"], SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(opened["sessionId"], LINK_KEY, wrapped_payload())
 
     response = _poll(client, opened["sessionId"], opened["pollSecret"])
 
@@ -1061,7 +1077,7 @@ def test_an_approved_request_hands_over_the_sealed_payload(client):
 
 def test_a_denied_request_says_so(client):
     opened = _open(client)
-    webauth.deny_session(opened["sessionId"], SESSION_KEY)
+    webauth.deny_session(opened["sessionId"], LINK_KEY)
 
     response = _poll(client, opened["sessionId"], opened["pollSecret"])
 
@@ -1169,12 +1185,12 @@ def test_a_miss_does_the_same_comparison_as_a_hit(client):
 
 def test_the_sealed_payload_is_never_shown_without_the_secret(client):
     opened = _open(client)
-    webauth.submit_payload(opened["sessionId"], SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(opened["sessionId"], LINK_KEY, wrapped_payload())
 
     for secret in (None, "ab" * 32):
         response = _poll(client, opened["sessionId"], secret)
         assert response.status_code == 404
-        assert b"ph:v1" not in response.content
+        assert b"ph:xw1" not in response.content
 
 
 @pytest.mark.parametrize("method", ["post", "put", "delete", "patch"])
@@ -1278,7 +1294,7 @@ def test_polls_do_not_use_up_the_open_limit(client):
 
 def test_complete_removes_everything_kept_for_the_request(client):
     opened = _open(client)
-    webauth.submit_payload(opened["sessionId"], SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(opened["sessionId"], LINK_KEY, wrapped_payload())
     assert _stored("webauth:payload:") != []
 
     response = _complete(client, opened["sessionId"], opened["pollSecret"])
@@ -1293,7 +1309,7 @@ def test_complete_removes_everything_kept_for_the_request(client):
 
 def test_complete_removes_a_denied_request(client):
     opened = _open(client)
-    webauth.deny_session(opened["sessionId"], SESSION_KEY)
+    webauth.deny_session(opened["sessionId"], LINK_KEY)
 
     _complete(client, opened["sessionId"], opened["pollSecret"])
 
@@ -1304,7 +1320,7 @@ def test_complete_removes_a_denied_request(client):
 @pytest.mark.parametrize("secret", [None, "", "ab" * 32, "z" * 64])
 def test_complete_without_the_secret_says_ok_and_removes_nothing(client, secret):
     opened = _open(client)
-    webauth.submit_payload(opened["sessionId"], SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(opened["sessionId"], LINK_KEY, wrapped_payload())
 
     response = _complete(client, opened["sessionId"], secret)
 

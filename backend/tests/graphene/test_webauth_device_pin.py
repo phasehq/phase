@@ -28,6 +28,9 @@ from api.models import (
 from api.utils import webauth
 from api.utils.service_accounts import generate_server_managed_sa_keys
 from tests.webauth_fixtures import (
+    LINK_KEY,
+    OTHER_LINK_KEY,
+    OTHER_SESSION_KEY,
     SESSION_KEY,
     DeviceKey,
     client_body,
@@ -165,7 +168,7 @@ def _create_user_token(browser, account, value="a1" * 32, **pin):
     )
 
 
-def _pin(session_id, key=SESSION_KEY):
+def _pin(session_id, key=LINK_KEY):
     return {"pinSessionId": session_id, "pinSessionKey": key}
 
 
@@ -224,8 +227,8 @@ def test_the_pinned_token_then_needs_a_proof_from_that_device(browser, account, 
     submitted = _graphql(
         browser,
         "mutation S($id: ID!, $p: String!, $k: String!) { submitWebAuthToken("
-        "sessionId: $id, wrappedPayload: $p, cliPublicKey: $k) { ok } }",
-        {"id": session_id, "p": wrapped_payload(), "k": SESSION_KEY},
+        "sessionId: $id, wrappedPayload: $p, linkKey: $k) { ok } }",
+        {"id": session_id, "p": wrapped_payload(), "k": LINK_KEY},
     )
     assert submitted["data"]["submitWebAuthToken"]["ok"] is True
 
@@ -296,11 +299,11 @@ def test_the_token_mutation_still_works_without_the_new_arguments(browser, accou
     "pin",
     [
         {"pinSessionId": "PLACEHOLDER"},
-        {"pinSessionKey": SESSION_KEY},
+        {"pinSessionKey": LINK_KEY},
         {"pinSessionId": "PLACEHOLDER", "pinSessionKey": None},
-        {"pinSessionId": None, "pinSessionKey": SESSION_KEY},
+        {"pinSessionId": None, "pinSessionKey": LINK_KEY},
         {"pinSessionId": "PLACEHOLDER", "pinSessionKey": ""},
-        {"pinSessionId": "", "pinSessionKey": SESSION_KEY},
+        {"pinSessionId": "", "pinSessionKey": LINK_KEY},
         {"pinSessionId": "", "pinSessionKey": ""},
     ],
 )
@@ -341,7 +344,7 @@ def test_a_pin_to_an_expired_request_creates_no_token(browser, account, key):
 
 def test_a_pin_to_a_denied_request_creates_no_token(browser, account, key):
     session_id, _ = _open(key)
-    webauth.deny_session(session_id, SESSION_KEY)
+    webauth.deny_session(session_id, LINK_KEY)
 
     body = _create_user_token(browser, account, **_pin(session_id))
 
@@ -352,7 +355,7 @@ def test_a_pin_to_a_denied_request_creates_no_token(browser, account, key):
 
 def test_a_pin_to_an_approved_request_creates_no_token(browser, account, key):
     session_id, _ = _open(key)
-    webauth.submit_payload(session_id, SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(session_id, LINK_KEY, wrapped_payload())
 
     body = _create_user_token(browser, account, **_pin(session_id))
 
@@ -362,7 +365,8 @@ def test_a_pin_to_an_approved_request_creates_no_token(browser, account, key):
 
 
 @pytest.mark.parametrize(
-    "wrong_key", ["cd" * 32, SESSION_KEY.upper(), SESSION_KEY[:-2], "not a key"]
+    "wrong_key",
+    ["cd" * 32, LINK_KEY.upper(), LINK_KEY[:-2], "not a key", SESSION_KEY],
 )
 def test_a_pin_with_another_key_creates_no_token(browser, account, key, wrong_key):
     session_id, _ = _open(key)
@@ -461,7 +465,7 @@ def test_pinning_leaves_the_request_pending_for_the_approval(browser, account, k
     _create_user_token(browser, account, **_pin(session_id))
 
     assert webauth.session_state(session_id) == ("pending", None)
-    webauth.submit_payload(session_id, SESSION_KEY, wrapped_payload())
+    webauth.submit_payload(session_id, LINK_KEY, wrapped_payload())
     assert webauth.session_state(session_id)[0] == "complete"
 
 
@@ -500,11 +504,11 @@ def test_the_expiry_chosen_on_the_page_is_kept_on_a_pinned_token(browser, accoun
 
 def test_one_device_key_is_one_record_in_an_organisation(browser, account, key):
     first, _ = _open(key)
-    second, _ = _open(key, session_key="cd" * 32)
+    second, _ = _open(key, session_key=OTHER_SESSION_KEY)
 
     _create_user_token(browser, account, value="a1" * 32, **_pin(first))
     _create_user_token(
-        browser, account, value="a2" * 32, **_pin(second, "cd" * 32)
+        browser, account, value="a2" * 32, **_pin(second, OTHER_LINK_KEY)
     )
 
     device = Device.objects.get()
@@ -541,7 +545,7 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
 
     renamed = open_body(
         key,
-        session_key="cd" * 32,
+        session_key=OTHER_SESSION_KEY,
         client=client_body(
             kind="desktop", model="Mac Studio", chip="Apple M4 Ultra", osVersion="28.0"
         ),
@@ -554,7 +558,7 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
         other_browser,
         CREATE_USER_TOKEN,
         _user_token_variables(
-            account, "a2" * 32, **_pin(session["id"], "cd" * 32)
+            account, "a2" * 32, **_pin(session["id"], OTHER_LINK_KEY)
         ),
     )
 
@@ -600,11 +604,11 @@ def test_the_same_device_key_is_a_separate_record_in_each_organisation(
     other_browser = Client()
     other_browser.force_login(other.user)
     first, _ = _open(key)
-    second, _ = _open(key, session_key="cd" * 32)
+    second, _ = _open(key, session_key=OTHER_SESSION_KEY)
 
     _create_user_token(browser, account, value="a1" * 32, **_pin(first))
     _create_user_token(
-        other_browser, other, value="a2" * 32, **_pin(second, "cd" * 32)
+        other_browser, other, value="a2" * 32, **_pin(second, OTHER_LINK_KEY)
     )
 
     assert Device.objects.count() == 2
@@ -621,11 +625,11 @@ def test_the_same_device_key_is_a_separate_record_in_each_organisation(
 def test_different_device_keys_are_different_records(browser, account, key):
     other_key = DeviceKey()
     first, _ = _open(key)
-    second, _ = _open(other_key, session_key="cd" * 32)
+    second, _ = _open(other_key, session_key=OTHER_SESSION_KEY)
 
     _create_user_token(browser, account, value="a1" * 32, **_pin(first))
     _create_user_token(
-        browser, account, value="a2" * 32, **_pin(second, "cd" * 32)
+        browser, account, value="a2" * 32, **_pin(second, OTHER_LINK_KEY)
     )
 
     assert Device.objects.filter(organisation=account.organisation).count() == 2
@@ -877,13 +881,13 @@ def test_a_pin_that_cannot_be_made_creates_no_service_account_token(
     if case == "only id":
         pin = {"pinSessionId": session_id}
     elif case == "only key":
-        pin = {"pinSessionKey": SESSION_KEY}
+        pin = {"pinSessionKey": LINK_KEY}
     elif case == "missing":
         pin = _pin("A" * 22)
     elif case == "denied":
-        webauth.deny_session(session_id, SESSION_KEY)
+        webauth.deny_session(session_id, LINK_KEY)
     elif case == "approved":
-        webauth.submit_payload(session_id, SESSION_KEY, wrapped_payload())
+        webauth.submit_payload(session_id, LINK_KEY, wrapped_payload())
     elif case == "wrong key":
         pin = _pin(session_id, "cd" * 32)
 
@@ -980,13 +984,13 @@ def test_personal_and_service_account_tokens_share_the_device_record(
     browser, account, key
 ):
     first, _ = _open(key)
-    second, _ = _open(key, session_key="cd" * 32)
+    second, _ = _open(key, session_key=OTHER_SESSION_KEY)
 
     _create_user_token(browser, account, **_pin(first))
     _graphql(
         browser,
         CREATE_SERVICE_ACCOUNT_TOKEN,
-        _service_account_token_variables(account, **_pin(second, "cd" * 32)),
+        _service_account_token_variables(account, **_pin(second, OTHER_LINK_KEY)),
     )
 
     device = Device.objects.get()

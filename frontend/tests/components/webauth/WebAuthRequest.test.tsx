@@ -4,6 +4,7 @@ import { useQuery } from '@apollo/client'
 import { handleSignout } from '@/apollo/client'
 import { WebAuthRequest } from '@/components/webauth/WebAuthRequest'
 import { organisationContext } from '@/contexts/organisationContext'
+import { VECTOR_LINK_KEY, newLoginKeyPair, vectorKeyPair } from '../../helpers/webAuthXWing'
 
 jest.mock('@/graphql/queries/webauth/getWebAuthSession.gql', () => ({
   GetWebAuthSession: 'GetWebAuthSession',
@@ -36,13 +37,16 @@ jest.mock('@/components/webauth/WebAuthApproval', () => ({
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
-const KEY = '9b2e4c61f0a87d35e2c94b1076af3d58c41e7b920d6fa3158e04c7b2916d5fa0'
-const link = { sessionId: SESSION_ID, publicKey: KEY }
+// The link carries the hash of the request's key. The key itself comes with the request.
+const KEY = VECTOR_LINK_KEY
+const link = { sessionId: SESSION_ID, linkKey: KEY }
+let sessionKey = ''
 const LOGIN = `/login?callbackUrl=${encodeURIComponent(`/webauth/v2/${SESSION_ID}/${KEY}`)}`
 
 const organisation: any = { id: 'org-1', name: 'acme', memberId: 'member-1', keyring: 'wrapped' }
 const session = (extra: Record<string, unknown> = {}) => ({
   id: SESSION_ID,
+  publicKey: sessionKey,
   status: 'pending',
   expiresAt: new Date(Date.now() + 600000).toISOString(),
   ...extra,
@@ -53,6 +57,10 @@ describe('a CLI login link', () => {
   let container: HTMLDivElement
   let root: Root
   let refetch: jest.Mock
+
+  beforeAll(async () => {
+    sessionKey = (await vectorKeyPair()).publicKey
+  })
 
   beforeEach(() => {
     container = document.createElement('div')
@@ -86,7 +94,8 @@ describe('a CLI login link', () => {
           <WebAuthRequest link={link} />
         </organisationContext.Provider>
       )
-      await Promise.resolve()
+      // The page checks the request's key against the link before it shows the form
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve()
     })
   }
 
@@ -98,16 +107,60 @@ describe('a CLI login link', () => {
       (item) => item.textContent?.trim() === label
     ) as HTMLButtonElement
 
-  test('loads the request by its id, from the network', async () => {
+  test('loads the request by its id and link key, from the network', async () => {
     answer({ data: { webAuthSession: session() } })
     await mount()
     expect(useQuery).toHaveBeenCalledWith(
       'GetWebAuthSession',
       expect.objectContaining({
-        variables: { sessionId: SESSION_ID },
+        variables: { sessionId: SESSION_ID, linkKey: KEY },
         fetchPolicy: 'network-only',
       })
     )
+  })
+
+  describe("the request's key", () => {
+    test('the form is given the key the link stands for', async () => {
+      answer({ data: { webAuthSession: session() } })
+      await mount()
+      expect(approval()).toBeTruthy()
+      expect(mockApproval.props.session.publicKey).toBe(sessionKey)
+    })
+
+    test('a request whose key is not the one in the link is not shown', async () => {
+      const swapped = await newLoginKeyPair()
+      answer({ data: { webAuthSession: session({ publicKey: swapped.publicKey }) } })
+      await mount()
+      expect(text()).toContain('This link is not valid')
+      expect(approval()).toBeNull()
+    })
+
+    test.each([
+      ['no key', null],
+      ['an empty key', ''],
+      ['the link key in place of the key', KEY],
+      ['a key cut short', 'ab'.repeat(1215)],
+    ])('a request with %s is not shown', async (_name, publicKey) => {
+      answer({ data: { webAuthSession: session({ publicKey }) } })
+      await mount()
+      expect(text()).toContain('This link is not valid')
+      expect(approval()).toBeNull()
+    })
+
+    test('a link key the backend refuses is not a valid link', async () => {
+      answer({
+        error: {
+          graphQLErrors: [
+            { message: 'This link is not valid.', extensions: { code: 'WEBAUTH_LINK_INVALID' } },
+          ],
+        },
+      })
+      await mount()
+      expect(text()).toContain('This link is not valid')
+      expect(text()).not.toContain('could not be loaded')
+      expect(approval()).toBeNull()
+      expect(handleSignout).not.toHaveBeenCalled()
+    })
   })
 
   test('a pending request shows the approval form', async () => {

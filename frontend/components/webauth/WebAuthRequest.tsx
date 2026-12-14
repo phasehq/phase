@@ -11,11 +11,14 @@ import { WebAuthDone, WebAuthEndState, WebAuthOutcome } from '@/components/webau
 import { organisationContext } from '@/contexts/organisationContext'
 import { GetWebAuthSession } from '@/graphql/queries/webauth/getWebAuthSession.gql'
 import {
+  WEBAUTH_ERROR_CODES,
   WebAuthLink,
   WebAuthRefusal,
   WebAuthRequestState,
+  isLinksSessionKey,
   isSignedOutError,
   loginPathFor,
+  webAuthErrorCode,
   webAuthLinkPath,
   webAuthRequestState,
 } from '@/utils/webAuthV2'
@@ -44,7 +47,7 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
     error,
     refetch,
   } = useQuery<GetWebAuthSessionQuery, GetWebAuthSessionQueryVariables>(GetWebAuthSession, {
-    variables: { sessionId: link.sessionId },
+    variables: { sessionId: link.sessionId, linkKey: link.linkKey },
     fetchPolicy: 'network-only',
     // The page shows a failed load itself
     context: { suppressGlobalErrorToast: true },
@@ -52,6 +55,25 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
 
   // A later look that fails keeps what the last good one found
   const data = latest ?? previousData
+
+  // The backend hands over the request's key. The page trusts only its link, so the key must
+  // be the one the link stands for before anything is shown or sealed.
+  const sessionKey = data?.webAuthSession?.publicKey
+  const [keyIsTheLinks, setKeyIsTheLinks] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!data?.webAuthSession) return
+    let current = true
+    isLinksSessionKey(sessionKey, link)
+      .then((matches) => {
+        if (current) setKeyIsTheLinks(matches)
+      })
+      .catch(() => {
+        if (current) setKeyIsTheLinks(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [data?.webAuthSession, sessionKey, link])
 
   // A session that has ended sends the user to sign in and back to this link. The session
   // cookie can outlive the session, so the page loads and its first request is what fails.
@@ -95,6 +117,9 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
   if (ended) return <WebAuthEndState state={ended} />
   if (signedOut || (error && isSignedOutError(error))) return <Loading />
   if (!organisations || organisations.length === 0) return <Loading />
+  // The link key is not this request's: the backend shows the request to no one else
+  if (error && webAuthErrorCode(error) === WEBAUTH_ERROR_CODES.linkInvalid)
+    return <WebAuthEndState state="invalid" />
   if (!data) {
     return error ? (
       <WebAuthEndState state="failed" retry={() => void refetch().catch(() => {})} />
@@ -106,6 +131,8 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
   const state = webAuthRequestState(data.webAuthSession)
   if (state !== 'pending' || !data.webAuthSession)
     return <WebAuthEndState state={state === 'pending' ? 'expired' : state} />
+  if (keyIsTheLinks === null) return <Loading />
+  if (!keyIsTheLinks) return <WebAuthEndState state="invalid" />
 
   return (
     <WebAuthApproval

@@ -1,12 +1,13 @@
 import _sodium from 'libsodium-wrappers-sumo'
 import { isSafeRedirectPath } from '@/utils/auth'
-import { decryptAsymmetric, encryptAsymmetric } from '@/utils/crypto'
+import { encryptAsymmetric } from '@/utils/crypto'
 import {
   WEBAUTH_DEFAULT_LIFETIME,
   WEBAUTH_ERROR_CODES,
   WEBAUTH_MAX_LIFETIME,
   WEBAUTH_MIN_LIFETIME,
   WEBAUTH_PAYLOAD_MAX_BYTES,
+  WEBAUTH_SEAL_PREFIX,
   WEBAUTH_TOKEN_KINDS,
   accountInitPathFor,
   buildWebAuthPayload,
@@ -18,6 +19,7 @@ import {
   formatWebAuthExpiryDate,
   initialTokenKind,
   initialWebAuthExpiry,
+  isLinksSessionKey,
   isRefusedByBackend,
   isRequestableLifetime,
   isSignedOutError,
@@ -27,6 +29,7 @@ import {
   ownServiceAccountHandler,
   parseWebAuthLink,
   refusalMessage,
+  sealForLogin,
   serviceAccountTokenRoute,
   shouldSaveWebAuthExpiry,
   summariseWebAuthExpiry,
@@ -40,17 +43,28 @@ import {
   webAuthExpiryTimestamp,
   webAuthLinkPath,
   webAuthRefusal,
+  webAuthSealContext,
   webAuthRequestState,
 } from '@/utils/webAuthV2'
+import {
+  SEALED_BY_THE_CLI,
+  VECTOR_LINK_KEY,
+  VECTOR_SESSION_ID,
+  VECTOR_VERIFICATION_CODE,
+  newLoginKeyPair,
+  openSealedForLogin,
+  vectorKeyPair,
+} from '../helpers/webAuthXWing'
 
 const SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
-const KEY = '9b2e4c61f0a87d35e2c94b1076af3d58c41e7b920d6fa3158e04c7b2916d5fa0'
+// A link key: the BLAKE2b-256 hash of the CLI's one-time key
+const KEY = VECTOR_LINK_KEY
 
 const DAY = 86400
 
 describe('parseWebAuthLink', () => {
-  test('reads a request id followed by a key', () => {
-    expect(parseWebAuthLink([SESSION_ID, KEY])).toEqual({ sessionId: SESSION_ID, publicKey: KEY })
+  test('reads a request id followed by a link key', () => {
+    expect(parseWebAuthLink([SESSION_ID, KEY])).toEqual({ sessionId: SESSION_ID, linkKey: KEY })
   })
 
   test('keeps the case of the request id', () => {
@@ -93,7 +107,7 @@ describe('parseWebAuthLink', () => {
 })
 
 describe('paths', () => {
-  const link = { sessionId: SESSION_ID, publicKey: KEY }
+  const link = { sessionId: SESSION_ID, linkKey: KEY }
 
   test('the link path is the path the CLI printed', () => {
     expect(webAuthLinkPath(link)).toBe(`/webauth/v2/${SESSION_ID}/${KEY}`)
@@ -102,7 +116,7 @@ describe('paths', () => {
   test('the link path is one the Console will return to after sign-in', () => {
     expect(isSafeRedirectPath(webAuthLinkPath(link))).toBe(true)
     expect(
-      isSafeRedirectPath(webAuthLinkPath({ sessionId: 'a-_b'.repeat(5) + 'AQ', publicKey: KEY }))
+      isSafeRedirectPath(webAuthLinkPath({ sessionId: 'a-_b'.repeat(5) + 'AQ', linkKey: KEY }))
     ).toBe(true)
   })
 
@@ -124,12 +138,18 @@ describe('paths', () => {
 })
 
 describe('verificationCode', () => {
-  test('matches the vector shared with the CLI', async () => {
-    expect(await verificationCode(KEY)).toBe('BFF9-BFFF')
+  test('matches the vector shared with the CLI and the backend', async () => {
+    expect(await verificationCode(VECTOR_LINK_KEY)).toBe(VECTOR_VERIFICATION_CODE)
   })
 
-  test('matches SHA-256 of 32 zero bytes', async () => {
-    expect(await verificationCode('0'.repeat(64))).toBe('6668-7AAD')
+  test('is BLAKE2b-256 of the 32 link key bytes, not SHA-256', async () => {
+    await _sodium.ready
+    const zeros = new Uint8Array(32)
+    const blake = _sodium.to_hex(_sodium.crypto_generichash(32, zeros, null)).toUpperCase()
+    const code = await verificationCode('0'.repeat(64))
+    expect(code).toBe(`${blake.slice(0, 4)}-${blake.slice(4, 8)}`)
+    // The code of the login before this one, which hashed with SHA-256
+    expect(code).not.toBe('6668-7AAD')
   })
 
   test('is eight upper-case hex digits in two groups', async () => {
@@ -142,9 +162,11 @@ describe('verificationCode', () => {
     )
   })
 
-  test('refuses anything that is not a session key', async () => {
+  test('refuses anything that is not a link key', async () => {
     await expect(verificationCode(KEY.slice(0, 62))).rejects.toThrow()
     await expect(verificationCode(KEY.toUpperCase())).rejects.toThrow()
+    // The request's own key is not what the code is made from
+    await expect(verificationCode((await vectorKeyPair()).publicKey)).rejects.toThrow()
   })
 
   test('does not need crypto.subtle, which plain HTTP lacks', async () => {
@@ -152,7 +174,7 @@ describe('verificationCode', () => {
     if (globalThis.crypto)
       Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
     try {
-      expect(await verificationCode(KEY)).toBe('BFF9-BFFF')
+      expect(await verificationCode(KEY)).toBe(VECTOR_VERIFICATION_CODE)
     } finally {
       if (globalThis.crypto) {
         if (subtle) Object.defineProperty(globalThis.crypto, 'subtle', subtle)
@@ -622,7 +644,7 @@ describe('the resulting date', () => {
 })
 
 describe('buildWebAuthPayload', () => {
-  const sealed = (tail = 'AAAA') => `ph:v1:${'a'.repeat(64)}:${tail}`
+  const sealed = (tail = 'AAAA') => `ph:xw1:${tail}`
 
   test('holds the sealed token, the sealed email, the pin and the lifetime', () => {
     const wrapped = buildWebAuthPayload({
@@ -667,6 +689,16 @@ describe('buildWebAuthPayload', () => {
     expect(() => buildWebAuthPayload({ pss: '', pinned: false, lifetime: 0 })).toThrow()
   })
 
+  test('refuses a value sealed the way the login before this one sealed', async () => {
+    await _sodium.ready
+    const earlier = _sodium.to_hex(_sodium.crypto_kx_keypair().publicKey)
+    const sealedTheEarlierWay = await encryptAsymmetric('pss_user:v1:abc', earlier)
+    expect(sealedTheEarlierWay.startsWith('ph:v1:')).toBe(true)
+    expect(() =>
+      buildWebAuthPayload({ pss: sealedTheEarlierWay, pinned: false, lifetime: 0 })
+    ).toThrow()
+  })
+
   test('refuses a lifetime the backend would refuse', () => {
     for (const lifetime of [59, -1, 1.5, WEBAUTH_MAX_LIFETIME + 1, NaN])
       expect(() => buildWebAuthPayload({ pss: sealed(), pinned: false, lifetime })).toThrow()
@@ -680,15 +712,14 @@ describe('buildWebAuthPayload', () => {
   })
 
   test('accepts what the sealing helper makes, and the CLI can open it', async () => {
-    await _sodium.ready
-    const cli = _sodium.crypto_kx_keypair()
-    const publicKey = _sodium.to_hex(cli.publicKey)
-    const privateKey = _sodium.to_hex(cli.privateKey)
-    const token = `pss_user:v1:${'1'.repeat(64)}:${'2'.repeat(64)}:${'3'.repeat(64)}:${'4'.repeat(64)}`
+    const cli = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    // The longest token there is: an Agent's, with its keys
+    const token = `pss_agent:v1:${'1'.repeat(64)}:${'2'.repeat(64)}:${'3'.repeat(64)}:${'4'.repeat(64)}`
 
     const wrapped = buildWebAuthPayload({
-      pss: await encryptAsymmetric(token, publicKey),
-      email: await encryptAsymmetric('nimish@example.com', publicKey),
+      pss: await sealForLogin(token, cli.publicKey, link, 'pss'),
+      email: await sealForLogin(`${'n'.repeat(242)}@example.com`, cli.publicKey, link, 'email'),
       pinned: true,
       lifetime: 86400,
     })
@@ -696,8 +727,157 @@ describe('buildWebAuthPayload', () => {
     expect(wrapped).not.toContain(token)
 
     const parsed = JSON.parse(wrapped)
-    expect(await decryptAsymmetric(parsed.pss, privateKey, publicKey)).toBe(token)
-    expect(await decryptAsymmetric(parsed.email, privateKey, publicKey)).toBe('nimish@example.com')
+    expect(await openSealedForLogin(parsed.pss, cli.privateKey, SESSION_ID, 'pss')).toBe(token)
+    expect(await openSealedForLogin(parsed.email, cli.privateKey, SESSION_ID, 'email')).toBe(
+      `${'n'.repeat(242)}@example.com`
+    )
+  })
+})
+
+describe("the request's key", () => {
+  test('the vector key hashes to the vector link key', async () => {
+    const cli = await vectorKeyPair()
+    expect(cli.publicKey).toHaveLength(2432)
+    // The first bytes of the key in libsodium's own test
+    expect(cli.publicKey.startsWith('6f54098a0a0e641146614b6960ba60d8')).toBe(true)
+    expect(cli.linkKey).toBe(VECTOR_LINK_KEY)
+    expect(
+      await isLinksSessionKey(cli.publicKey, { sessionId: SESSION_ID, linkKey: VECTOR_LINK_KEY })
+    ).toBe(true)
+  })
+
+  test("a key the link does not stand for is not the link's key", async () => {
+    const cli = await vectorKeyPair()
+    const other = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+
+    expect(await isLinksSessionKey(other.publicKey, link)).toBe(false)
+    // One character of the key changed
+    const changed = cli.publicKey.slice(0, -1) + (cli.publicKey.endsWith('0') ? '1' : '0')
+    expect(await isLinksSessionKey(changed, link)).toBe(false)
+    for (const notAKey of [
+      null,
+      undefined,
+      '',
+      cli.linkKey,
+      cli.publicKey.slice(2),
+      cli.publicKey.toUpperCase(),
+      cli.publicKey + 'ab',
+    ])
+      expect(await isLinksSessionKey(notAKey, link)).toBe(false)
+  })
+})
+
+describe('sealForLogin', () => {
+  const token = `pss_user:v1:${'1'.repeat(64)}:${'2'.repeat(64)}:${'3'.repeat(64)}:${'4'.repeat(64)}`
+
+  test('says what a value is for: the purpose, the request and the field', () => {
+    expect(webAuthSealContext(SESSION_ID, 'pss')).toBe(`phase-webauth-seal-v1\n${SESSION_ID}\npss`)
+    expect(webAuthSealContext(SESSION_ID, 'email')).toBe(
+      `phase-webauth-seal-v1\n${SESSION_ID}\nemail`
+    )
+  })
+
+  test('makes ph:xw1: and an X-Wing ciphertext, a nonce and a box', async () => {
+    const cli = await newLoginKeyPair()
+    const sealed = await sealForLogin(
+      token,
+      cli.publicKey,
+      { sessionId: SESSION_ID, linkKey: cli.linkKey },
+      'pss'
+    )
+
+    expect(sealed.startsWith(WEBAUTH_SEAL_PREFIX)).toBe(true)
+    expect(WEBAUTH_SEAL_PREFIX).toBe('ph:xw1:')
+    const raw = _sodium.from_base64(sealed.slice(7), _sodium.base64_variants.ORIGINAL)
+    expect(_sodium.crypto_kem_primitive()).toBe('xwing')
+    expect(_sodium.crypto_kem_CIPHERTEXTBYTES).toBe(1120)
+    expect(raw.length).toBe(1120 + 24 + token.length + 16)
+    expect(sealed).not.toContain(token)
+  })
+
+  test('only the key it was sealed to opens it', async () => {
+    const cli = await newLoginKeyPair()
+    const other = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    const sealed = await sealForLogin(token, cli.publicKey, link, 'pss')
+
+    expect(await openSealedForLogin(sealed, cli.privateKey, SESSION_ID, 'pss')).toBe(token)
+    await expect(openSealedForLogin(sealed, other.privateKey, SESSION_ID, 'pss')).rejects.toThrow()
+  })
+
+  test('a value opens only for the request and the field it was sealed for', async () => {
+    const cli = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    const sealed = await sealForLogin(token, cli.publicKey, link, 'pss')
+
+    await expect(openSealedForLogin(sealed, cli.privateKey, SESSION_ID, 'email')).rejects.toThrow()
+    await expect(
+      openSealedForLogin(sealed, cli.privateKey, 'Aa1bB2cC3dD4eE5fF6gG7h', 'pss')
+    ).rejects.toThrow()
+  })
+
+  test('a changed value does not open', async () => {
+    const cli = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    const sealed = await sealForLogin(token, cli.publicKey, link, 'pss')
+    const raw = _sodium.from_base64(sealed.slice(7), _sodium.base64_variants.ORIGINAL)
+
+    // One bit in the ML-KEM part, the X25519 part, the nonce and the box
+    for (const at of [10, 1100, 1130, raw.length - 1]) {
+      const changed = raw.slice()
+      changed[at] ^= 1
+      const again = 'ph:xw1:' + _sodium.to_base64(changed, _sodium.base64_variants.ORIGINAL)
+      await expect(openSealedForLogin(again, cli.privateKey, SESSION_ID, 'pss')).rejects.toThrow()
+    }
+  })
+
+  test('sealing twice gives two different values', async () => {
+    const cli = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    expect(await sealForLogin(token, cli.publicKey, link, 'pss')).not.toBe(
+      await sealForLogin(token, cli.publicKey, link, 'pss')
+    )
+  })
+
+  test('seals nothing to a key the link does not stand for', async () => {
+    const cli = await newLoginKeyPair()
+    const swapped = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+
+    // A backend that handed over another key, or one that is no key at all
+    await expect(sealForLogin(token, swapped.publicKey, link, 'pss')).rejects.toThrow(
+      'not the one in the link'
+    )
+    await expect(sealForLogin(token, '', link, 'pss')).rejects.toThrow('not the one in the link')
+    await expect(sealForLogin(token, cli.linkKey, link, 'pss')).rejects.toThrow(
+      'not the one in the link'
+    )
+  })
+
+  test("opens what the CLI's own Go code sealed to the vector key", async () => {
+    const cli = await vectorKeyPair()
+
+    expect(
+      await openSealedForLogin(
+        SEALED_BY_THE_CLI.pss.sealed,
+        cli.privateKey,
+        VECTOR_SESSION_ID,
+        'pss'
+      )
+    ).toBe(SEALED_BY_THE_CLI.pss.plaintext)
+    expect(
+      await openSealedForLogin(
+        SEALED_BY_THE_CLI.email.sealed,
+        cli.privateKey,
+        VECTOR_SESSION_ID,
+        'email'
+      )
+    ).toBe(SEALED_BY_THE_CLI.email.plaintext)
+    // Each was sealed for its own field
+    await expect(
+      openSealedForLogin(SEALED_BY_THE_CLI.pss.sealed, cli.privateKey, VECTOR_SESSION_ID, 'email')
+    ).rejects.toThrow()
   })
 })
 

@@ -620,9 +620,12 @@ class Query(graphene.ObjectType):
         EnvironmentTokenType, environment_id=graphene.ID()
     )
     user_tokens = graphene.List(UserTokenType, organisation_id=graphene.ID())
-    # A CLI login request waiting for approval. Null when unknown or expired.
+    # A CLI login request waiting for approval, for someone who holds its
+    # link. Null when unknown or expired.
     web_auth_session = graphene.Field(
-        WebAuthSessionType, session_id=graphene.ID(required=True)
+        WebAuthSessionType,
+        session_id=graphene.ID(required=True),
+        link_key=graphene.String(required=True),
     )
     # The organisation the signed-in user last made a token in, for the
     # approval page to open on. Null when they have made none.

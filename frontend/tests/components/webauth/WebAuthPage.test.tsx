@@ -57,10 +57,10 @@ describe('/webauth/v2', () => {
     expect(mockNavbar).toHaveBeenCalledWith({ userMenu: false })
   })
 
-  test('a request id and a key open the request', async () => {
+  test('a request id and a link key open the request', async () => {
     await open([SESSION_ID, KEY])
     expect(container.querySelector('[data-testid="request"]')).toBeTruthy()
-    expect(mockRequest).toHaveBeenCalledWith({ link: { sessionId: SESSION_ID, publicKey: KEY } })
+    expect(mockRequest).toHaveBeenCalledWith({ link: { sessionId: SESSION_ID, linkKey: KEY } })
     expect(container.textContent).not.toContain('This link is not valid')
   })
 

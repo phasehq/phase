@@ -3,6 +3,7 @@ in the sealed token, and denying. These run against the schema with the
 configured middleware and need no database; pinning a token to a device is in
 `test_webauth_device_pin.py`."""
 
+import base64
 import json
 import time
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from graphql import GraphQLNonNull
 from api.utils import webauth
 from backend.schema import schema
 from tests.webauth_fixtures import (
+    LINK_KEY,
     SESSION_KEY,
     DeviceKey,
     client_body,
@@ -36,9 +38,9 @@ PAYLOAD_NOT_VALID = "The sealed token is not in the expected form."
 UNAVAILABLE = "Login requests are unavailable right now. Try again shortly."
 
 SESSION_QUERY = """
-query Session($id: ID!) {
-  webAuthSession(sessionId: $id) {
-    id requestedType tokenName requestedLifetime ipAddress sameAddress status
+query Session($id: ID!, $key: String!) {
+  webAuthSession(sessionId: $id, linkKey: $key) {
+    id publicKey requestedType tokenName requestedLifetime ipAddress sameAddress status
     createdAt expiresAt
     client {
       cliVersion os osVersion arch kind model chip modelId hostname user
@@ -51,13 +53,13 @@ query Session($id: ID!) {
 
 SUBMIT = """
 mutation Submit($id: ID!, $payload: String!, $key: String!) {
-  submitWebAuthToken(sessionId: $id, wrappedPayload: $payload, cliPublicKey: $key) { ok }
+  submitWebAuthToken(sessionId: $id, wrappedPayload: $payload, linkKey: $key) { ok }
 }
 """
 
 DENY = """
 mutation Deny($id: ID!, $key: String!) {
-  denyWebAuthSession(sessionId: $id, cliPublicKey: $key) { ok }
+  denyWebAuthSession(sessionId: $id, linkKey: $key) { ok }
 }
 """
 
@@ -96,13 +98,13 @@ def _open(device_key=None, ip="203.0.113.7", **overrides):
     return session["id"], poll_secret
 
 
-def _session(session_id, **kwargs):
-    result = _execute(SESSION_QUERY, {"id": session_id}, **kwargs)
+def _session(session_id, key=LINK_KEY, **kwargs):
+    result = _execute(SESSION_QUERY, {"id": session_id, "key": key}, **kwargs)
     assert result.errors is None, result.errors
     return result.data["webAuthSession"]
 
 
-def _submit(session_id, payload=None, key=SESSION_KEY, **kwargs):
+def _submit(session_id, payload=None, key=LINK_KEY, **kwargs):
     return _execute(
         SUBMIT,
         {
@@ -114,7 +116,7 @@ def _submit(session_id, payload=None, key=SESSION_KEY, **kwargs):
     )
 
 
-def _deny(session_id, key=SESSION_KEY, **kwargs):
+def _deny(session_id, key=LINK_KEY, **kwargs):
     return _execute(DENY, {"id": session_id, "key": key}, **kwargs)
 
 
@@ -154,6 +156,7 @@ def _arguments(field_name, root="mutation_type"):
 def test_the_session_type_matches_the_contract():
     assert _fields("WebAuthSessionType") == {
         "id": "ID",
+        "publicKey": "String",
         "requestedType": "String",
         "tokenName": "String",
         "requestedLifetime": "Int",
@@ -194,9 +197,10 @@ def test_the_session_type_matches_the_contract():
     }
 
 
-def test_the_session_type_never_carries_a_key_a_secret_or_the_sealed_token():
-    """The page must take the key from its link, and the sealed token goes to
-    the CLI alone."""
+def test_the_session_type_carries_the_public_key_and_nothing_secret():
+    """The request's public key is the only key the page is handed, to check
+    against its link. The link key, the poll secret and the sealed token are
+    never fields: the sealed token goes to the CLI alone."""
     for type_name in (
         "WebAuthSessionType",
         "WebAuthSessionDeviceType",
@@ -205,9 +209,13 @@ def test_the_session_type_never_carries_a_key_a_secret_or_the_sealed_token():
     ):
         for name in _fields(type_name):
             lowered = name.lower()
-            assert "key" not in lowered or name == "keyKind", (type_name, name)
+            assert "key" not in lowered or name in ("keyKind", "publicKey"), (
+                type_name,
+                name,
+            )
             assert "secret" not in lowered and "payload" not in lowered
             assert "wrapped" not in lowered and "digest" not in lowered
+            assert "link" not in lowered
 
 
 def test_the_device_type_matches_the_contract():
@@ -228,18 +236,21 @@ def test_the_device_type_matches_the_contract():
 
 
 def test_the_query_and_mutations_match_the_contract():
-    assert _arguments("webAuthSession", "query_type") == {"sessionId": "ID!"}
+    assert _arguments("webAuthSession", "query_type") == {
+        "sessionId": "ID!",
+        "linkKey": "String!",
+    }
     query = schema.graphql_schema.query_type.fields["webAuthSession"]
     assert str(query.type) == "WebAuthSessionType"
 
     assert _arguments("submitWebAuthToken") == {
         "sessionId": "ID!",
         "wrappedPayload": "String!",
-        "cliPublicKey": "String!",
+        "linkKey": "String!",
     }
     assert _arguments("denyWebAuthSession") == {
         "sessionId": "ID!",
-        "cliPublicKey": "String!",
+        "linkKey": "String!",
     }
     assert _fields("SubmitWebAuthTokenMutation") == {"ok": "Boolean"}
     assert _fields("DenyWebAuthSessionMutation") == {"ok": "Boolean"}
@@ -278,6 +289,10 @@ def test_a_pending_request_shows_what_the_cli_sent(clock):
     session = _session(session_id)
 
     assert session["id"] == session_id
+    # The key the page seals to, which it checks against the hash in its link.
+    assert session["publicKey"] == SESSION_KEY
+    assert webauth.link_key_for(session["publicKey"]) == LINK_KEY
+    assert LINK_KEY not in json.dumps(session)
     assert session["requestedType"] == "personal"
     assert session["tokenName"] == "nimish@Nimishs-MacBook-Pro"
     assert session["requestedLifetime"] == 2592000
@@ -383,7 +398,9 @@ def test_the_browser_address_is_the_one_the_proxy_reports():
 def test_the_session_query_needs_a_signed_in_user():
     session_id, _ = _open()
 
-    result = _execute(SESSION_QUERY, {"id": session_id}, user=SIGNED_OUT)
+    result = _execute(
+        SESSION_QUERY, {"id": session_id, "key": LINK_KEY}, user=SIGNED_OUT
+    )
 
     assert result.errors[0].message == "Authentication required"
     assert result.data == {"webAuthSession": None}
@@ -393,7 +410,11 @@ def test_the_session_query_checks_sign_in_without_the_middleware_too():
     session_id, _ = _open()
     request = SimpleNamespace(user=SIGNED_OUT, META={})
 
-    result = schema.execute(SESSION_QUERY, variable_values={"id": session_id}, context_value=request)
+    result = schema.execute(
+        SESSION_QUERY,
+        variable_values={"id": session_id, "key": LINK_KEY},
+        context_value=request,
+    )
 
     assert result.errors[0].message == "Authentication required"
 
@@ -410,7 +431,7 @@ def test_the_page_gets_a_plain_error_when_the_cache_cannot_be_reached():
     session_id, _ = _open()
 
     with patch("api.utils.webauth.cache", _Unreachable()):
-        query = _execute(SESSION_QUERY, {"id": session_id})
+        query = _execute(SESSION_QUERY, {"id": session_id, "key": LINK_KEY})
         submit = _submit(session_id)
         deny = _deny(session_id)
 
@@ -442,28 +463,36 @@ def test_the_sealed_token_cannot_be_read_back_through_graphql():
 
     session = _session(session_id)
 
-    assert "ph:v1" not in json.dumps(session)
-    assert SESSION_KEY not in json.dumps(session)
+    assert "ph:xw1" not in json.dumps(session)
 
 
 @pytest.mark.parametrize(
     "key",
     [
         "cd" * 32,
-        SESSION_KEY.upper(),
-        SESSION_KEY[:-1],
-        SESSION_KEY + "ab",
-        " " + SESSION_KEY,
-        SESSION_KEY + "\n",
+        LINK_KEY.upper(),
+        LINK_KEY[:-1],
+        LINK_KEY + "ab",
+        " " + LINK_KEY,
+        LINK_KEY + "\n",
         "",
         "é" * 64,
+        # The request's key itself is not its link key.
+        SESSION_KEY,
+        SESSION_KEY[:64],
     ],
 )
-def test_a_key_that_is_not_the_requests_key_is_refused(key):
+def test_a_key_that_is_not_the_requests_link_key_is_refused(key):
     session_id, poll_secret = _open()
 
     _error(_submit(session_id, key=key), LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
     _error(_deny(session_id, key=key), LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
+    # Nor is the request shown: its key is handed only to someone who holds
+    # the link.
+    shown = _execute(SESSION_QUERY, {"id": session_id, "key": key})
+    _error(shown, LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
+    assert shown.data == {"webAuthSession": None}
+    assert SESSION_KEY not in json.dumps(shown.formatted)
 
     assert _poll(session_id, poll_secret) == ("pending", None)
 
@@ -475,7 +504,7 @@ def test_the_key_is_compared_in_constant_time():
         result = _submit(session_id)
 
     _error(result, LINK_NOT_VALID, "WEBAUTH_LINK_INVALID")
-    compare.assert_called_once_with(SESSION_KEY, SESSION_KEY)
+    compare.assert_called_once_with(LINK_KEY, LINK_KEY)
 
 
 def test_a_request_can_be_approved_once():
@@ -621,11 +650,11 @@ def test_submit_checks_sign_in_without_the_middleware_too():
 
     result = schema.execute(
         SUBMIT,
-        variable_values={"id": session_id, "payload": wrapped_payload(), "key": SESSION_KEY},
+        variable_values={"id": session_id, "payload": wrapped_payload(), "key": LINK_KEY},
         context_value=request,
     )
     denied = schema.execute(
-        DENY, variable_values={"id": session_id, "key": SESSION_KEY}, context_value=request
+        DENY, variable_values={"id": session_id, "key": LINK_KEY}, context_value=request
     )
 
     assert result.errors[0].message == "Authentication required"
@@ -647,8 +676,9 @@ def test_submit_checks_sign_in_without_the_middleware_too():
         {"pss": sealed(), "lifetime": 86400},
         {"pss": sealed(), "lifetime": 315360000},
         {"pss": sealed("A"), "email": sealed("F")},
-        {"pss": sealed(body=b"x")},
-        {"pss": sealed(body=b"xy")},
+        # The smallest there can be: the box of an empty value is its tag.
+        {"pss": sealed(body=b"t" * 16)},
+        {"pss": sealed(body=b"t" * 17)},
     ],
 )
 def test_a_payload_in_the_expected_form_is_accepted(payload):
@@ -675,12 +705,14 @@ def test_a_payload_in_the_expected_form_is_accepted(payload):
         json.dumps({"pss": [sealed()]}),
         json.dumps({"pss": "plain token"}),
         json.dumps({"pss": "pss_user:v1:abc"}),
-        json.dumps({"pss": "ph:v2:" + "a" * 64 + ":Zm9v"}),
-        json.dumps({"pss": "ph:v1:" + "a" * 63 + ":Zm9v"}),
-        json.dumps({"pss": "ph:v1:" + "g" * 64 + ":Zm9v"}),
-        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":"}),
-        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":not base64!"}),
-        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":Zm9"}),
+        # How the earlier login sealed: to an X25519 key.
+        json.dumps({"pss": "ph:v1:" + "a" * 64 + ":Zm9v"}),
+        json.dumps({"pss": "ph:xw2:" + sealed()[len("ph:xw1:") :]}),
+        json.dumps({"pss": "ph:xw1:"}),
+        json.dumps({"pss": "ph:xw1:not base64!"}),
+        json.dumps({"pss": sealed()[:-1]}),
+        # One byte short of an X-Wing ciphertext, a nonce and a tag.
+        json.dumps({"pss": "ph:xw1:" + base64.b64encode(b"a" * 1159).decode()}),
         json.dumps({"pss": sealed() + "\n"}),
         json.dumps({"pss": sealed() + ":more"}),
         json.dumps({"pss": " " + sealed()}),
@@ -696,7 +728,7 @@ def test_a_payload_in_the_expected_form_is_accepted(payload):
         json.dumps({"pss": sealed(), "lifetime": "3600"}),
         json.dumps({"pss": sealed(), "lifetime": True}),
         json.dumps({"pss": sealed(), "token": "pss_user:v1:abc"}),
-        json.dumps({"pss": sealed(), "cliPublicKey": "ab" * 32}),
+        json.dumps({"pss": sealed(), "linkKey": "ab" * 32}),
         json.dumps({"pss": sealed(), "status": "complete"}),
         '{"pss": "%s", "lifetime": NaN}' % sealed(),
         "[" * 3000 + "]" * 3000,
@@ -846,9 +878,9 @@ def test_the_graphql_endpoint_refuses_a_signed_out_browser():
     session_id, poll_secret = _open()
 
     for document, variables in (
-        (SESSION_QUERY, {"id": session_id}),
-        (SUBMIT, {"id": session_id, "payload": wrapped_payload(), "key": SESSION_KEY}),
-        (DENY, {"id": session_id, "key": SESSION_KEY}),
+        (SESSION_QUERY, {"id": session_id, "key": LINK_KEY}),
+        (SUBMIT, {"id": session_id, "payload": wrapped_payload(), "key": LINK_KEY}),
+        (DENY, {"id": session_id, "key": LINK_KEY}),
     ):
         response = Client().post(
             "/graphql/",

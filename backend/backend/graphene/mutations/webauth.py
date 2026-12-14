@@ -1,13 +1,12 @@
 import graphene
 from django.db import transaction
-from graphql import GraphQLError
 
 from api.utils import webauth
-from backend.graphene.queries.webauth import require_signed_in, unavailable
-
-
-def _as_graphql_error(error):
-    return GraphQLError(str(error), extensions={"code": error.code})
+from backend.graphene.queries.webauth import (
+    as_graphql_error as _as_graphql_error,
+    require_signed_in,
+    unavailable,
+)
 
 
 def session_for_pin(pin_session_id, pin_session_key):
@@ -39,25 +38,26 @@ def create_token(model, pin_session, organisation, member, **fields):
 
 class SubmitWebAuthTokenMutation(graphene.Mutation):
     """Hand the sealed token for an approved CLI login to the backend, which
-    passes it to the CLI. The browser seals the token to the key in its link
+    passes it to the CLI. The browser seals the token to the request's key
     before this call, so the backend relays a value it cannot read.
 
-    `cliPublicKey` is that key. It must be the request's own key, so only
-    someone who holds the whole link can approve. Works once per request.
+    `linkKey` is the last part of the link: the hash of the request's key. It
+    must match, so only someone who holds the whole link can approve. Works
+    once per request.
     """
 
     class Arguments:
         session_id = graphene.ID(required=True)
         wrapped_payload = graphene.String(required=True)
-        cli_public_key = graphene.String(required=True)
+        link_key = graphene.String(required=True)
 
     ok = graphene.Boolean()
 
     @classmethod
-    def mutate(cls, root, info, session_id, wrapped_payload, cli_public_key):
+    def mutate(cls, root, info, session_id, wrapped_payload, link_key):
         require_signed_in(info)
         try:
-            webauth.submit_payload(session_id, cli_public_key, wrapped_payload)
+            webauth.submit_payload(session_id, link_key, wrapped_payload)
         except webauth.WebAuthError as error:
             raise _as_graphql_error(error)
         except Exception as error:
@@ -67,19 +67,19 @@ class SubmitWebAuthTokenMutation(graphene.Mutation):
 
 class DenyWebAuthSessionMutation(graphene.Mutation):
     """Deny a CLI login request. The CLI is told on its next poll. Works once
-    per request, and needs the key from the link like an approval does."""
+    per request, and needs the link key like an approval does."""
 
     class Arguments:
         session_id = graphene.ID(required=True)
-        cli_public_key = graphene.String(required=True)
+        link_key = graphene.String(required=True)
 
     ok = graphene.Boolean()
 
     @classmethod
-    def mutate(cls, root, info, session_id, cli_public_key):
+    def mutate(cls, root, info, session_id, link_key):
         require_signed_in(info)
         try:
-            webauth.deny_session(session_id, cli_public_key)
+            webauth.deny_session(session_id, link_key)
         except webauth.WebAuthError as error:
             raise _as_graphql_error(error)
         except Exception as error:

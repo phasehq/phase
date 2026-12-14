@@ -1,9 +1,11 @@
 /**
- * Helpers for the relayed CLI login: the approval page at `/webauth/v2/<request id>/<key>`.
+ * Helpers for the relayed CLI login: the approval page at `/webauth/v2/<request id>/<link key>`.
  *
- * The CLI opens a login request on the backend and prints a link. The request id and the CLI's
- * one-time public key are both in the link's path. That key is the only key the browser seals
- * the new token to, and it is never taken from the backend.
+ * The CLI opens a login request on the backend and prints a link. The CLI's one-time key is an
+ * X-Wing public key (ML-KEM-768 with X25519): 1216 bytes, too long for a link. So the link
+ * carries the request id and the key's BLAKE2b-256 hash, the link key. The backend hands the
+ * page the key itself, and the page seals the new token to it only after checking that it
+ * hashes to the link key. The link is the only thing the page trusts.
  */
 
 import _sodium from 'libsodium-wrappers-sumo'
@@ -18,30 +20,32 @@ export const WEBAUTH_V2_PATH = '/webauth/v2'
 export interface WebAuthLink {
   /** The request id: 16 random bytes as base64url without padding. Case-sensitive. */
   sessionId: string
-  /** The CLI's one-time X25519 public key, lowercase hex. */
-  publicKey: string
+  /** The BLAKE2b-256 hash of the CLI's one-time public key, lowercase hex. */
+  linkKey: string
 }
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{22}$/
-const SESSION_KEY = /^[0-9a-f]{64}$/
+const LINK_KEY = /^[0-9a-f]{64}$/
+/** An X-Wing public key in lowercase hex: 1216 bytes. */
+const SESSION_KEY = /^[0-9a-f]{2432}$/
 
 /**
- * Read the two path parts after `/webauth/v2`. Anything but a request id followed by a key is
- * not a link, so a link that was cut short is never sent to the backend.
+ * Read the two path parts after `/webauth/v2`. Anything but a request id followed by a link key
+ * is not a link, so a link that was cut short is never sent to the backend.
  */
 export const parseWebAuthLink = (
   parts: readonly string[] | null | undefined
 ): WebAuthLink | null => {
   if (!Array.isArray(parts) || parts.length !== 2) return null
-  const [sessionId, publicKey] = parts
-  if (typeof sessionId !== 'string' || typeof publicKey !== 'string') return null
-  if (!REQUEST_ID.test(sessionId) || !SESSION_KEY.test(publicKey)) return null
-  return { sessionId, publicKey }
+  const [sessionId, linkKey] = parts
+  if (typeof sessionId !== 'string' || typeof linkKey !== 'string') return null
+  if (!REQUEST_ID.test(sessionId) || !LINK_KEY.test(linkKey)) return null
+  return { sessionId, linkKey }
 }
 
 /** The link's own path, to come back to after signing in or setting up account keys. */
 export const webAuthLinkPath = (link: WebAuthLink) =>
-  `${WEBAUTH_V2_PATH}/${link.sessionId}/${link.publicKey}`
+  `${WEBAUTH_V2_PATH}/${link.sessionId}/${link.linkKey}`
 
 export const loginPathFor = (returnTo: string) =>
   `/login?callbackUrl=${encodeURIComponent(returnTo)}`
@@ -50,18 +54,88 @@ export const accountInitPathFor = (team: string, returnTo: string) =>
   `/${team}/account-init?callbackUrl=${encodeURIComponent(returnTo)}`
 
 /**
- * The code the user compares with their terminal: SHA-256 of the 32 raw key bytes, first 4
- * bytes, upper-case hex, shown as `XXXX-XXXX`. The CLI derives the same code from the same key.
+ * The code the user compares with their terminal: BLAKE2b-256 of the 32 link key bytes, first 4
+ * bytes, upper-case hex, shown as `XXXX-XXXX`. The CLI derives the same code from the same
+ * link key.
  *
  * libsodium, not `crypto.subtle`: the latter is missing on a self-hosted Console served over
  * plain HTTP.
  */
-export const verificationCode = async (publicKeyHex: string): Promise<string> => {
-  if (!SESSION_KEY.test(publicKeyHex)) throw new Error('Not a session key')
+export const verificationCode = async (linkKeyHex: string): Promise<string> => {
+  if (!LINK_KEY.test(linkKeyHex)) throw new Error('Not a link key')
   await _sodium.ready
-  const digest = _sodium.crypto_hash_sha256(_sodium.from_hex(publicKeyHex))
+  const digest = _sodium.crypto_generichash(32, _sodium.from_hex(linkKeyHex), null)
   const code = _sodium.to_hex(digest.slice(0, 4)).toUpperCase()
   return `${code.slice(0, 4)}-${code.slice(4)}`
+}
+
+// ---------------------------------------------------------------------------
+// The request's key, and sealing to it
+// ---------------------------------------------------------------------------
+
+/**
+ * True when `sessionKeyHex`, the key the backend handed over, is the key the link stands for:
+ * an X-Wing public key whose BLAKE2b-256 hash is the link key. The page seals to no other key.
+ */
+export const isLinksSessionKey = async (
+  sessionKeyHex: string | null | undefined,
+  link: WebAuthLink
+): Promise<boolean> => {
+  if (typeof sessionKeyHex !== 'string' || !SESSION_KEY.test(sessionKeyHex)) return false
+  await _sodium.ready
+  const hash = _sodium.crypto_generichash(32, _sodium.from_hex(sessionKeyHex), null)
+  return _sodium.to_hex(hash) === link.linkKey
+}
+
+/** Starts every value sealed to a login request's key. */
+export const WEBAUTH_SEAL_PREFIX = 'ph:xw1:'
+
+/** The two values the page seals for the CLI. */
+export type WebAuthSealedField = 'pss' | 'email'
+
+/**
+ * What one sealed value is for: one field of the answer to one login request. The CLI opens a
+ * value with the same line, so a value sealed for anything else does not open.
+ */
+export const webAuthSealContext = (sessionId: string, field: WebAuthSealedField) =>
+  `phase-webauth-seal-v1\n${sessionId}\n${field}`
+
+/**
+ * Seal one value of a login's answer so that only the CLI that opened the request can read it.
+ *
+ * X-Wing gives a fresh shared secret and the ciphertext that lets the CLI arrive at the same
+ * one. The value is then encrypted with XChaCha20-Poly1305 under BLAKE2b-256 of the context,
+ * keyed with that secret. The result is `ph:xw1:` and the base64 of
+ * `X-Wing ciphertext (1120 bytes) || nonce (24 bytes) || box`.
+ *
+ * The key is checked against the link first, here, so nothing can be sealed to a key the link
+ * does not stand for.
+ */
+export const sealForLogin = async (
+  value: string,
+  sessionKeyHex: string,
+  link: WebAuthLink,
+  field: WebAuthSealedField
+): Promise<string> => {
+  if (!(await isLinksSessionKey(sessionKeyHex, link)))
+    throw new Error("This login request's key is not the one in the link")
+  await _sodium.ready
+  const sodium = _sodium
+
+  const { ciphertext, sharedSecret } = sodium.crypto_kem_enc(sodium.from_hex(sessionKeyHex))
+  const key = sodium.crypto_generichash(32, webAuthSealContext(link.sessionId, field), sharedSecret)
+  try {
+    const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES)
+    const box = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(value, null, null, nonce, key)
+    const sealed = new Uint8Array(ciphertext.length + nonce.length + box.length)
+    sealed.set(ciphertext, 0)
+    sealed.set(nonce, ciphertext.length)
+    sealed.set(box, ciphertext.length + nonce.length)
+    return WEBAUTH_SEAL_PREFIX + sodium.to_base64(sealed, sodium.base64_variants.ORIGINAL)
+  } finally {
+    sodium.memzero(sharedSecret)
+    sodium.memzero(key)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -87,7 +161,7 @@ export type WebAuthStep = 'token' | 'submit' | 'deny'
  * without one is worked out from where the request stands afterwards.
  */
 export const WEBAUTH_ERROR_CODES = {
-  /** The key in the link is not the request's key. */
+  /** The link key is not the hash of the request's key. */
   linkInvalid: 'WEBAUTH_LINK_INVALID',
   expired: 'WEBAUTH_EXPIRED',
   denied: 'WEBAUTH_DENIED',
@@ -393,11 +467,11 @@ export const summariseWebAuthExpiry = describeWebAuthExpiry
 
 export const WEBAUTH_PAYLOAD_MAX_BYTES = 8192
 
-// The existing `ph:v1:<one-time public key hex>:<base64 ciphertext and nonce>` envelope.
-const SEALED = /^ph:v1:[0-9a-f]{64}:[A-Za-z0-9+/_=-]+$/
+// What `sealForLogin` makes: `ph:xw1:` and standard base64.
+const SEALED = /^ph:xw1:[A-Za-z0-9+/]+={0,2}$/
 
 export interface WebAuthPayload {
-  /** The whole token, sealed to the key from the link. */
+  /** The whole token, sealed to the request's key. */
   pss: string
   /** The user's email, sealed. Personal access tokens only. */
   email?: string

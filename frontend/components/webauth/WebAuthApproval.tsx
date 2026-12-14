@@ -71,7 +71,6 @@ import { agentPath } from '@/utils/agents/routes'
 import {
   OrganisationKeyring,
   decryptAsymmetric,
-  encryptAsymmetric,
   generateUserToken,
   getUserKxPrivateKey,
   getUserKxPublicKey,
@@ -102,6 +101,7 @@ import {
   describeWebAuthExpiry,
   initialTokenKind,
   initialWebAuthExpiry,
+  isLinksSessionKey,
   isNotReachedError,
   isRefusedByBackend,
   isRequestableLifetime,
@@ -109,6 +109,7 @@ import {
   organisationSignInBlock,
   ownServiceAccountHandler,
   refusalMessage,
+  sealForLogin,
   serviceAccountTokenRoute,
   shouldSaveWebAuthExpiry,
   summariseWebAuthExpiry,
@@ -556,8 +557,13 @@ export function WebAuthApproval({
     let made: MadeToken | null = null
     let step: WebAuthStep = 'token'
     try {
+      // No token is made for a request whose key is not the one the link stands for
+      if (!(await isLinksSessionKey(session.publicKey, link))) {
+        onEnded('invalid')
+        return
+      }
       const expiresAt = webAuthExpiryTimestamp(expiry.lifetime)
-      const pin = pinned ? { pinSessionId: link.sessionId, pinSessionKey: link.publicKey } : {}
+      const pin = pinned ? { pinSessionId: link.sessionId, pinSessionKey: link.linkKey } : {}
       let pss: string
       let email: string | undefined
       let signedInAs: string
@@ -652,11 +658,14 @@ export function WebAuthApproval({
         signedInAs = agent.name
       }
 
-      // Sealed to the key from the link, never to one the backend names
+      // Sealed to the request's key, which is checked against the link before anything is
+      // sealed to it: the backend cannot name another
       step = 'submit'
+      const sessionKey = session.publicKey ?? ''
       const wrappedPayload = buildWebAuthPayload({
-        pss: await encryptAsymmetric(pss, link.publicKey),
-        email: email === undefined ? undefined : await encryptAsymmetric(email, link.publicKey),
+        pss: await sealForLogin(pss, sessionKey, link, 'pss'),
+        email:
+          email === undefined ? undefined : await sealForLogin(email, sessionKey, link, 'email'),
         pinned,
         lifetime: expiry.lifetime,
       })
@@ -676,7 +685,7 @@ export function WebAuthApproval({
 
       try {
         const { data } = await submitToken({
-          variables: { sessionId: link.sessionId, wrappedPayload, cliPublicKey: link.publicKey },
+          variables: { sessionId: link.sessionId, wrappedPayload, linkKey: link.linkKey },
         })
         if (!data?.submitWebAuthToken?.ok) throw new NotDone()
       } catch (error) {
@@ -713,7 +722,7 @@ export function WebAuthApproval({
     setWorking('deny')
     try {
       const { data } = await denySession({
-        variables: { sessionId: link.sessionId, cliPublicKey: link.publicKey },
+        variables: { sessionId: link.sessionId, linkKey: link.linkKey },
       })
       if (!data?.denyWebAuthSession?.ok) throw new NotDone()
       onDone({ result: 'denied' })
@@ -799,7 +808,7 @@ export function WebAuthApproval({
             )
           )}
         </header>
-        <WebAuthDevice session={session} publicKey={link.publicKey}>
+        <WebAuthDevice session={session} linkKey={link.linkKey}>
           {session.device && organisation && (
             <div
               data-testid="webauth-pin"
