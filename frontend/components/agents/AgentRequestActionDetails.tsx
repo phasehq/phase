@@ -191,12 +191,15 @@ export function AllowDetails({
       <AwsAllowWarning serviceType={serviceType} />
       <AllowHostsWarning hosts={review.hosts} />
       <p className="text-xs text-neutral-500">
-        This is temporary
-        {review.durationSeconds ? `: asked for ${describeDuration(review.durationSeconds)}` : ''}.
-        The allow ends on its own and never changes a Block rule or the secret guard.
-        {summary && ` The Connection's rules now: ${summary}.`}
-        {review.temporaryAllows.length > 0 &&
-          ` ${review.temporaryAllows.length} temporary ${review.temporaryAllows.length === 1 ? 'allow is' : 'allows are'} in force.`}
+        {[
+          'This is temporary',
+          review.durationSeconds ? `: asked for ${describeDuration(review.durationSeconds)}` : '',
+          '. The allow ends on its own and never changes a Block rule or the secret guard.',
+          summary ? ` The Connection's rules now: ${summary}.` : '',
+          review.temporaryAllows.length > 0
+            ? ` ${review.temporaryAllows.length} temporary ${review.temporaryAllows.length === 1 ? 'allow is' : 'allows are'} in force.`
+            : '',
+        ].join('')}
       </p>
     </div>
   )

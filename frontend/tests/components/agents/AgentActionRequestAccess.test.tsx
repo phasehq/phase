@@ -8,6 +8,7 @@ import {
 } from '@/components/agents/AgentActionRequest'
 import GetAgentSettings from '@/graphql/queries/agents/getAgentSettings.gql'
 import { buttonNamed, click, field, settle, type } from './customConnectionTestKit'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   ApproveAgentRequestActionOp: 'approve',
@@ -325,6 +326,31 @@ describe('reviewing requests for access, renewals and context', () => {
       await act(async () => root.render(<AgentActionReview request={allowRequest()} />))
       expect(container.textContent).toContain('Allow DELETE /repos/acme/x')
       expect(container.textContent).toContain('This is temporary')
+    })
+
+    // Translation replaces the closing note's text nodes, which React then can't take out one by one
+    test('the request list drops an allow that ran out on a page the browser has translated', async () => {
+      const inForce = (temporaryAllows: unknown[]): AgentActionRequest => {
+        const request = allowRequest()
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          actionReview: { ...review, current: { ...review.current, temporaryAllows } },
+        }
+      }
+      const earlier = { id: 'allow-1', class: 'update', expiresAt: '2999-01-01T00:00:00Z' }
+      const note =
+        'This is temporary: asked for 1 hour. The allow ends on its own and never changes a ' +
+        "Block rule or the secret guard. The Connection's rules now: reads, creates and updates " +
+        'allowed, deletes ask.'
+      await act(async () => root.render(<AgentActionReview request={inForce([earlier])} />))
+      const closing = Array.from(container.querySelectorAll('p')).pop()!
+      expect(closing.textContent).toBe(`${note} 1 temporary allow is in force.`)
+
+      translatePage(document.body)
+      await act(async () => root.render(<AgentActionReview request={inForce([])} />))
+
+      expect(closing.textContent).toBe(note)
     })
 
     describe('on an AWS Connection', () => {
