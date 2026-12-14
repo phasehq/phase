@@ -859,6 +859,10 @@ describe('the CLI login approval form', () => {
       await mount()
       expect(named()).toBe('acme')
       expect(picker()).toBeNull()
+      // Said to be the organisation, with the member's role in it
+      const header = container.querySelector('form > header')!
+      expect(header.textContent).toContain('Organisation')
+      expect(header.textContent).toContain('Developer')
       expect(radio('Personal access token')).toBeTruthy()
     })
 
@@ -866,6 +870,9 @@ describe('the CLI login approval form', () => {
       await mount({ organisations: [acme, globex] })
       expect(named()).toBeNull()
       expect(container.querySelector('form > header')!.contains(picker())).toBe(true)
+      expect(container.querySelector('label[for="webauth-organisation"]')!.textContent).toBe(
+        'Organisation'
+      )
       expect(picker()!.value).toBe('')
       expect(picker()!.options[0].textContent).toBe('Choose an organisation')
       expect(offered()).toEqual([

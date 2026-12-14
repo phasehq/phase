@@ -5,14 +5,7 @@ import { useMutation, useQuery } from '@apollo/client'
 import { RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
 import { useRouter } from 'next/navigation'
-import {
-  FaBuilding,
-  FaCheck,
-  FaCheckCircle,
-  FaExternalLinkAlt,
-  FaPlus,
-  FaTimes,
-} from 'react-icons/fa'
+import { FaCheck, FaCheckCircle, FaExternalLinkAlt, FaPlus, FaTimes } from 'react-icons/fa'
 import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
@@ -749,36 +742,45 @@ export function WebAuthApproval({
             <h1 className="truncate text-sm font-semibold">CLI authentication</h1>
           </div>
           {showOrganisations ? (
-            <div className="w-56 shrink-0">
-              <AgentSelect
-                id="webauth-organisation"
-                size="xs"
-                value={organisation?.id ?? ''}
-                onChange={(id) => {
-                  const next = organisations.find((item) => item.id === id)
-                  if (next) setActiveOrganisation(next)
-                }}
-                placeholder="Choose an organisation"
-                disabled={working !== null}
-                options={organisations.map((item) => {
-                  const note = organisationBlockNote(item, user)
-                  return {
-                    value: item.id,
-                    label: note ? `${item.name} · ${note}` : item.name,
-                    disabled: note !== null,
-                    icon: <FaBuilding aria-hidden="true" className="size-3 text-neutral-500" />,
-                  }
-                })}
-              />
+            <div className="flex shrink-0 items-center gap-2">
+              <label htmlFor="webauth-organisation" className="text-xs text-neutral-500">
+                Organisation
+              </label>
+              <div className="w-56">
+                <AgentSelect
+                  id="webauth-organisation"
+                  size="xs"
+                  value={organisation?.id ?? ''}
+                  onChange={(id) => {
+                    const next = organisations.find((item) => item.id === id)
+                    if (next) setActiveOrganisation(next)
+                  }}
+                  placeholder="Choose an organisation"
+                  disabled={working !== null}
+                  options={organisations.map((item) => {
+                    const note = organisationBlockNote(item, user)
+                    return {
+                      value: item.id,
+                      label: note ? `${item.name} · ${note}` : item.name,
+                      disabled: note !== null,
+                      detail: item.role ? <RoleLabel role={item.role} size="xs" /> : undefined,
+                    }
+                  })}
+                />
+              </div>
             </div>
           ) : (
             organisation && (
-              <div
-                className="flex min-w-0 items-center gap-1.5 text-xs"
-                data-testid="webauth-organisation"
-              >
-                <FaBuilding aria-hidden="true" className="size-3 shrink-0 text-neutral-500" />
-                <span className="truncate font-medium">{organisation.name}</span>
+              <div className="flex min-w-0 max-w-xs items-center gap-2 text-xs">
+                <span className="shrink-0 text-neutral-500">Organisation</span>
+                <span
+                  className="min-w-0 truncate font-medium"
+                  title={organisation.name}
+                  data-testid="webauth-organisation"
+                >
+                  {organisation.name}
+                </span>
+                {organisation.role && <RoleLabel role={organisation.role} size="xs" />}
               </div>
             )
           )}

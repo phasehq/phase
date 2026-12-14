@@ -10,6 +10,8 @@ export type AgentSelectOption = {
   label: ReactNode
   disabled?: boolean
   icon?: ReactNode
+  /** Shown after the label, in the list and once chosen, such as a role */
+  detail?: ReactNode
   separatorBefore?: boolean
 }
 
@@ -49,7 +51,7 @@ export function AgentSelect({
                 : 'cursor-pointer hover:bg-zinc-200 dark:hover:bg-zinc-700'
             )}
           >
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="flex min-w-0 flex-1 items-center gap-2">
               {selectedOption?.icon && <span className="shrink-0">{selectedOption.icon}</span>}
               <span
                 className={clsx(
@@ -60,6 +62,9 @@ export function AgentSelect({
               >
                 {selectedOption?.label || placeholder}
               </span>
+              {selectedOption?.detail && (
+                <span className="ml-auto shrink-0">{selectedOption.detail}</span>
+              )}
             </span>
             <FaChevronDown
               aria-hidden="true"
@@ -105,9 +110,15 @@ export function AgentSelect({
                 >
                   {({ selected }) => (
                     <>
-                      <span className="flex min-w-0 items-center gap-2">
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
                         {option.icon && <span className="shrink-0">{option.icon}</span>}
-                        <span className="truncate">{option.label}</span>
+                        <span
+                          className="truncate"
+                          title={typeof option.label === 'string' ? option.label : undefined}
+                        >
+                          {option.label}
+                        </span>
+                        {option.detail && <span className="ml-auto shrink-0">{option.detail}</span>}
                       </span>
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
                         {selected && <FaCheck aria-hidden="true" className="text-emerald-500" />}
