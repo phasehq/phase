@@ -306,6 +306,7 @@ export function CreateAgentDialog({
   onCreated,
   setupSteps = true,
   initialHarness = '',
+  upsell = true,
   children,
 }: {
   organisationId: string
@@ -319,6 +320,12 @@ export function CreateAgentDialog({
   setupSteps?: boolean
   /** The harness the form opens on, when the caller knows the AI tool. */
   initialHarness?: string
+  /**
+   * At the plan's Agent limit, an upgrade offer takes the control's place. Off where one would be
+   * out of place, such as approving a CLI login: nothing is shown there, nor before the plan is
+   * known.
+   */
+  upsell?: boolean
   /** Renders the caller's own control that opens the dialog, in place of the button. */
   children?: (open: () => void) => React.ReactNode
 }) {
@@ -383,6 +390,7 @@ export function CreateAgentDialog({
 
   // The plan is refetched only when the dialog closes, so a created Agent's
   // setup steps stay on screen even when it used the last slot.
+  if (!upsell && !createdAgent && (!planData || atAgentLimit)) return null
   if (atAgentLimit && !createdAgent)
     return <PlanLimitUpsell plan={organisation?.plan} label="Create Agent" noun="Agents" />
 

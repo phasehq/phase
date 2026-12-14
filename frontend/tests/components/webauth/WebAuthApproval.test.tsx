@@ -94,11 +94,19 @@ jest.mock('@/components/auth/UnlockKeyringDialog', () => ({
 // The real dialog is tested by itself. This one shows what it was given and, when its control
 // is pressed, answers as the dialog does once an Agent has been made.
 jest.mock('@/components/agents/AgentDialogs', () => ({
-  CreateAgentDialog: ({ children, onCreated, organisationId, setupSteps, initialHarness }: any) => (
+  CreateAgentDialog: ({
+    children,
+    onCreated,
+    organisationId,
+    setupSteps,
+    initialHarness,
+    upsell,
+  }: any) => (
     <span
       data-testid="create-agent"
       data-organisation={organisationId}
       data-setup-steps={String(setupSteps)}
+      data-upsell={String(upsell)}
       data-harness={initialHarness}
     >
       {children(() => onCreated('agent-new', 'wf-new'))}
@@ -1479,6 +1487,8 @@ describe('the CLI login approval form', () => {
         expect(button('New Agent')).toBeTruthy()
         expect(dialog()!.dataset.organisation).toBe('org-1')
         expect(dialog()!.dataset.setupSteps).toBe('false')
+        // At the plan's limit it shows nothing here, not an upgrade offer
+        expect(dialog()!.dataset.upsell).toBe('false')
         // Opening it does not answer the request
         expect(button('New Agent').getAttribute('type')).toBe('button')
       })
@@ -1524,6 +1534,7 @@ describe('the CLI login approval form', () => {
         })
         expect(text()).toContain('There are no Agents you can sign in as in this organisation.')
         expect(button('Create Agent')).toBeTruthy()
+        expect(dialog()!.dataset.upsell).toBe('false')
         expect(button('New Agent')).toBeUndefined()
         expect(byId('webauth-agent')).toBeNull()
       })

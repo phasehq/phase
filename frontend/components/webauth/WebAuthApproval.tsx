@@ -843,7 +843,7 @@ export function WebAuthApproval({
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   {offlineOffered
-                    ? 'Allows offline use of secrets.'
+                    ? 'Allows the offline use of secrets.'
                     : 'Not available for an Agent token.'}
                 </p>
               </div>
@@ -1003,6 +1003,7 @@ export function WebAuthApproval({
                         <CreateAgentDialog
                           organisationId={organisation.id}
                           setupSteps={false}
+                          upsell={false}
                           initialHarness={reportedHarness}
                           onCreated={chooseNewAgent}
                         >
@@ -1042,6 +1043,7 @@ export function WebAuthApproval({
                                 <CreateAgentDialog
                                   organisationId={organisation.id}
                                   setupSteps={false}
+                                  upsell={false}
                                   initialHarness={reportedHarness}
                                   onCreated={chooseNewAgent}
                                 >

@@ -267,6 +267,24 @@ describe('CreateAgentDialog', () => {
     expect(container.querySelector('[data-testid="upsell"]')?.textContent).toContain('Create Agent')
   })
 
+  test('where no upgrade is offered, the limit shows nothing, nor does an unknown plan', async () => {
+    for (const data of [{ organisationPlan: { maxAgents: 3, agentCount: 3 } }, undefined]) {
+      ;(useQuery as jest.Mock).mockReturnValue({ data, loading: !data })
+      await act(async () => {
+        root.render(
+          <CreateAgentDialog key={String(!!data)} organisationId="org-1" upsell={false}>
+            {(open) => (
+              <button type="button" onClick={open}>
+                New Agent
+              </button>
+            )}
+          </CreateAgentDialog>
+        )
+      })
+      expect(container.innerHTML).toBe('')
+    }
+  })
+
   test('shows the form below the limit and when the plan has none', async () => {
     for (const organisationPlan of [
       { maxAgents: 3, agentCount: 2 },
