@@ -739,7 +739,7 @@ export function MintAgentTokenDialog({
                   ) : (
                     <FaCircle />
                   )}
-                  {option.label}
+                  <span>{option.label}</span>
                 </RadioGroup.Option>
               ))}
             </div>
