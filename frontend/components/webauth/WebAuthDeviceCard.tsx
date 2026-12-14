@@ -35,9 +35,10 @@ function VerificationCode({ publicKey }: { publicKey: string }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
       <span className="text-neutral-500">Verification code</span>
+      {/* The terminal's own kind of monospace, as the CLI prints the same code there */}
       <span
         data-testid="webauth-verification-code"
-        className="font-mono text-base font-semibold tracking-widest"
+        className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation_Mono',monospace] text-base font-medium tracking-wider"
       >
         {code || '····-····'}
       </span>
