@@ -687,6 +687,23 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(container.textContent).toContain('16,385 / 16,384: too long to save')
       expect(buttonNamed(container, 'Approve context change')!.disabled).toBe(true)
     })
+
+    // Translation replaces the counter's text nodes, which React can't remove as the text shrinks
+    test('text cut back to the cap is counted on a page the browser has translated', async () => {
+      await open(contextRequest())
+      await click(container, 'Edit request')
+      const text = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Requested context"]'
+      )!
+      await type(text, 'x'.repeat(16385))
+      const counter = text.closest('[id$="-edit"]')!.querySelector('p[aria-live]')!
+      expect(counter.textContent).toBe('16,385 / 16,384: too long to save')
+
+      translatePage(document.body)
+      await type(text, 'x'.repeat(16384))
+
+      expect(counter.textContent).toBe('16,384 / 16,384')
+    })
   })
 
   describe('a new Connection', () => {

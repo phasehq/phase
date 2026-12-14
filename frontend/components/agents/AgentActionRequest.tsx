@@ -1055,8 +1055,12 @@ export function AgentActionApproveDialog({
                   )}
                   aria-live="polite"
                 >
-                  {contextText.length.toLocaleString()} / {CONTEXT_MAX_LENGTH.toLocaleString()}
-                  {contextText.length > CONTEXT_MAX_LENGTH && ': too long to save'}
+                  <span>{contextText.length.toLocaleString()}</span>
+                  <span>
+                    {` / ${CONTEXT_MAX_LENGTH.toLocaleString()}${
+                      contextText.length > CONTEXT_MAX_LENGTH ? ': too long to save' : ''
+                    }`}
+                  </span>
                 </p>
               </div>
             )}
