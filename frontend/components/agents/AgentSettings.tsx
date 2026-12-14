@@ -177,7 +177,7 @@ export function AgentSettings({
                 aria-hidden="true"
                 className={clsx('size-4 shrink-0', harness.iconClass)}
               />
-              {harness.label}
+              <span>{harness.label}</span>
             </span>
           </SettingRow>
           <SettingRow label="Created">
