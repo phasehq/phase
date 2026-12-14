@@ -513,11 +513,14 @@ export default function AgentConnectionsPage() {
                                           fallback="never"
                                         />
                                         {(connection.valueUpdatedBy?.fullName ||
-                                          connection.valueUpdatedBy?.email) &&
-                                          ` by ${
-                                            connection.valueUpdatedBy.fullName ||
-                                            connection.valueUpdatedBy.email
-                                          }`}
+                                          connection.valueUpdatedBy?.email) && (
+                                          <span>
+                                            {` by ${
+                                              connection.valueUpdatedBy.fullName ||
+                                              connection.valueUpdatedBy.email
+                                            }`}
+                                          </span>
+                                        )}
                                       </span>
                                     </DetailField>
                                   </>
@@ -540,7 +543,7 @@ export default function AgentConnectionsPage() {
                                           {credential.name}
                                         </Link>
                                       ) : (
-                                        credential.name
+                                        <span>{credential.name}</span>
                                       )}
                                       {credential?.provider?.name && (
                                         <span className="font-normal text-neutral-500">
@@ -585,13 +588,15 @@ export default function AgentConnectionsPage() {
                                         {showHostOverride && hostOverrideApproved && (
                                           <FaCheckCircle aria-hidden="true" className="shrink-0" />
                                         )}
-                                        {showHostOverride
-                                          ? hostOverrideApproved
-                                            ? 'Approved override'
-                                            : 'Custom host override'
-                                          : hosts.length || showEndpointDetails
-                                            ? 'Configured endpoint'
-                                            : 'Built in'}
+                                        <span>
+                                          {showHostOverride
+                                            ? hostOverrideApproved
+                                              ? 'Approved override'
+                                              : 'Custom host override'
+                                            : hosts.length || showEndpointDetails
+                                              ? 'Configured endpoint'
+                                              : 'Built in'}
+                                        </span>
                                       </span>
                                     </DetailField>
                                   </>
