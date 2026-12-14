@@ -226,11 +226,13 @@ export function GrantDurationField({
         </div>
       )}
       <p className="text-xs text-neutral-500">
-        {typeof requestedSeconds === 'number'
-          ? `The Agent asked for ${describeDuration(requestedSeconds)}. `
-          : ''}
-        {!allowUntilRevoked && 'This access always ends. '}
-        {value.choice === 'forever' && 'Access lasts until a member revokes it.'}
+        {[
+          typeof requestedSeconds === 'number'
+            ? `The Agent asked for ${describeDuration(requestedSeconds)}. `
+            : '',
+          allowUntilRevoked ? '' : 'This access always ends. ',
+          value.choice === 'forever' ? 'Access lasts until a member revokes it.' : '',
+        ].join('')}
       </p>
       {problem && (
         <p role="alert" className="text-xs text-red-600 dark:text-red-400">

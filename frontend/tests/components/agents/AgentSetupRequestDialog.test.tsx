@@ -6,6 +6,7 @@ import { FulfillAgentRequestOp } from '@/graphql/mutations/agents/manageAgentAss
 import GetAgentSettings from '@/graphql/queries/agents/getAgentSettings.gql'
 import GetProviderList from '@/graphql/queries/syncing/getProviders.gql'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   FulfillAgentRequestOp: Symbol('FulfillAgentRequestOp'),
@@ -430,6 +431,20 @@ describe('Agent setup request fulfillment', () => {
       const variables = await pickAndComplete()
       expect(variables.untilRevoked).toBe(true)
       expect(variables).not.toHaveProperty('durationSeconds')
+    })
+
+    // Translation replaces the note's text nodes, which React then can't take out one by one
+    test('leaves until revoked on a page the browser has translated', async () => {
+      const note = 'Access lasts until a member revokes it.'
+      await renderDialog(asked(3600))
+      await choose(duration(), 'forever')
+      expect(container.textContent).toContain(note)
+
+      translatePage(document.body)
+      await choose(duration(), '8h')
+
+      expect(duration().value).toBe('8h')
+      expect(container.textContent).not.toContain(note)
     })
 
     test('a custom duration below the minimum cannot be granted', async () => {
