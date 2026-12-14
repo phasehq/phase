@@ -149,7 +149,8 @@ export function WorkflowContext({
               Updated <AgentTime value={workflow.contextUpdatedAt} />
               {workflow.contextUpdatedBy && (
                 <>
-                  by <AgentRequestResolver member={workflow.contextUpdatedBy} />
+                  <span>by </span>
+                  <AgentRequestResolver member={workflow.contextUpdatedBy} />
                 </>
               )}
             </div>

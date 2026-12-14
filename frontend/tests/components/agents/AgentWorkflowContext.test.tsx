@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useMutation } from '@apollo/client'
 import { WorkflowContext } from '@/components/agents/AgentWorkflowContext'
 import { buttonNamed, settle, type } from './customConnectionTestKit'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   SetAgentWorkflowContextOp: 'set-context',
@@ -96,6 +97,25 @@ describe('Workflow context', () => {
     // The avatar is a <div>, which a browser moves out of a <p> and React then fails to hydrate.
     expect(container.querySelector('div.rounded-full')).not.toBeNull()
     expect(container.querySelectorAll('p div')).toHaveLength(0)
+  })
+
+  // Translation replaces the word before the member, which React then can't remove with them
+  test('drops who updated the notes on a page the browser has translated', async () => {
+    const updated = {
+      contextUpdatedAt: '2026-11-14T09:00:00Z',
+      contextUpdatedBy: { id: 'member-1', fullName: 'Ada Lovelace', email: 'ada@example.com' },
+    }
+    await render(workflow('# Repo', updated))
+    const when = container.querySelector('time')!
+    const line = when.parentElement!
+    // The initials are the avatar.
+    expect(line.textContent).toBe(`Updated ${when.textContent}by ALAda Lovelace`)
+
+    translatePage(document.body)
+    await render(workflow('# Repo', { ...updated, contextUpdatedBy: null }))
+
+    expect(container.contains(line)).toBe(true)
+    expect(line.textContent).not.toMatch(/by|Ada Lovelace/)
   })
 
   test('long notes start collapsed and open on request', async () => {
