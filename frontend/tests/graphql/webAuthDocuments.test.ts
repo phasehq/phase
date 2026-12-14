@@ -40,7 +40,6 @@ describe('the login request the approval page loads', () => {
       'tokenName',
       'requestedLifetime',
       'ipAddress',
-      'sameAddress',
       'status',
       'createdAt',
       'expiresAt',
@@ -122,13 +121,15 @@ describe('pinning a new token to the device behind a request', () => {
     ).toEqual(['id'])
   })
 
-  test('minting an Agent token takes no pin', () => {
+  test('minting an Agent token takes the pin but never offline access', () => {
     const mutations = read('mutations', 'agents', 'manageAgents.gql')
     const mint = mutations.slice(
       mutations.indexOf('mutation MintAgentTokenOp'),
       mutations.indexOf('mutation RevokeAgentTokenOp')
     )
-    expect(mint).not.toMatch(/pinSession/)
+    expect(mint).toMatch(/pinSessionId: \$pinSessionId/)
+    expect(mint).toMatch(/pinSessionKey: \$pinSessionKey/)
+    expect(mint).not.toMatch(/offlineAccess/)
   })
 })
 

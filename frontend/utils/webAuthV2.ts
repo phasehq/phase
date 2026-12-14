@@ -444,7 +444,6 @@ type ClientLike = {
 
 type SessionLike = {
   ipAddress?: string | null
-  sameAddress?: boolean | null
   client?: ClientLike | null
   device?: { name: string; keyKind: string; fingerprint: string } | null
 }

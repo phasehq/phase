@@ -705,7 +705,6 @@ describe('buildWebAuthPayload', () => {
 describe('the device card', () => {
   const session = {
     ipAddress: '203.0.113.7',
-    sameAddress: true,
     client: {
       cliVersion: '2.5.0',
       os: 'macOS',
@@ -750,13 +749,8 @@ describe('the device card', () => {
     expect(webAuthDeviceFacts(session)).toEqual([{ label: 'IP address', value: '203.0.113.7' }])
   })
 
-  test('has no line for the network: the page warns when it differs', () => {
-    expect(webAuthDeviceFacts({ sameAddress: false })).toEqual([])
-    expect(webAuthDeviceFacts({ sameAddress: true })).toEqual([])
-  })
-
   test('leaves out what the CLI did not send', () => {
-    expect(webAuthDeviceFacts({ ipAddress: ' ', sameAddress: null })).toEqual([])
+    expect(webAuthDeviceFacts({ ipAddress: ' ' })).toEqual([])
     expect(webAuthDeviceFacts({})).toEqual([])
   })
 

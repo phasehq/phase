@@ -4,7 +4,6 @@ import { ReactNode, useEffect, useState } from 'react'
 import { FaDesktop, FaLaptop, FaServer, FaTerminal } from 'react-icons/fa'
 import type { IconType } from 'react-icons'
 import { WebAuthSessionType } from '@/apollo/graphql'
-import { Alert } from '@/components/common/Alert'
 import { AgentBadge } from '@/components/agents/AgentUI'
 import {
   verificationCode,
@@ -104,15 +103,6 @@ export function WebAuthDevice({
       </div>
 
       <VerificationCode publicKey={publicKey} />
-
-      {session.sameAddress === false && (
-        <Alert variant="warning" icon size="sm">
-          <span className="text-xs">
-            This request came from a different network than this browser. Approve it only if you
-            started it.
-          </span>
-        </Alert>
-      )}
 
       {children}
     </section>

@@ -410,7 +410,7 @@ describe('the CLI login approval form', () => {
     )
   const offlineBox = () =>
     container.querySelector<HTMLButtonElement>(
-      '[role="checkbox"][aria-label="Allow offline access"]'
+      '[role="checkbox"][aria-label="Enable offline access"]'
     )
 
   const settle = async () => {
@@ -466,10 +466,9 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toMatch(/Network|network/)
     })
 
-    test('a warning when the request came from another network, and no line for it', async () => {
+    test('says nothing about the network the request came from', async () => {
       await mount({ session: pendingSession({ sameAddress: false }) })
-      expect(text()).toContain('This request came from a different network than this browser.')
-      expect(text()).not.toContain('Different network from this browser')
+      expect(text()).not.toMatch(/Network|network/)
     })
 
     test('the three ways to sign in, each with its line', async () => {
@@ -1075,21 +1074,21 @@ describe('the CLI login approval form', () => {
       expect(submitted().payload.pinned).toBe(false)
     })
 
-    test('offline access is off unless ticked', async () => {
+    test('offline access is on unless unticked', async () => {
       await mount()
-      expect(offlineBox()!.getAttribute('aria-checked')).toBe('false')
+      expect(offlineBox()!.getAttribute('aria-checked')).toBe('true')
       await approve()
-      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.offlineAccess).toBe(false)
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.offlineAccess).toBe(true)
     })
 
-    test('ticking offline access asks for it on the token', async () => {
+    test('unticking offline access turns it off on the token', async () => {
       await mount()
       await click(container.querySelector<HTMLElement>('[data-testid="webauth-offline"]')!)
-      expect(offlineBox()!.getAttribute('aria-checked')).toBe('true')
+      expect(offlineBox()!.getAttribute('aria-checked')).toBe('false')
       // The DPoP box is a separate choice
       expect(pinBox()!.getAttribute('aria-checked')).toBe('true')
       await approve()
-      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.offlineAccess).toBe(true)
+      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.offlineAccess).toBe(false)
     })
 
     test('sends no pin arguments when the CLI has no device key', async () => {
@@ -1334,12 +1333,12 @@ describe('the CLI login approval form', () => {
       expect(await open(submitted().payload.pss)).toBe('pss_service:v2:server-made')
     })
 
-    test('a service account token gets offline access only when ticked', async () => {
+    test('a service account token is made without offline access when unticked', async () => {
       await mountAs([serverSide])
       await setValue(byId<HTMLSelectElement>('webauth-service-account')!, 'sa-2')
       await click(offlineBox()!)
       await approve()
-      expect(mutations.CreateServerSideSAToken.mock.calls[0][0].variables.offlineAccess).toBe(true)
+      expect(mutations.CreateServerSideSAToken.mock.calls[0][0].variables.offlineAccess).toBe(false)
     })
 
     test('unticking the pin box leaves the pin arguments out', async () => {

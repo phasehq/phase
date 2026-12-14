@@ -347,8 +347,8 @@ export function WebAuthApproval({
   const [kind, setKind] = useState<WebAuthTokenKind>(() => initialTokenKind(session.requestedType))
   const [name, setName] = useState(() => (session.tokenName ?? '').slice(0, TOKEN_NAME_MAX))
   const [pinTicked, setPinTicked] = useState(true)
-  // Off by default: with it on, the CLI keeps this token's key share on disk for PHASE_OFFLINE
-  const [offlineTicked, setOfflineTicked] = useState(false)
+  // With it on, the CLI keeps this token's key share on disk for PHASE_OFFLINE
+  const [offlineTicked, setOfflineTicked] = useState(true)
   const [serviceAccountId, setServiceAccountId] = useState('')
   const [agentId, setAgentId] = useState('')
   const [workflowId, setWorkflowId] = useState('')
@@ -835,15 +835,15 @@ export function WebAuthApproval({
                 checked={offlineAccess}
                 onChange={setOfflineTicked}
                 disabled={!offlineOffered || working !== null}
-                aria-label="Allow offline access"
+                aria-label="Enable offline access"
               />
               <div className={clsx('min-w-0 flex-1', !offlineOffered && 'opacity-60')}>
                 <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                  Allow offline access
+                  Enable offline access
                 </div>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   {offlineOffered
-                    ? 'Keeps a copy on disk for PHASE_OFFLINE=1, readable even after the token is revoked.'
+                    ? 'Allows offline use of secrets.'
                     : 'Not available for an Agent token.'}
                 </p>
               </div>
