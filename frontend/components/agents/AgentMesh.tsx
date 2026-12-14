@@ -576,13 +576,13 @@ function appSecretsTarget(connection: MeshConnectionNode): ReactNode {
   if (connection.appRestricted) return <WithheldApp />
   if (connection.app) {
     return (
-      <>
+      <span>
         {connection.app.name} ·{' '}
         <AppEnvironments
           environments={connection.environments ?? []}
           hiddenEnvironmentCount={connection.hiddenEnvironmentCount}
         />
-      </>
+      </span>
     )
   }
   // A grant names the Connection without its app; the Connections list says the app is gone.

@@ -2,6 +2,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AgentMesh, type AgentMeshPermissions } from '@/components/agents/AgentMesh'
 import { buildMeshModel, type MeshModel } from '@/components/agents/AgentMeshUtils'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -185,6 +186,44 @@ describe('AgentMesh', () => {
     expect(card.textContent).not.toContain('Integration credentials')
     expect(card.textContent).not.toContain('Credentials needed')
   })
+
+  // Translation replaces the app's name on a card, which React then can't remove when the app goes
+  test.each([
+    ['was deleted', { app: null }, 'App deleted'],
+    ['is out of reach', { app: null, appRestricted: true }, "An app you can't access"],
+  ])(
+    'an app Connection card says its app %s on a page the browser has translated',
+    async (_name, change, shown) => {
+      const mesh = (extra: Record<string, unknown> = {}) =>
+        buildMeshModel({
+          agents: [],
+          workflows: [],
+          connections: [
+            {
+              id: 'connection-app',
+              name: 'example-app secrets',
+              serviceType: 'phase_app',
+              state: 'active',
+              authentication: null,
+              app: { id: 'app-1', name: 'example-app' },
+              environments: [{ id: 'env-1', name: 'Development' }],
+              ...extra,
+            },
+          ],
+          requests: [],
+        })
+      await renderMesh({}, mesh())
+      const target = container.querySelector(
+        '[data-mesh-node="connection:connection-app"] .text-xs .truncate'
+      )!
+      expect(target.textContent).toBe('example-app · Development')
+
+      translatePage(document.body)
+      await renderMesh({}, mesh({ ...change, environments: [] }))
+
+      expect(target.textContent).toBe(shown)
+    }
+  )
 
   test('draws one connector between the Workflow row and the Connection card', async () => {
     await renderMesh()

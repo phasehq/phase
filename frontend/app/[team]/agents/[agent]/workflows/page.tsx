@@ -239,13 +239,13 @@ export default function AgentWorkflowsPage() {
                             grant.appRestricted ? (
                               <WithheldApp />
                             ) : grant.app ? (
-                              <>
+                              <span>
                                 {grant.app.name} ·{' '}
                                 <AppEnvironments
                                   environments={grant.environments ?? []}
                                   hiddenEnvironmentCount={grant.hiddenEnvironmentCount}
                                 />
-                              </>
+                              </span>
                             ) : (
                               'App deleted'
                             )

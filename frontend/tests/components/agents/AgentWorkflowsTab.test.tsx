@@ -10,6 +10,7 @@ import AgentMembersPage from '@/app/[team]/agents/[agent]/members/page'
 import AgentSettingsPage from '@/app/[team]/agents/[agent]/settings/page'
 import { GetAgentDetail } from '@/graphql/queries/agents/getAgentDetail.gql'
 import { GetAgentMemberships } from '@/graphql/queries/agents/getAgentMemberships.gql'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/queries/agents/getAgentDetail.gql', () => ({
   GetAgentDetail: Symbol('GetAgentDetail'),
@@ -362,6 +363,47 @@ describe('Agent page', () => {
     expect(none.querySelector('[data-withheld]')).not.toBeNull()
     expect(some.textContent).toContain("orders · Development+1 more you can't access")
   })
+
+  // Translation replaces the app's name in a grant, which React then can't remove when the app goes
+  test.each([
+    ['was deleted', { app: null }, 'App deleted'],
+    ['is out of reach', { app: null, appRestricted: true }, "An app you can't access"],
+  ])(
+    'an app grant says its app %s on a page the browser has translated',
+    async (_name, change, shown) => {
+      const granted = (extra: Record<string, unknown> = {}) => ({
+        ...workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', []),
+        grants: [
+          {
+            id: 'grant-app',
+            expiresAt: null,
+            temporaryAllows: [],
+            app: { id: 'app-1', name: 'orders' },
+            environments: [{ id: 'env-dev', name: 'Development' }],
+            connection: {
+              id: 'app-connection',
+              name: 'orders secrets',
+              serviceType: 'phase_app',
+              state: 'active',
+              hostRulesVersion: '1',
+              authentication: null,
+            },
+            ...extra,
+          },
+        ],
+      })
+      mockDetail([granted() as any])
+      await render('workflows')
+      const target = section('Default').querySelector('li .truncate:not(a *)')!
+      expect(target.textContent).toBe('orders · Development')
+
+      translatePage(document.body)
+      mockDetail([granted({ ...change, environments: [] }) as any])
+      await render('workflows')
+
+      expect(target.textContent).toBe(shown)
+    }
+  )
 
   test('offers Expiry only on a grant the member could have given', async () => {
     const row = (id: string, serviceType: string, extra: Record<string, unknown> = {}) => ({
