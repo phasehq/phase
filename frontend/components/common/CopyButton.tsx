@@ -1,24 +1,32 @@
 import React, { ReactNode, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { FaCopy } from 'react-icons/fa'
-import { Button, ButtonVariant } from './Button'
+import { Button, ButtonSize, ButtonVariant } from './Button'
 
 type CopyButtonProps = {
   value: string
   defaultHidden?: boolean
   children?: ReactNode
   buttonVariant?: ButtonVariant
+  size?: ButtonSize
   title?: string
   /** Called once the value is on the clipboard */
   onCopy?: () => void
+  /**
+   * How a copy shows: "Copied!" in the content's place, or the content turning green for a
+   * moment, for an icon too small to hold the word
+   */
+  feedback?: 'text' | 'color'
 }
 
 const CopyButton: React.FC<CopyButtonProps> = ({
   value,
   children,
   buttonVariant,
+  size,
   title,
   onCopy,
+  feedback = 'text',
 }) => {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copied = copyState === 'copied'
@@ -40,17 +48,18 @@ const CopyButton: React.FC<CopyButtonProps> = ({
 
   useEffect(() => {
     if (copyState !== 'idle') {
-      const timeout = setTimeout(() => setCopyState('idle'), 1600)
+      const timeout = setTimeout(() => setCopyState('idle'), feedback === 'color' ? 1000 : 1600)
       return () => {
         clearTimeout(timeout)
       }
     }
-  }, [copyState])
+  }, [copyState, feedback])
 
   return (
     <Button
       type="button"
       variant={variant}
+      size={size}
       title={accessibleTitle}
       // Visible children name the button; only the default icon label needs one.
       aria-label={
@@ -72,7 +81,17 @@ const CopyButton: React.FC<CopyButtonProps> = ({
         }
       }}
     >
-      {children ? (
+      {feedback === 'color' ? (
+        <div
+          className={clsx(
+            'pointer-events-none min-w-0 truncate transition duration-300',
+            copied && 'text-emerald-600 dark:text-emerald-400',
+            failed && 'text-red-600 dark:text-red-400'
+          )}
+        >
+          {children || defaultContent}
+        </div>
+      ) : children ? (
         /* min-w-0 + truncate: when the button is squeezed, cut long values off at the end
            instead of clipping them on both sides around the center. The status overlays
            the children so the button keeps its width. */

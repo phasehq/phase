@@ -5,8 +5,9 @@ import { GetSecretHistory } from '@/graphql/queries/secrets/getSecretHistory.gql
 import { useState, useEffect, useContext, useRef } from 'react'
 import { FaHistory, FaKey } from 'react-icons/fa'
 import { SecretPropertyDiffs } from './SecretPropertyDiffs'
-import { Button } from '../../common/Button'
+import { Button, ButtonSize } from '../../common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
+import { LabelFrom, iconBoxClass, labelClass } from './menuLabels'
 import { Avatar } from '../../common/Avatar'
 import { PhaseActor } from '@/components/common/PhaseActor'
 import { DeletedActor } from '@/components/common/DeletedActor'
@@ -27,11 +28,13 @@ export const HistoryDialog = ({
   secret,
   handlePropertyChange,
   labelFrom = '2xl',
+  size,
 }: {
   secret: SecretType
   handlePropertyChange: Function
   /** Breakpoint from which the button shows its text label */
-  labelFrom?: 'xl' | '2xl'
+  labelFrom?: LabelFrom
+  size?: ButtonSize
 }) => {
   const { keyring } = useContext(KeyringContext)
   const [getHistory, { loading }] = useLazyQuery(GetSecretHistory, {
@@ -161,9 +164,9 @@ export const HistoryDialog = ({
           {log.serviceAccount.deletedAt && (
             <span className="text-neutral-500 font-normal">(Deleted)</span>
           )}
-          {log.serviceAccountToken &&
-            !log.serviceAccount.deletedAt &&
-            ` (${log.serviceAccountToken.name})`}
+          {log.serviceAccountToken && !log.serviceAccount.deletedAt && (
+            <span>{`(${log.serviceAccountToken.name})`}</span>
+          )}
         </div>
       )
     if (log.actorDeleted) return <DeletedActor className="text-xs" />
@@ -190,15 +193,13 @@ export const HistoryDialog = ({
       buttonVariant="menu"
       buttonContent={
         <>
-          <span className="flex h-6 items-center">
+          <span className={iconBoxClass(size)}>
             <FaHistory className="shrink-0" />
           </span>
-          <span className={clsx('hidden text-xs', labelFrom === 'xl' ? 'xl:block' : '2xl:block')}>
-            History
-          </span>
+          <span className={labelClass(labelFrom, size)}>History</span>
         </>
       }
-      buttonProps={{ tabIndex: -1 }}
+      buttonProps={{ tabIndex: -1, size }}
       onOpen={() => setIsDialogOpen(true)}
       onClose={() => setIsDialogOpen(false)}
     >

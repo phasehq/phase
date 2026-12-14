@@ -159,7 +159,7 @@ def give_custom_roles_what_managed_roles_gained(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0150_agents'),
+        ('api', '0152_agents'),
     ]
 
     operations = [

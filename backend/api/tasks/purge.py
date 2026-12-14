@@ -229,8 +229,10 @@ def stop_syncs(environments):
 
 def delete_environment_secret_events(environments):
     """Delete the secret events in throttled batches per environment, ahead of
-    the cascade, which skips them. Returns False when the time budget runs out
-    first."""
+    the cascade, which skips them, and the read log, which no cascade reaches.
+    Returns False when the time budget runs out first."""
+    from api.utils.secret_read_log import delete_environment_read_logs
+
     Environment = apps.get_model("api", "Environment")
     SecretEvent = apps.get_model("api", "SecretEvent")
 
@@ -247,6 +249,14 @@ def delete_environment_secret_events(environments):
         )
         if not finished:
             return False
+        _, finished = delete_environment_read_logs(
+            environment_id,
+            batch_size=SECRET_EVENT_BATCH_SIZE,
+            sleep_ms=SECRET_EVENT_SLEEP_MS,
+            deadline=deadline,
+        )
+        if not finished:
+            return False
     return True
 
 
@@ -255,7 +265,9 @@ def delete_late_secret_events(environments):
     request that was already under way. For the final transaction, once
     `lock_environments` holds the rows: no more can then be written, and the
     cascade, which skips them, finds none left to fail on. Returns False when
-    one is left: a row another transaction holds is skipped, not waited for."""
+    one is left: a row another transaction holds is skipped, not waited for.
+    Reads logged meanwhile go once the delete is committed
+    (`api.signals._environment_post_delete`)."""
     Environment = apps.get_model("api", "Environment")
     SecretEvent = apps.get_model("api", "SecretEvent")
 

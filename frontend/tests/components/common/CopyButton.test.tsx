@@ -59,6 +59,25 @@ describe('CopyButton', () => {
     expect(button.textContent).toContain('Copy failed')
   })
 
+  test('turns an icon red when its copy is rejected, as it has no room for the words', async () => {
+    writeText.mockRejectedValueOnce(new Error('clipboard denied'))
+    await act(async () => {
+      root.render(
+        <CopyButton value="token" feedback="color">
+          <svg data-testid="icon" />
+        </CopyButton>
+      )
+    })
+
+    const button = container.querySelector<HTMLButtonElement>('button')!
+    await act(async () => button.click())
+
+    const content = container.querySelector('[data-testid="icon"]')!.parentElement!
+    expect(content.className).toContain('text-red')
+    expect(content.className).not.toContain('text-emerald')
+    expect(button.textContent).toBe('Copy failed')
+  })
+
   test('keeps visible children as the name and their width while showing the result', async () => {
     await act(async () => {
       root.render(

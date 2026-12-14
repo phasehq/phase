@@ -13,6 +13,7 @@ import {
   useDeployRun,
 } from '@/components/environments/secrets/DeployControls'
 import { SecretChanges } from '@/components/environments/secrets/DeployPreview'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -42,7 +43,9 @@ const makeSync = (
   }) as unknown as EnvironmentSyncType
 
 const SETTLE_MS = 5000
+const SYNCED_LINGER_MS = 8000
 const NO_CHANGES = { changes: [], groups: [], kindCounts: [] } as unknown as SecretChanges
+const one = { changes: [{}], groups: [], kindCounts: [] } as unknown as SecretChanges
 
 describe('useDeployRun', () => {
   let container: HTMLDivElement
@@ -75,6 +78,13 @@ describe('useDeployRun', () => {
   }
   /** What the control's button reads */
   const face = () => container.querySelector('button')?.textContent?.replace(/\s+/g, ' ').trim()
+  /** Each button's label, without its spinner's own text */
+  const buttons = () =>
+    [...container.querySelectorAll('button')].map((button) => {
+      const label = button.cloneNode(true) as HTMLElement
+      label.querySelector('[role="status"]')?.remove()
+      return label.textContent?.trim()
+    })
   const render = async (syncs: EnvironmentSyncType[]) => {
     await act(async () => root.render(<Probe syncs={syncs} />))
   }
@@ -100,14 +110,8 @@ describe('useDeployRun', () => {
   })
 
   it('says the changes are deployed, not pending, while a saved deploy is read back', async () => {
-    const one = { changes: [{}], groups: [], kindCounts: [] } as unknown as SecretChanges
-    // Each button's label, without its spinner's own "Loading..."
-    const buttons = () =>
-      [...container.querySelectorAll('button')].map((button) =>
-        button.textContent?.replace('Loading...', '').trim()
-      )
     await act(async () => root.render(<Probe syncs={[]} changes={one} dirty deploying />))
-    expect(buttons()).toEqual(['1 undeployed change', 'Deploying'])
+    expect(buttons()).toEqual(['1 change', 'Deploying'])
 
     await act(async () => root.render(<Probe syncs={[]} changes={one} dirty deploying unread />))
     expect(buttons()).toEqual(['Loading'])
@@ -217,5 +221,106 @@ describe('useDeployRun', () => {
     await act(async () => jest.advanceTimersByTime(SETTLE_MS))
     expect(run.phase).toBe('synced')
     expect(face()).toBe('Deployed')
+  })
+
+  // Translation replaces text nodes, which React can then neither update nor insert before
+  describe('on a page the browser has translated', () => {
+    const running = { id: 'e1', status: EventStatus.InProgress }
+    const ended = (status: EventStatus) => ({
+      ...running,
+      status,
+      completedAt: '2026-01-01T00:00:05Z',
+    })
+
+    it('takes a deploy from the button through to its read-back', async () => {
+      await act(async () => root.render(<Probe syncs={[]} changes={one} dirty />))
+      translatePage(container)
+      await act(async () => root.render(<Probe syncs={[]} changes={one} dirty deploying />))
+      expect(buttons().pop()).toBe('Deploying')
+
+      translatePage(container)
+      await act(async () => root.render(<Probe syncs={[]} changes={one} dirty deploying unread />))
+      expect(buttons()).toEqual(['Loading'])
+    })
+
+    it('goes back to the button when a deploy fails', async () => {
+      await act(async () => root.render(<Probe syncs={[]} changes={one} dirty deploying />))
+      translatePage(container)
+      await act(async () => root.render(<Probe syncs={[]} changes={one} dirty />))
+      expect(buttons().pop()).toBe('Deploy')
+    })
+
+    it('follows a run until it ends, then settles', async () => {
+      await deploy([makeSync('s1', [])], [makeSync('s1', [running])])
+      translatePage(container)
+      await render([makeSync('s1', [ended(EventStatus.Completed)])])
+      expect(face()).toBe('Synced 1/1')
+
+      translatePage(container)
+      await act(async () => jest.advanceTimersByTime(SYNCED_LINGER_MS))
+      expect(run.phase).toBe('idle')
+      expect(face()).toBe('Deployed')
+    })
+
+    it('reports a run that fails', async () => {
+      await deploy([makeSync('s1', [])], [makeSync('s1', [running])])
+      translatePage(container)
+      await render([makeSync('s1', [ended(EventStatus.Failed)], Status.Failed)])
+      expect(face()).toBe('1 sync failed')
+    })
+  })
+})
+
+describe('DeployControls with nothing to deploy', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  const Controls = ({ dirty = false, updatedAt }: { dirty?: boolean; updatedAt: string[] }) => (
+    <DeployControls
+      changes={NO_CHANGES}
+      dirty={dirty}
+      deploying={false}
+      run={useDeployRun([])}
+      syncs={[]}
+      syncsByEnvId={new Map()}
+      environments={updatedAt.map((at, index) => ({ id: `env-${index}`, updatedAt: at }) as never)}
+      manageSyncsHref="/acme/apps/app/syncing"
+      onReview={() => {}}
+      onDiscard={() => {}}
+      onDeploy={() => {}}
+    />
+  )
+  const text = () => container.textContent?.replace(/\s+/g, ' ').trim()
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-01T12:00:00Z'))
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    jest.useRealTimers()
+  })
+
+  it('says when the latest change to any env was, and keeps saying it as time passes', async () => {
+    const updatedAt = ['2026-06-01T09:00:00Z', '2026-06-01T11:55:00Z']
+    await act(async () => root.render(<Controls updatedAt={updatedAt} />))
+    expect(text()).toContain('Updated 5 minutes ago')
+
+    await act(async () => jest.advanceTimersByTime(30 * 60_000))
+    expect(text()).toContain('Updated 35 minutes ago')
+  })
+
+  it('says "just now" for the last minute', async () => {
+    await act(async () => root.render(<Controls updatedAt={['2026-06-01T11:59:30Z']} />))
+    expect(text()).toContain('Updated just now')
+  })
+
+  it('gives way to the changes waiting to be deployed', async () => {
+    await act(async () => root.render(<Controls dirty updatedAt={['2026-06-01T11:55:00Z']} />))
+    expect(text()).not.toContain('Updated')
   })
 })

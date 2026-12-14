@@ -9,6 +9,7 @@ import { organisationContext } from '@/contexts/organisationContext'
 import { agentsPath } from '@/utils/agents/routes'
 import { useMutation } from '@apollo/client'
 import type { IntegrationCredentialSummary } from '@/utils/integrationCredentials'
+import { plural } from '@/utils/copy'
 
 export const DeleteProviderCredentialDialog = (props: {
   credential: IntegrationCredentialSummary
@@ -117,9 +118,10 @@ export const DeleteProviderCredentialDialog = (props: {
                     </p>
                     {credential.syncCount! > 0 && (
                       <p className="text-neutral-500">
-                        Doing so will disrupt {credential.syncCount} integration
-                        {credential.syncCount !== 1 && 's'} (syncs or log streams). You will need to
-                        assign new credentials for them to continue working.
+                        Doing so will disrupt{' '}
+                        <span>{plural(credential.syncCount ?? 0, 'integration')}</span> (syncs or
+                        log streams). You will need to assign new credentials for them to continue
+                        working.
                       </p>
                     )}
                     {agentConnectionCount > 0 && (
@@ -128,9 +130,12 @@ export const DeleteProviderCredentialDialog = (props: {
                         className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300"
                       >
                         <p>
-                          These credentials are used by {agentConnectionCount} Agent Connection
-                          {agentConnectionCount === 1 ? '' : 's'}. Assign different credentials to{' '}
-                          {agentConnectionCount === 1 ? 'that Connection' : 'those Connections'}{' '}
+                          These credentials are used by{' '}
+                          <span>{plural(agentConnectionCount, 'Agent Connection')}</span>. Assign
+                          different credentials to{' '}
+                          <span>
+                            {agentConnectionCount === 1 ? 'that Connection' : 'those Connections'}
+                          </span>{' '}
                           before deleting them.
                         </p>
                         {activeOrganisation && (

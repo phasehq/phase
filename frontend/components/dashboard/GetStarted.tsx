@@ -118,7 +118,7 @@ const ChecklistItem = (props: { done: boolean; children: ReactNode }) => (
   >
     {props.done ? <FaCheckCircle aria-hidden="true" /> : <FaRegCircle aria-hidden="true" />}
     <span className="sr-only">{props.done ? 'Done: ' : 'To do: '}</span>
-    {props.children}
+    <span>{props.children}</span>
   </div>
 )
 

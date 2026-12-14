@@ -7,7 +7,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 
-from api.models import Secret
+from api.models import Secret, SecretEvent
 from api.serializers import PersonalSecretSerializer, SecretSerializer
 from api.views.secrets import E2EESecretsView, PublicSecretsView
 
@@ -662,6 +662,8 @@ class TestPublicSecretsResponseAccount:
         ), patch(
             "api.views.secrets.log_secret_events_bulk"
         ), patch(
+            "api.views.secrets.log_secret_read"
+        ) as self.log_read, patch(
             "api.views.secrets.get_environment_keys", return_value=(b"pub", b"priv")
         ), patch(
             "api.views.secrets.get_environment_crypto_context",
@@ -686,6 +688,7 @@ class TestPublicSecretsResponseAccount:
 
         assert response.status_code == status.HTTP_200_OK
         assert serializer.call_args.kwargs["context"]["account"] is account
+        self.log_read.assert_called_once()
 
     def test_post(self, principal):
         secret_model = MagicMock(SECRET_TYPE_CHOICES=Secret.SECRET_TYPE_CHOICES)
@@ -745,3 +748,101 @@ class TestSecretSerializerAccount:
         with patch("api.serializers.decrypt_secret_value") as decrypt:
             assert serializer_class(context={}).get_value(obj) == "ph:v1:value"
         decrypt.assert_not_called()
+
+
+@pytest.mark.parametrize("view_class", [E2EESecretsView, PublicSecretsView])
+def test_a_fetch_is_logged_once_with_everything_it_returned(view_class):
+    env = _make_env()
+    user, auth = _make_legacy_auth(env, "ServiceAccount")
+    request = APIRequestFactory().get("/secrets/")
+    force_authenticate(request, user=user, token=auth)
+    secrets = [Mock(), Mock()]
+
+    with patch(
+        "api.views.secrets.IsIPAllowed.has_permission", return_value=True
+    ), patch(
+        "api.views.secrets.PlanBasedRateThrottle.allow_request", return_value=True
+    ), patch(
+        "api.views.secrets.Secret.objects.filter"
+    ) as secret_filter, patch(
+        "api.views.secrets.log_secret_read"
+    ) as log_read, patch(
+        "api.views.secrets.log_secret_events_bulk"
+    ) as log_per_secret, patch(
+        "api.views.secrets.SecretSerializer"
+    ) as serializer, patch(
+        "api.views.secrets.get_environment_crypto_context",
+        return_value=(b"salt", b"pub", b"priv"),
+    ), patch(
+        "api.views.secrets.get_resolver_request_meta",
+        return_value=("203.0.113.7", "phase-cli"),
+    ):
+        secret_filter.return_value.prefetch_related.return_value = secrets
+        serializer.return_value.data = []
+        response = view_class.as_view()(request)
+
+    assert response.status_code == status.HTTP_200_OK
+    log_read.assert_called_once_with(
+        secrets, None, auth["service_account_token"], "203.0.113.7", "phase-cli"
+    )
+    log_per_secret.assert_not_called()
+
+
+def test_an_agent_fetch_is_logged_per_secret_with_its_agent_workflow_and_token():
+    # The read log has no column to name them in
+    env = _make_env()
+    auth = {
+        "token": "Bearer Agent test_token",
+        "auth_type": "Agent",
+        "environment": env,
+        "org_member": None,
+        "service_account": None,
+        "service_account_token": None,
+        "agent": Mock(),
+        "agent_token": Mock(),
+        "workflow": Mock(),
+    }
+    request = APIRequestFactory().get("/secrets/")
+    force_authenticate(request, user=_make_user(), token=auth)
+    secrets = [Mock(), Mock()]
+
+    with patch(
+        "api.views.secrets.IsIPAllowed.has_permission", return_value=True
+    ), patch(
+        "api.views.secrets.PlanBasedRateThrottle.allow_request", return_value=True
+    ), patch(
+        "api.views.secrets.authorize_agent_secrets_call"
+    ), patch(
+        "api.views.secrets.AgentSecretsReader"
+    ), patch(
+        "api.views.secrets.Secret.objects.filter"
+    ) as secret_filter, patch(
+        "api.views.secrets.log_secret_read"
+    ) as log_read, patch(
+        "api.views.secrets.log_secret_events_bulk"
+    ) as log_per_secret, patch(
+        "api.views.secrets.SecretSerializer"
+    ) as serializer, patch(
+        "api.views.secrets.get_environment_crypto_context",
+        return_value=(b"salt", b"pub", b"priv"),
+    ), patch(
+        "api.views.secrets.get_resolver_request_meta",
+        return_value=("203.0.113.7", "phase-cli"),
+    ):
+        secret_filter.return_value.prefetch_related.return_value = secrets
+        serializer.return_value.data = []
+        response = PublicSecretsView.as_view()(request)
+
+    assert response.status_code == status.HTTP_200_OK
+    log_per_secret.assert_called_once_with(
+        secrets,
+        SecretEvent.READ,
+        None,
+        None,
+        "203.0.113.7",
+        "phase-cli",
+        agent=auth["agent"],
+        agent_token=auth["agent_token"],
+        agent_workflow=auth["workflow"],
+    )
+    log_read.assert_not_called()

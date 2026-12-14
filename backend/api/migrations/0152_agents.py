@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0149_user_passkey'),
+        ('api', '0151_logstream_secret_reads_source'),
     ]
 
     operations = [

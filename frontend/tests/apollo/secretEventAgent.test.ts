@@ -97,6 +97,8 @@ describe('the Agent on a secret event', () => {
     const variables = { appId: 'app-1' }
     const logs = EVENTS.map(([id, workflow, token]) => ({
       ...event(id, workflow, token),
+      __typename: 'SecretLogEntryType',
+      secretCount: 1,
       serviceAccountToken: null,
       environment: {
         __typename: 'EnvironmentType',
@@ -159,6 +161,8 @@ describe('the Agent on a secret event', () => {
             count: events.length,
             logs: events.map(([id, workflow, token]) => ({
               ...event(id, workflow, token),
+              __typename: 'SecretLogEntryType',
+              secretCount: 1,
               serviceAccountToken: null,
               environment: {
                 __typename: 'EnvironmentType',

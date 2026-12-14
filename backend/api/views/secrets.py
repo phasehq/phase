@@ -28,6 +28,7 @@ from api.views.agents.app_secrets import (
     AgentSecretsMixin,
     authorize_agent_secrets_call,
 )
+from api.utils.secret_read_log import log_secret_read
 
 from api.utils.crypto import encrypt_asymmetric, validate_encrypted_string
 from api.utils.rest import (
@@ -216,9 +217,8 @@ class E2EESecretsView(APIView):
             Secret.objects.filter(**secrets_filter).prefetch_related('tags')
         )
 
-        log_secret_events_bulk(
+        log_secret_read(
             secrets,
-            SecretEvent.READ,
             request.auth["org_member"],
             request.auth["service_account_token"],
             ip_address,
@@ -747,6 +747,20 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
             agent_workflow=auth.get("workflow"),
         )
 
+    def _log_read(self, request, secrets, ip_address, user_agent):
+        auth = request.auth
+        if auth.get("auth_type") == "Agent":
+            # The read log has no Agent columns: these stay one event per secret
+            self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
+            return
+        log_secret_read(
+            secrets,
+            auth["org_member"],
+            auth["service_account_token"],
+            ip_address,
+            user_agent,
+        )
+
     def get(self, request, *args, **kwargs):
         env = request.auth["environment"]
 
@@ -787,7 +801,7 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
             Secret.objects.filter(**secrets_filter).prefetch_related('tags')
         )
 
-        self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
+        self._log_read(request, secrets, ip_address, user_agent)
 
         serializer = SecretSerializer(
             secrets,
