@@ -483,9 +483,9 @@ describe('the CLI login approval form', () => {
       await mount()
       expect(radio('Personal access token').textContent).toContain('Carries your own permissions')
       expect(radio('Service account').textContent).toContain(
-        'Scoped access for scripts and servers'
+        'Scoped access to specific resources'
       )
-      expect(radio('Agent').textContent).toContain('For your AI coding tool')
+      expect(radio('Agent').textContent).toContain('For your AI coding harness')
     })
 
     test('each way to sign in has its own mark', async () => {

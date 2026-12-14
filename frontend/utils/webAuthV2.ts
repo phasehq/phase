@@ -220,11 +220,11 @@ export const WEBAUTH_TOKEN_KINDS: readonly {
   title: string
   line: string
 }[] = [
-  { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
+  { value: 'agent', title: 'Agent', line: 'For your AI coding harness' },
   {
     value: 'service_account',
     title: 'Service account',
-    line: 'Scoped access for scripts and servers',
+    line: 'Scoped access to specific resources',
   },
   { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
 ]

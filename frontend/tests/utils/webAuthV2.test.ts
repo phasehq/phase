@@ -324,11 +324,11 @@ describe('sign in as', () => {
   test('offers the three kinds with the agreed copy', () => {
     // In the order shown: Agent, service account, personal access token
     expect(WEBAUTH_TOKEN_KINDS).toEqual([
-      { value: 'agent', title: 'Agent', line: 'For your AI coding tool' },
+      { value: 'agent', title: 'Agent', line: 'For your AI coding harness' },
       {
         value: 'service_account',
         title: 'Service account',
-        line: 'Scoped access for scripts and servers',
+        line: 'Scoped access to specific resources',
       },
       { value: 'personal', title: 'Personal access token', line: 'Carries your own permissions' },
     ])
