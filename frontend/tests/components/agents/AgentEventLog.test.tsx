@@ -5,6 +5,7 @@ import { toast } from 'react-toastify'
 import { AgentEventLog } from '@/components/agents/AgentEventLog'
 import type { AgentEventConnectionCandidate } from '@/components/agents/AgentEventLogUtils'
 import { AllowAgentConnectionHostOp } from '@/graphql/mutations/agents/manageAgentAssets.gql'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/queries/agents/getAgentEvents.gql', () => ({
   GetAgentEvents: Symbol('GetAgentEvents'),
@@ -1086,6 +1087,56 @@ describe('AgentEventLog leak protection', () => {
       expect(withheld.querySelector('a')).toBeNull()
       expect(withheld.querySelector('[data-withheld]')).not.toBeNull()
     }
+  })
+
+  // Translation replaces a secret's bare name, which React then can't swap for a link or a lock
+  test.each([
+    ['withheld once out of reach', { app_restricted: true }, '[data-withheld]'],
+    ['linked once it can be found', { app_id: 'app-1', environment_id: 'env-1' }, 'a'],
+  ])('a named secret is %s on a page the browser has translated', async (_name, change, marked) => {
+    const found = (extra: Record<string, unknown> = {}) =>
+      leak('found', 4, {
+        outcome: 'censored',
+        detail: {
+          mode: 'censor',
+          placeholders: 'ph:secret:secret-1',
+          secrets: [
+            {
+              placeholder: 'ph:secret:secret-1',
+              app_name: 'orders-service',
+              environment_name: 'Production',
+              secret_id: 'secret-1',
+              ...extra,
+            },
+          ],
+        },
+      })
+    await renderLog([found()])
+    const placeholders = field(expand('found'), 'Placeholders')!
+    expect(placeholders.textContent).toContain('A secret in orders-service (Production)')
+    expect(placeholders.querySelector(marked)).toBeNull()
+
+    translatePage(document.body)
+    // The live tail brings the row again, as the viewer may see it now.
+    ;(useQuery as jest.Mock).mockReturnValue({
+      data: { agentEvents: { events: [found(change)], nextCursor: '4', hasMore: false } },
+      error: undefined,
+      loading: false,
+    })
+    await act(async () =>
+      root.render(
+        <AgentEventLog
+          team="acme"
+          organisationId="org-1"
+          agentId="agent-1"
+          workflows={[{ id: 'workflow-1', name: 'Default', connections: [] }]}
+          canRead
+          canAllowHosts
+        />
+      )
+    )
+
+    expect(placeholders.querySelector(marked)?.textContent).toMatch(/^A secret in /)
   })
 
   test('shows the rest of each kind of event, and any detail it has no words for', async () => {

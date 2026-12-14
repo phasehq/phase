@@ -287,7 +287,7 @@ function LeakProtectionDetail({
                           {secret.label}
                         </Link>
                       ) : (
-                        secret.label
+                        <span>{secret.label}</span>
                       ))}
                   </span>
                 ))}
