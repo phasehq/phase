@@ -266,6 +266,42 @@ describe('Agent setup request fulfillment', () => {
     )
   })
 
+  // Translation replaces the words after the credential's name, which a new one can't go in before
+  test.each([
+    ['loses its credential', 'Old deploy keys', null],
+    ['gains a credential', null, 'Old deploy keys'],
+  ])(
+    'an update whose Connection %s says so on a page the browser has translated',
+    async (_name, before, after) => {
+      const replacing = (name: string | null) => ({
+        ...update,
+        connection: {
+          ...update.connection,
+          authentication: name ? { ...update.connection.authentication, name } : null,
+        },
+      })
+      await renderUpdate(replacing(before))
+      const note = summaryColumns().summary.lastElementChild!
+      expect(note.textContent).toBe(
+        `Update credentials replaces ${before ?? 'the credentials'} on the AWS production Connection. It stays inside the Phase proxy, and its secret values are never copied into the Agent's configuration.`
+      )
+
+      translatePage(document.body)
+      await act(async () =>
+        root.render(
+          <AgentSetupRequestDialog
+            organisationId="org-1"
+            request={replacing(after)}
+            canCreateCredentials
+          />
+        )
+      )
+
+      expect(note.textContent).toContain(after ?? 'the credentials')
+      expect(note.textContent).not.toContain(before ?? 'the credentials')
+    }
+  )
+
   test('an update whose Connection shows no credential is headed by the Connection', async () => {
     await renderUpdate({
       ...update,
