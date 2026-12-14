@@ -9,12 +9,12 @@ class Migration(migrations.Migration):
     atomic = False
 
     dependencies = [
-        ('api', '0155_secretevent_agent_idx'),
+        ('api', '0155_secretevent_agent_columns'),
     ]
 
     operations = [
         AddIndexConcurrently(
             model_name='secretevent',
-            index=models.Index(condition=models.Q(('agent_token__isnull', False)), fields=['agent_token'], name='secret_event_agent_token_idx'),
+            index=models.Index(condition=models.Q(('agent__isnull', False)), fields=['agent'], name='secret_event_agent_idx'),
         ),
     ]

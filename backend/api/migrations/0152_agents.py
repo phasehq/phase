@@ -47,11 +47,6 @@ class Migration(migrations.Migration):
                 ('organisation', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='agents', to='api.organisation')),
             ],
         ),
-        migrations.AddField(
-            model_name='secretevent',
-            name='agent',
-            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='secret_events', to='api.agent'),
-        ),
         migrations.CreateModel(
             name='AgentConnection',
             fields=[
@@ -184,11 +179,6 @@ class Migration(migrations.Migration):
                 ('created_by', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='agent_tokens_created', to='api.organisationmember')),
             ],
         ),
-        migrations.AddField(
-            model_name='secretevent',
-            name='agent_token',
-            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='secret_events', to='api.agenttoken'),
-        ),
         migrations.CreateModel(
             name='AgentWorkflow',
             fields=[
@@ -248,11 +238,6 @@ class Migration(migrations.Migration):
             options={
                 'ordering': ['-ingest_seq'],
             },
-        ),
-        migrations.AddField(
-            model_name='secretevent',
-            name='agent_workflow',
-            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='secret_events', to='api.agentworkflow'),
         ),
         migrations.CreateModel(
             name='AgentWorkflowGrant',

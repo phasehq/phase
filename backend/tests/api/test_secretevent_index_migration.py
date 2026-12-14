@@ -3,7 +3,7 @@ covers, or that only serve LIKE queries, and leaves the foreign keys and every
 index the app queries through in place. It keeps an index when no other valid
 index starts with the same column.
 
-Migrations 0155 to 0157 index each Agent column of the secret log where it is
+Migrations 0156 to 0158 index each Agent column of the secret log where it is
 set, each in a concurrent build of its own."""
 
 import importlib
@@ -245,14 +245,14 @@ def test_reverse_restores_the_foreign_key_indexes():
 
 # Migration, column and index name of each Agent column's partial index.
 AGENT_INDEXES = [
-    ("0155_secretevent_agent_idx", "agent", "secret_event_agent_idx"),
+    ("0156_secretevent_agent_idx", "agent", "secret_event_agent_idx"),
     (
-        "0156_secretevent_agent_token_idx",
+        "0157_secretevent_agent_token_idx",
         "agent_token",
         "secret_event_agent_token_idx",
     ),
     (
-        "0157_secretevent_agent_workflow_idx",
+        "0158_secretevent_agent_workflow_idx",
         "agent_workflow",
         "secret_event_workflow_idx",
     ),
@@ -396,7 +396,7 @@ def _migrate(target):
 def test_the_agent_index_migrations_reverse():
     names = {index_name for _, _, index_name in AGENT_INDEXES}
     try:
-        _migrate(("api", "0154_agenttoken_created_by_set_null"))
+        _migrate(("api", "0155_secretevent_agent_columns"))
         assert not names & set(_index_definitions())
 
         _migrate(None)

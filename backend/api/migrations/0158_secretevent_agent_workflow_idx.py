@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
     atomic = False
 
     dependencies = [
-        ('api', '0156_secretevent_agent_token_idx'),
+        ('api', '0157_secretevent_agent_token_idx'),
     ]
 
     operations = [
