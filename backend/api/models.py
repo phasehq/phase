@@ -1456,10 +1456,7 @@ class SecretEvent(models.Model):
         null=True,
         db_index=False,
     )
-    # Set when an Agent token made the call, through an app Connection of
-    # this Workflow. Not indexed: building an index on this large table would
-    # block writes to the secret log, and every query on these fields is also
-    # narrowed by an indexed column.
+    # Set on an Agent token's calls. Their indexes come in a later migration.
     agent = models.ForeignKey(
         "Agent", on_delete=models.SET_NULL, blank=True, null=True,
         related_name="secret_events", db_index=False,
@@ -2914,9 +2911,11 @@ class AgentToken(models.Model):
     # Cleared when the token is retired, so an old token string and a copy of
     # this row cannot rebuild the Agent key.
     wrapped_key_share = models.CharField(max_length=406)
+    # SET_NULL: a retired token outlives its creator's account, for the secret log.
     created_by = models.ForeignKey(
         OrganisationMember,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
         related_name="agent_tokens_created",
     )
     created_at = models.DateTimeField(auto_now_add=True)

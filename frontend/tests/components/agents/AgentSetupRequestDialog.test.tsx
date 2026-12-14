@@ -6,6 +6,7 @@ import { FulfillAgentRequestOp } from '@/graphql/mutations/agents/manageAgentAss
 import GetAgentSettings from '@/graphql/queries/agents/getAgentSettings.gql'
 import GetProviderList from '@/graphql/queries/syncing/getProviders.gql'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   FulfillAgentRequestOp: Symbol('FulfillAgentRequestOp'),
@@ -265,6 +266,42 @@ describe('Agent setup request fulfillment', () => {
     )
   })
 
+  // Translation replaces the words after the credential's name, which a new one can't go in before
+  test.each([
+    ['loses its credential', 'Old deploy keys', null],
+    ['gains a credential', null, 'Old deploy keys'],
+  ])(
+    'an update whose Connection %s says so on a page the browser has translated',
+    async (_name, before, after) => {
+      const replacing = (name: string | null) => ({
+        ...update,
+        connection: {
+          ...update.connection,
+          authentication: name ? { ...update.connection.authentication, name } : null,
+        },
+      })
+      await renderUpdate(replacing(before))
+      const note = summaryColumns().summary.lastElementChild!
+      expect(note.textContent).toBe(
+        `Update credentials replaces ${before ?? 'the credentials'} on the AWS production Connection. It stays inside the Phase proxy, and its secret values are never copied into the Agent's configuration.`
+      )
+
+      translatePage(document.body)
+      await act(async () =>
+        root.render(
+          <AgentSetupRequestDialog
+            organisationId="org-1"
+            request={replacing(after)}
+            canCreateCredentials
+          />
+        )
+      )
+
+      expect(note.textContent).toContain(after ?? 'the credentials')
+      expect(note.textContent).not.toContain(before ?? 'the credentials')
+    }
+  )
+
   test('an update whose Connection shows no credential is headed by the Connection', async () => {
     await renderUpdate({
       ...update,
@@ -430,6 +467,20 @@ describe('Agent setup request fulfillment', () => {
       const variables = await pickAndComplete()
       expect(variables.untilRevoked).toBe(true)
       expect(variables).not.toHaveProperty('durationSeconds')
+    })
+
+    // Translation replaces the note's text nodes, which React then can't take out one by one
+    test('leaves until revoked on a page the browser has translated', async () => {
+      const note = 'Access lasts until a member revokes it.'
+      await renderDialog(asked(3600))
+      await choose(duration(), 'forever')
+      expect(container.textContent).toContain(note)
+
+      translatePage(document.body)
+      await choose(duration(), '8h')
+
+      expect(duration().value).toBe('8h')
+      expect(container.textContent).not.toContain(note)
     })
 
     test('a custom duration below the minimum cannot be granted', async () => {

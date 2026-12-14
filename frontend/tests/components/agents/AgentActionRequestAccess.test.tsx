@@ -8,6 +8,7 @@ import {
 } from '@/components/agents/AgentActionRequest'
 import GetAgentSettings from '@/graphql/queries/agents/getAgentSettings.gql'
 import { buttonNamed, click, field, settle, type } from './customConnectionTestKit'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   ApproveAgentRequestActionOp: 'approve',
@@ -179,7 +180,7 @@ describe('reviewing requests for access, renewals and context', () => {
       await open(allowRequest())
 
       const text = container.textContent!
-      expect(text).toContain('The call that was refused')
+      expect(text).toContain('The refused call, as the Agent reports it')
       expect(text).toContain('DELETE api.github.com')
       expect(text).toContain('/repos/acme/x')
       expect(text).toContain('Rule that would be added')
@@ -326,9 +327,194 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(container.textContent).toContain('Allow DELETE /repos/acme/x')
       expect(container.textContent).toContain('This is temporary')
     })
+
+    // Translation replaces the closing note's text nodes, which React then can't take out one by one
+    test('the request list drops an allow that ran out on a page the browser has translated', async () => {
+      const inForce = (temporaryAllows: unknown[]): AgentActionRequest => {
+        const request = allowRequest()
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          actionReview: { ...review, current: { ...review.current, temporaryAllows } },
+        }
+      }
+      const earlier = { id: 'allow-1', class: 'update', expiresAt: '2999-01-01T00:00:00Z' }
+      const note =
+        'This is temporary: asked for 1 hour. The allow ends on its own and never changes a ' +
+        "Block rule or the secret guard. The Connection's rules now: reads, creates and updates " +
+        'allowed, deletes ask.'
+      await act(async () => root.render(<AgentActionReview request={inForce([earlier])} />))
+      const closing = Array.from(container.querySelectorAll('p')).pop()!
+      expect(closing.textContent).toBe(`${note} 1 temporary allow is in force.`)
+
+      translatePage(document.body)
+      await act(async () => root.render(<AgentActionReview request={inForce([])} />))
+
+      expect(closing.textContent).toBe(note)
+    })
+
+    // Translation replaces the app layout's words, which React then can't remove for the other's
+    test('an allow whose app was deleted is still shown on a page the browser has translated', async () => {
+      const onApp = (app: { id: string; name: string } | null): AgentActionRequest => {
+        const request = allowRequest()
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          actionReview: {
+            ...review,
+            current: {
+              ...review.current,
+              app,
+              environments: app ? [{ id: 'env-1', name: 'Development' }] : [],
+            },
+            requested: { ...review.requested, allow: { classes: ['update'] } },
+          },
+        }
+      }
+      await act(async () =>
+        root.render(<AgentActionReview request={onApp({ id: 'app-1', name: 'orders' })} />)
+      )
+      expect(container.textContent).toContain(
+        'Asks for Update secrets on GitHub, which its access rules answer with Ask.'
+      )
+
+      translatePage(document.body)
+      await act(async () => root.render(<AgentActionReview request={onApp(null)} />))
+
+      expect(container.textContent).toContain(
+        'Asks to let one kind of call through on GitHub, which the access rules refused with Ask.'
+      )
+    })
+
+    describe('on an AWS Connection', () => {
+      const everyService = 'it applies to every AWS service this Connection reaches'
+      const awsRequest = (): AgentActionRequest => {
+        const request = allowRequest()
+        const refused = { method: 'POST', host: 'sts.amazonaws.com', path: '/', class: 'create' }
+        const allow = { match: { methods: ['POST'], path: '/' } }
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          connection: { id: 'connection-1', name: 'AWS', serviceType: 'aws' },
+          action: { ...(request.action as object), allow, blockedCall: refused },
+          actionReview: {
+            ...review,
+            current: { ...review.current, name: 'AWS' },
+            requested: { ...review.requested, allow, blockedCall: refused },
+          },
+        }
+      }
+
+      test('warns that the rule has no host and reaches every AWS service, as reviewed and while narrowing', async () => {
+        await open(awsRequest())
+        const review = container.querySelector('section[aria-label="Requested change"]')!
+        expect(review.textContent).toContain('POST sts.amazonaws.com')
+        expect(review.textContent).toContain('This rule names no host.')
+        expect(review.textContent).toContain(everyService)
+
+        // Said once, and still on screen for a narrower path or a whole class.
+        const warnings = () => container.textContent!.split(everyService).length - 1
+        await click(container, 'Narrow the rule')
+        expect(warnings()).toBe(1)
+        await choose(select('-allow-scope'), 'class')
+        expect(warnings()).toBe(1)
+      })
+
+      test('warns whatever the letter case of the service type', async () => {
+        const request = awsRequest()
+        await open({ ...request, connection: { ...request.connection!, serviceType: 'AWS' } })
+        expect(container.textContent).toContain(everyService)
+      })
+
+      test('the request list warns the same way', async () => {
+        await act(async () => root.render(<AgentActionReview request={awsRequest()} />))
+        expect(container.textContent).toContain(everyService)
+      })
+
+      test('another Connection gets no such warning', async () => {
+        const request = allowRequest()
+        await open({
+          ...request,
+          connection: { id: 'connection-1', name: 'GitHub', serviceType: 'github' },
+        })
+        expect(container.textContent).not.toContain('names no host')
+        await click(container, 'Narrow the rule')
+        expect(container.textContent).not.toContain(everyService)
+      })
+    })
+
+    describe('on a custom Connection', () => {
+      const everyHost = 'it applies on every host this Connection covers'
+      const twoHosts = [
+        { match: 'exact', value: 'admin.example.com', port: 443 },
+        { match: 'exact', value: 'api.example.com', port: 8443 },
+      ]
+      const customRequest = (
+        hosts: unknown[],
+        blockedCallCovered: boolean | null = true
+      ): AgentActionRequest => {
+        const request = allowRequest()
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          connection: { id: 'connection-1', name: 'Example API', serviceType: 'http' },
+          actionReview: {
+            ...review,
+            current: { ...review.current, name: 'Example API', hosts, blockedCallCovered },
+          },
+        }
+      }
+
+      test('warns that the rule applies on every host it lists, as reviewed and while narrowing', async () => {
+        await open(customRequest(twoHosts))
+        const review = container.querySelector('section[aria-label="Requested change"]')!
+        expect(review.textContent).toContain('This rule names no host.')
+        expect(review.textContent).toContain(everyHost)
+        expect(review.textContent).toContain('admin.example.com:443')
+        expect(review.textContent).toContain('api.example.com:8443')
+
+        const warnings = () => container.textContent!.split(everyHost).length - 1
+        expect(warnings()).toBe(1)
+        await click(container, 'Narrow the rule')
+        expect(warnings()).toBe(1)
+        await choose(select('-allow-scope'), 'class')
+        expect(warnings()).toBe(1)
+      })
+
+      test('lists a suffix rule with the name it covers itself', async () => {
+        await open(customRequest([{ match: 'suffix', value: '.example.com', port: 443 }]))
+        expect(container.textContent).toContain(everyHost)
+        expect(container.textContent).toContain('*.example.com:443 and example.com:443')
+      })
+
+      test('the request list warns the same way', async () => {
+        await act(async () => root.render(<AgentActionReview request={customRequest(twoHosts)} />))
+        expect(container.textContent).toContain(everyHost)
+        expect(container.textContent).toContain('api.example.com:8443')
+      })
+
+      test('a Connection on one exact host gets no such warning', async () => {
+        await open(customRequest([{ match: 'exact', value: 'api.example.com', port: 443 }]))
+        expect(container.textContent).not.toContain('names no host')
+      })
+
+      test('says when the Connection does not cover the host the Agent named', async () => {
+        const notCovered = 'The Agent named a host this Connection does not cover.'
+        await open(customRequest([{ match: 'exact', value: 'api.example.com', port: 443 }]))
+        expect(container.textContent).not.toContain(notCovered)
+
+        await act(async () => root.unmount())
+        root = createRoot(container)
+        await open(customRequest([{ match: 'exact', value: 'api.example.com', port: 443 }], false))
+        expect(container.textContent).toContain(notCovered)
+      })
+    })
   })
 
   describe('a renewal', () => {
+    const accessRow = () =>
+      Array.from(container.querySelectorAll('dt')).find((term) => term.textContent === 'Access')
+
     test('shows the Connection, where its access stands and the duration asked for', async () => {
       await open(renewRequest())
 
@@ -342,6 +528,26 @@ describe('reviewing requests for access, renewals and context', () => {
       await open(renewRequest())
 
       expect(container.textContent).not.toContain('Environments')
+    })
+
+    test('shows access a member revoked as revoked, with when it was revoked', async () => {
+      const request = renewRequest()
+      request.actionReview = {
+        ...request.actionReview!,
+        current: {
+          name: 'GitHub',
+          state: 'revoked',
+          expiresAt: '2026-11-13T10:00:00Z',
+          revokedAt: '2026-11-13T07:00:00Z',
+        },
+      }
+      await open(request)
+
+      expect(container.textContent).toContain('Revoked')
+      expect(container.textContent).not.toContain('Expired')
+      const times = Array.from(container.querySelectorAll('time')).map((time) => time.dateTime)
+      expect(times).toContain('2026-11-13T07:00:00.000Z')
+      expect(times).not.toContain('2026-11-13T10:00:00.000Z')
     })
 
     test('shows the app and the environments the renewed access reaches', async () => {
@@ -367,6 +573,32 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(text).toContain('Orders')
       expect(text).toContain('Development')
       expect(text).toContain('Production')
+    })
+
+    test('shows the access the renewed grant gives back', async () => {
+      const request = renewRequest()
+      request.actionReview = {
+        ...request.actionReview!,
+        current: {
+          name: 'Orders secrets',
+          state: 'expired',
+          expiresAt: '2026-11-13T10:00:00Z',
+          policy: { version: 1, default: 'allow', rules: [] },
+          app: { id: 'app-1', name: 'Orders' },
+          appRestricted: false,
+          environments: [{ id: 'env-1', name: 'Production', envType: 'PROD' }],
+          hiddenEnvironmentCount: 0,
+        },
+      }
+      await open(request)
+
+      expect(accessRow()?.nextElementSibling?.textContent).toBe('Reads and writes allowed')
+    })
+
+    test('shows no access rules for a Connection that takes none', async () => {
+      await open(renewRequest())
+
+      expect(accessRow()).toBeUndefined()
     })
 
     test('says so when the viewer cannot see the app a renewal is about', async () => {
@@ -487,6 +719,23 @@ describe('reviewing requests for access, renewals and context', () => {
       )
       expect(container.textContent).toContain('16,385 / 16,384: too long to save')
       expect(buttonNamed(container, 'Approve context change')!.disabled).toBe(true)
+    })
+
+    // Translation replaces the counter's text nodes, which React can't remove as the text shrinks
+    test('text cut back to the cap is counted on a page the browser has translated', async () => {
+      await open(contextRequest())
+      await click(container, 'Edit request')
+      const text = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Requested context"]'
+      )!
+      await type(text, 'x'.repeat(16385))
+      const counter = text.closest('[id$="-edit"]')!.querySelector('p[aria-live]')!
+      expect(counter.textContent).toBe('16,385 / 16,384: too long to save')
+
+      translatePage(document.body)
+      await type(text, 'x'.repeat(16384))
+
+      expect(counter.textContent).toBe('16,384 / 16,384')
     })
   })
 

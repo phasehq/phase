@@ -2,6 +2,8 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AgentMesh, type AgentMeshPermissions } from '@/components/agents/AgentMesh'
 import { buildMeshModel, type MeshModel } from '@/components/agents/AgentMeshUtils'
+import { translatePage } from '@/tests/helpers/pageTranslation'
+import { type as typeInto } from './customConnectionTestKit'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -186,6 +188,44 @@ describe('AgentMesh', () => {
     expect(card.textContent).not.toContain('Credentials needed')
   })
 
+  // Translation replaces the app's name on a card, which React then can't remove when the app goes
+  test.each([
+    ['was deleted', { app: null }, 'App deleted'],
+    ['is out of reach', { app: null, appRestricted: true }, "An app you can't access"],
+  ])(
+    'an app Connection card says its app %s on a page the browser has translated',
+    async (_name, change, shown) => {
+      const mesh = (extra: Record<string, unknown> = {}) =>
+        buildMeshModel({
+          agents: [],
+          workflows: [],
+          connections: [
+            {
+              id: 'connection-app',
+              name: 'example-app secrets',
+              serviceType: 'phase_app',
+              state: 'active',
+              authentication: null,
+              app: { id: 'app-1', name: 'example-app' },
+              environments: [{ id: 'env-1', name: 'Development' }],
+              ...extra,
+            },
+          ],
+          requests: [],
+        })
+      await renderMesh({}, mesh())
+      const target = container.querySelector(
+        '[data-mesh-node="connection:connection-app"] .text-xs .truncate'
+      )!
+      expect(target.textContent).toBe('example-app · Development')
+
+      translatePage(document.body)
+      await renderMesh({}, mesh({ ...change, environments: [] }))
+
+      expect(target.textContent).toBe(shown)
+    }
+  )
+
   test('draws one connector between the Workflow row and the Connection card', async () => {
     await renderMesh()
 
@@ -242,6 +282,93 @@ describe('AgentMesh', () => {
       (edge) => (edge.getAttribute('class')?.includes('opacity-80') ? 'lit' : 'dimmed')
     )
     expect(edgeOpacity.sort()).toEqual(['dimmed', 'lit'])
+  })
+
+  describe('a grant that ends', () => {
+    const NOW = Date.parse('2026-12-09T12:00:00Z')
+    const connection = (id: string, name: string) => ({ id, name, serviceType: 'aws' })
+    const agentInput = (id: string, name: string) => ({
+      id,
+      name,
+      harnessType: 'CODEX',
+      status: 'ACTIVE',
+      canMintToken: true,
+    })
+    const expiring = (expiresAt: string | null) =>
+      buildMeshModel({
+        agents: [agentInput('agent-1', 'Deploy bot'), agentInput('agent-2', 'Audit bot')],
+        workflows: [
+          {
+            id: 'deploy',
+            name: 'Deploy',
+            agentId: 'agent-1',
+            grants: [{ id: 'grant-1', expiresAt, connection: connection('aws', 'AWS') }],
+          },
+          {
+            id: 'audit',
+            name: 'Audit',
+            agentId: 'agent-2',
+            grants: [{ id: 'grant-2', connection: connection('logs', 'Logs') }],
+          },
+        ],
+      })
+    const clocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-mesh-expiry]'))
+
+    beforeEach(() => jest.spyOn(Date, 'now').mockReturnValue(NOW))
+    afterEach(() => jest.restoreAllMocks())
+
+    test('shows a clock on its connector alone, saying when it expires', async () => {
+      await renderMesh({}, expiring('2026-12-09T15:00:00Z'))
+
+      expect(container.querySelectorAll('[data-mesh-edges] > g > path')).toHaveLength(2)
+      expect(clocks()).toHaveLength(1)
+      expect(clocks()[0].querySelector('svg')).not.toBeNull()
+      expect(clocks()[0].textContent).toBe('Expires in 3 hours')
+    })
+
+    test.each([
+      ['2026-12-11T12:00:00Z', 'Expires in 2 days'],
+      ['2026-12-09T12:20:00Z', 'Expires in 20 minutes'],
+      ['2026-12-09T11:55:00Z', 'Expired 5 minutes ago'],
+    ])('a grant ending at %s reads "%s"', async (expiresAt, text) => {
+      await renderMesh({}, expiring(expiresAt))
+
+      expect(clocks()[0].textContent).toBe(text)
+    })
+
+    test('a grant with no end has no clock', async () => {
+      await renderMesh({}, expiring(null))
+
+      expect(clocks()).toHaveLength(0)
+    })
+
+    test('the hover reads the time again, and a new end shows without a new line', async () => {
+      await renderMesh({}, expiring('2026-12-09T15:00:00Z'))
+      ;(Date.now as jest.Mock).mockReturnValue(NOW + 2 * 60 * 60 * 1000)
+      await act(async () => {
+        clocks()[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      })
+      expect(clocks()[0].textContent).toBe('Expires in 1 hour')
+
+      // jsdom measures every card at the same place, so the line itself does not change.
+      ;(Date.now as jest.Mock).mockReturnValue(NOW)
+      await act(async () => {
+        clocks()[0].dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+      })
+      await renderMesh({}, expiring('2026-12-10T12:00:00Z'))
+      expect(clocks()[0].textContent).toBe('Expires tomorrow')
+    })
+
+    test('dims with its connector while another Agent is in focus', async () => {
+      await renderMesh({}, expiring('2026-12-09T15:00:00Z'))
+
+      await act(async () => {
+        container
+          .querySelector('[data-mesh-node="agent:agent-2"]')!
+          .dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      })
+      expect(clocks()[0].className).toContain('opacity-10')
+    })
   })
 
   test('the pending alert filters the canvas to Agents with pending requests', async () => {
@@ -454,6 +581,32 @@ describe('AgentMesh', () => {
       await act(async () => button('Clear search').click())
       expect(search.value).toBe('')
       expect(cards()).toHaveLength(5)
+    })
+
+    // Translation replaces the words of "no match", which React then can't remove for "none yet"
+    test('an unmatched column says "none yet" on a page the browser has translated', async () => {
+      await renderMesh({}, chipModel())
+      await typeInto(
+        container.querySelector<HTMLInputElement>('input[aria-label="Search the canvas"]')!,
+        'orders'
+      )
+      const placeholder = container.querySelector('[data-mesh-column] .border-dashed')!
+      expect(placeholder.textContent).toBe('No Agents match this search.')
+
+      translatePage(document.body)
+      // The last Agent is deleted; a Connection that matches the search stays.
+      await renderMesh(
+        {},
+        buildMeshModel({
+          agents: [],
+          workflows: [],
+          connections: [{ id: 'orders', name: 'orders', serviceType: 'postgres' }],
+        })
+      )
+
+      expect(placeholder.textContent).toBe(
+        'No Agents yet. Create an Agent to start building the graph.'
+      )
     })
 
     test('says "none yet" only when there are none', async () => {
@@ -679,6 +832,21 @@ describe('AgentMesh', () => {
     )
 
     expect(mockPush).toHaveBeenCalledWith('/phase/agents/agent-9')
+  })
+
+  // Translation replaces the restricted notice's words, which React then can't remove for others
+  test('a restricted Connections column opens on a page the browser has translated', async () => {
+    const none = buildMeshModel({ agents: [], workflows: [] })
+    await renderMesh({ canReadConnections: false }, none)
+    const placeholder = container.querySelectorAll('[data-mesh-column] .border-dashed')[1]
+    expect(placeholder.textContent).toBe('Connections are restricted for your role.')
+
+    translatePage(document.body)
+    await renderMesh({ canReadConnections: true }, none)
+
+    expect(placeholder.textContent).toBe(
+      'No Connections yet. Create one to define a trusted service endpoint for your Agents.'
+    )
   })
 
   test('permission-gates additive Agent and Connection actions', async () => {

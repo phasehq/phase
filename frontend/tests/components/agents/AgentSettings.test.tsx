@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AgentSettings } from '@/components/agents/AgentSettings'
 import { CREDENTIAL_FORMATS } from '@/utils/agents/credentialFormats'
 import { FORMAT_CANARY, FORMAT_CANARY_TRY } from '@/utils/agents/tryPrompts'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/components/agents/AgentDialogs', () => ({
   AgentHarnessDialog: () => null,
@@ -29,7 +30,7 @@ jest.mock('next/link', () => ({
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-describe('AgentSettings leak protection', () => {
+describe('AgentSettings', () => {
   let container: HTMLDivElement
   let root: Root
   const onToggleFormats = jest.fn()
@@ -124,5 +125,20 @@ describe('AgentSettings leak protection', () => {
     // Never what the value is replaced with: a model told that could answer it unread.
     expect(section().textContent).not.toContain('phase_formats_working')
     expect(section().querySelector('a[href="/acme/agents/agent-1/logs"]')).not.toBeNull()
+  })
+
+  // Translation replaces the label's text node, which a new harness's icon then can't go in before
+  test('shows a changed harness on a page the browser has translated', async () => {
+    await render()
+    const harness = Array.from(container.querySelectorAll('dt')).find(
+      (term) => term.textContent === 'Harness'
+    )!.nextElementSibling!
+    expect(harness.textContent).toBe('Claude Code')
+
+    translatePage(document.body)
+    await render({ agent: { id: 'agent-1', name: 'Deploy bot', harnessType: 'codex' } })
+
+    expect(harness.textContent).toBe('Codex')
+    expect(harness.querySelectorAll('svg')).toHaveLength(1)
   })
 })

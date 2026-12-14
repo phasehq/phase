@@ -332,8 +332,10 @@ export function AgentSetupRequestDialog({
             {isUpdate ? (
               <>
                 <strong>Update credentials</strong> replaces{' '}
-                {currentCredential ? <strong>{currentCredential}</strong> : 'the credentials'} on{' '}
-                {connectionPhrase}.
+                <span>
+                  {currentCredential ? <strong>{currentCredential}</strong> : 'the credentials'}
+                </span>{' '}
+                on {connectionPhrase}.
               </>
             ) : (
               <>

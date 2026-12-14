@@ -6,11 +6,18 @@ import { Alert } from '@/components/common/Alert'
 import { AgentBadge, AgentTime } from '@/components/agents/AgentUI'
 import { describeDuration } from '@/utils/agents/accessDuration'
 import { describeTarget, policyRestricts } from '@/utils/agents/accessPolicy'
+import { describeHttpHost } from '@/utils/agents/httpDefinition'
 import { diffLines, diffStats } from '@/utils/agents/textDiff'
-import { ACCESS_LEVEL_LABEL, describeClasses, policyWords } from '@/utils/agents/appAccess'
+import {
+  ACCESS_LEVEL_LABEL,
+  describeClasses,
+  policySummary,
+  policyWords,
+} from '@/utils/agents/appAccess'
 import { AppEnvironments, WithheldApp } from '@/components/agents/WithheldAsset'
 import type {
   AccessRecord,
+  AllowHost,
   AllowReview,
   AllowTarget,
   AppAccessReview,
@@ -51,14 +58,72 @@ export function BlockedCallDetails({ call }: { call: NonNullable<AllowReview['bl
   )
 }
 
+/** An allow stores no host, so on an AWS Connection it reaches every AWS service. */
+export function AwsAllowWarning({ serviceType }: { serviceType?: string | null }) {
+  if (serviceType?.toLowerCase() !== 'aws') return null
+  return (
+    <Alert variant="warning" icon size="sm">
+      <span className="text-xs">
+        This rule names no host. Until it ends, it applies to every AWS service this Connection
+        reaches, not just the host of the refused call.
+      </span>
+    </Alert>
+  )
+}
+
+const describeAllowHost = (rule: AllowHost) => {
+  if (rule.match === 'exact') return describeHttpHost(rule)
+  // The proxy matches a suffix rule's own name as well as the names below it.
+  const own = describeHttpHost({ ...rule, match: 'exact', value: rule.value.replace(/^\./, '') })
+  return `${describeHttpHost(rule)} and ${own}`
+}
+
+/** An allow stores no host, so on a custom Connection it applies on each of its hosts. */
+export function AllowHostsWarning({ hosts }: { hosts: AllowReview['hosts'] }) {
+  if (!hosts || (hosts.length < 2 && !hosts.some((rule) => rule.match === 'suffix'))) return null
+  return (
+    <Alert variant="warning" icon size="sm">
+      <div className="min-w-0 space-y-1 text-xs">
+        <p>
+          This rule names no host. Until it ends, it applies on every host this Connection covers:
+        </p>
+        <ul>
+          {hosts.map((rule) => (
+            <li key={describeAllowHost(rule)}>
+              <code className="break-all">{describeAllowHost(rule)}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Alert>
+  )
+}
+
+/** Rules on the Workflow's other Connections that approving gets around, one sentence each. */
+export function OverrideWarning({ lines }: { lines: string[] }) {
+  if (lines.length === 0) return null
+  return (
+    <Alert variant="warning" icon size="sm">
+      <div className="min-w-0 space-y-1 text-xs">
+        {lines.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </div>
+    </Alert>
+  )
+}
+
 /** The rule an allow request would add, with what it does and does not do. */
 export function AllowDetails({
   review,
   target,
+  serviceType,
 }: {
   review: AllowReview
   /** The reviewer's narrowed rule, when it differs from the requested one. */
   target?: AllowTarget
+  /** The Connection's service type, when known. */
+  serviceType?: string | null
 }) {
   const shown = target ?? review.allow
   const summary =
@@ -67,7 +132,7 @@ export function AllowDetails({
       : ''
   if (review.app || review.visibility.appRestricted)
     return (
-      <div className="space-y-3">
+      <div key="app" className="space-y-3">
         <p className="text-xs">
           Asks for{' '}
           <strong>
@@ -93,7 +158,8 @@ export function AllowDetails({
       </div>
     )
   return (
-    <div className="space-y-3">
+    // Keyed apart from the app layout, so a change of layout diffs no text of one into the other
+    <div key="call" className="space-y-3">
       <p className="text-xs">
         Asks to let one kind of call through on{' '}
         <strong>{review.connectionName || 'this Connection'}</strong>, which the access rules
@@ -102,9 +168,17 @@ export function AllowDetails({
       {review.blockedCall && (
         <section aria-label="Blocked call" className="space-y-1.5">
           <h4 className="text-2xs font-semibold uppercase tracking-wider text-neutral-500">
-            The call that was refused
+            The refused call, as the Agent reports it
           </h4>
           <BlockedCallDetails call={review.blockedCall} />
+          {review.blockedCallCovered === false && (
+            <Alert variant="warning" icon size="sm">
+              <span className="text-xs">
+                The Agent named a host this Connection does not cover. The rule below does not
+                depend on it.
+              </span>
+            </Alert>
+          )}
         </section>
       )}
       <section aria-label="Rule that would be added" className="space-y-1.5">
@@ -115,13 +189,18 @@ export function AllowDetails({
           Allow <code className="break-all">{describeTarget(shown) || 'nothing'}</code>
         </p>
       </section>
+      <AwsAllowWarning serviceType={serviceType} />
+      <AllowHostsWarning hosts={review.hosts} />
       <p className="text-xs text-neutral-500">
-        This is temporary
-        {review.durationSeconds ? `: asked for ${describeDuration(review.durationSeconds)}` : ''}.
-        The allow ends on its own and never changes a Block rule or the secret guard.
-        {summary && ` The Connection's rules now: ${summary}.`}
-        {review.temporaryAllows.length > 0 &&
-          ` ${review.temporaryAllows.length} temporary ${review.temporaryAllows.length === 1 ? 'allow is' : 'allows are'} in force.`}
+        {[
+          'This is temporary',
+          review.durationSeconds ? `: asked for ${describeDuration(review.durationSeconds)}` : '',
+          '. The allow ends on its own and never changes a Block rule or the secret guard.',
+          summary ? ` The Connection's rules now: ${summary}.` : '',
+          review.temporaryAllows.length > 0
+            ? ` ${review.temporaryAllows.length} temporary ${review.temporaryAllows.length === 1 ? 'allow is' : 'allows are'} in force.`
+            : '',
+        ].join('')}
       </p>
     </div>
   )
@@ -140,6 +219,7 @@ const RENEW_STATE: Record<
 /** A renewal: the Connection, where its access stands, and for how long it is asked. */
 export function RenewDetails({ review }: { review: RenewReview }) {
   const state = RENEW_STATE[review.state]
+  const endsAt = review.state === 'revoked' ? review.revokedAt : review.expiresAt
   return (
     <div className="space-y-3">
       <p className="text-xs">
@@ -151,10 +231,9 @@ export function RenewDetails({ review }: { review: RenewReview }) {
         <Field label="Access now">
           <span className="inline-flex items-center gap-2">
             <AgentBadge tone={state.tone}>{state.label}</AgentBadge>
-            {review.expiresAt && (
+            {endsAt && (
               <span className="text-neutral-500">
-                {review.state === 'active' ? 'ends' : 'ended'}{' '}
-                <AgentTime value={review.expiresAt} />
+                {review.state === 'active' ? 'ends' : 'ended'} <AgentTime value={endsAt} />
               </span>
             )}
           </span>
@@ -173,6 +252,7 @@ export function RenewDetails({ review }: { review: RenewReview }) {
             </Field>
           </>
         )}
+        {review.policy && <Field label="Access">{policySummary(review.policy)}</Field>}
       </dl>
     </div>
   )

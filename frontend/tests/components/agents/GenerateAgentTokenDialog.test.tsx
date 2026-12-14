@@ -4,6 +4,7 @@ import { useMutation } from '@apollo/client'
 import { MintAgentTokenDialog } from '@/components/agents/AgentDialogs'
 import { MintAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
 import { generateAgentName } from '@/utils/agents/names'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   MintAgentTokenOp: Symbol('MintAgentTokenOp'),
@@ -254,6 +255,25 @@ describe('MintAgentTokenDialog', () => {
       'input[aria-label="Custom expiry date"]'
     )!
     expect(date.min).toBe(new Date().toLocaleDateString('en-CA'))
+  })
+
+  // Translation replaces each label's text node, which the option's icon then can't be swapped in before
+  test('picks another expiry on a page the browser has translated', async () => {
+    await renderDialog()
+    await openDialog()
+    const options = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')
+      )
+    const custom = options().find((button) => /custom/i.test(button.textContent || ''))!
+
+    translatePage(document.body)
+    await act(async () => custom.click())
+
+    expect(custom.getAttribute('aria-checked')).toBe('true')
+    expect(options().map((option) => option.querySelectorAll('svg').length)).toEqual(
+      options().map(() => 1)
+    )
   })
 
   test('matches the Create Agent dialog width', async () => {

@@ -380,7 +380,7 @@ export default function AgentConnectionsPage() {
                                 onOpen={() => refetch()}
                               />
                             )}
-                            {/* Saving its environments would drop the ones the viewer cannot see. */}
+                            {/* The editor cannot show the environments the viewer cannot see. */}
                             {canUpdate &&
                               appSecrets &&
                               !appGone &&
@@ -513,11 +513,14 @@ export default function AgentConnectionsPage() {
                                           fallback="never"
                                         />
                                         {(connection.valueUpdatedBy?.fullName ||
-                                          connection.valueUpdatedBy?.email) &&
-                                          ` by ${
-                                            connection.valueUpdatedBy.fullName ||
-                                            connection.valueUpdatedBy.email
-                                          }`}
+                                          connection.valueUpdatedBy?.email) && (
+                                          <span>
+                                            {` by ${
+                                              connection.valueUpdatedBy.fullName ||
+                                              connection.valueUpdatedBy.email
+                                            }`}
+                                          </span>
+                                        )}
                                       </span>
                                     </DetailField>
                                   </>
@@ -540,7 +543,7 @@ export default function AgentConnectionsPage() {
                                           {credential.name}
                                         </Link>
                                       ) : (
-                                        credential.name
+                                        <span>{credential.name}</span>
                                       )}
                                       {credential?.provider?.name && (
                                         <span className="font-normal text-neutral-500">
@@ -556,7 +559,11 @@ export default function AgentConnectionsPage() {
                                           ? hosts
                                           : builtInHostsFor(connection.serviceType)
                                         return shown.length ? (
-                                          <AgentHostList hosts={shown} />
+                                          // Approving covers every host, so none is folded away.
+                                          <AgentHostList
+                                            hosts={shown}
+                                            limit={reviewPending ? shown.length : undefined}
+                                          />
                                         ) : (
                                           <span className="font-normal text-neutral-500">None</span>
                                         )
@@ -581,13 +588,15 @@ export default function AgentConnectionsPage() {
                                         {showHostOverride && hostOverrideApproved && (
                                           <FaCheckCircle aria-hidden="true" className="shrink-0" />
                                         )}
-                                        {showHostOverride
-                                          ? hostOverrideApproved
-                                            ? 'Approved override'
-                                            : 'Custom host override'
-                                          : hosts.length || showEndpointDetails
-                                            ? 'Configured endpoint'
-                                            : 'Built in'}
+                                        <span>
+                                          {showHostOverride
+                                            ? hostOverrideApproved
+                                              ? 'Approved override'
+                                              : 'Custom host override'
+                                            : hosts.length || showEndpointDetails
+                                              ? 'Configured endpoint'
+                                              : 'Built in'}
+                                        </span>
                                       </span>
                                     </DetailField>
                                   </>
