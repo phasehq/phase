@@ -205,7 +205,7 @@ def test_model_matches_the_migrated_state():
         "user": True,
         "service_token": True,
         "service_account": True,
-        # Added later; their indexes come in a later migration.
+        # Added later, with partial indexes of their own.
         "agent": False,
         "agent_token": False,
         "agent_workflow": False,
