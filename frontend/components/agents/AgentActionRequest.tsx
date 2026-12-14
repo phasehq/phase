@@ -195,7 +195,7 @@ function DiffSection({ title, entries }: { title: string; entries: DiffEntry[] }
                 ) : (
                   <>
                     {entry.label !== (entry.after ?? entry.before) && (
-                      <span className="font-medium">{entry.label} </span>
+                      <span className="font-medium">{`${entry.label} `}</span>
                     )}
                     <code
                       className={clsx(

@@ -9,6 +9,7 @@ import {
 import { decryptAsymmetric, randomFormattedKeyPair } from '@/utils/crypto/general'
 import type { HttpDefinition } from '@/utils/agents/httpDefinition'
 import { buttonNamed, click, field, settle, type } from './customConnectionTestKit'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   ApproveAgentRequestActionOp: 'approve',
@@ -516,6 +517,20 @@ describe('reviewing a request that carries an action', () => {
 
     const variables = await approved('Approve change')
     expect(variables.action.name).toBe('Example API (files)')
+  })
+
+  // Translation replaces the row's label text, which React then can't remove as the row changes
+  test('an edited change shows a rename on a page the browser has translated', async () => {
+    await open(updateRequest(noPath, false))
+    await click(container, 'Edit request')
+    const name = field(container, 'Connection name')
+
+    translatePage(document.body)
+    await type(name, 'Example API (files)')
+
+    expect(
+      Array.from(container.querySelectorAll('code')).map((code) => code.textContent)
+    ).toContain('Example API (files)')
   })
 
   test('an edited change keeps a rename made while the request is open', async () => {
