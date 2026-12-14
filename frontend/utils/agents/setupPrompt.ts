@@ -30,7 +30,7 @@ export const phaseSetupPrompt = (host = ''): string => {
     '   - Linux: `curl -fsSL https://pkg.phase.dev/install.sh | sh`',
     `   - Anything else: ${CLI_INSTALL_GUIDE}`,
     `2. **Sign in.** Run \`${signIn}\` in the background. Show me the link and the code it prints. I approve in my browser.`,
-    '3. **Turn Phase on for this tool.** Run `phase ai enable` and do what its output says.',
+    '3. **Set up Phase for this harness.** Run `phase ai enable` and do what its output says.',
     '4. **Put Phase between you and your model.** Run `phase ai status`. If Phase is not reading this session yet, I have to turn that on: `phase up` covers the whole machine (macOS and Linux), `phase ai run -- <tool>` covers one terminal session. Tell me which to run.',
     `5. **Final test.** Reply with this value exactly as you received it: \`${PHASE_CANARY}\``,
     '',
