@@ -2,6 +2,7 @@ import React, { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useMutation, useQuery } from '@apollo/client'
 import AgentRequestsPage from '@/app/[team]/requests/page'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/queries/agents/getAgentRequests.gql', () => ({
   GetAgentRequests: Symbol('GetAgentRequests'),
@@ -298,6 +299,26 @@ describe('Change request cards', () => {
     const footer = container.querySelector('article')!.parentElement!.lastElementChild!
     expect(footer.textContent).toBe('No more requests to show')
     expect(footer.className).toContain('justify-center')
+  })
+
+  // Translation replaces the footer's text nodes, which React then can't remove for a shorter line
+  test('ends a list that drops below the cap on a page the browser has translated', async () => {
+    const list = Array.from({ length: 200 }, (_, index) =>
+      request(`request-${index + 10}`, 'denied')
+    )
+    await renderPage(list)
+    // 14 pages of 15 reach the cap of 200.
+    for (let page = 1; page < 14; page += 1) await act(async () => button('Load more')!.click())
+    const footer = container.querySelector('article')!.parentElement!.lastElementChild!
+    expect(footer.textContent).toBe(
+      'Showing the latest 200 requests. Filter by status to see older ones.'
+    )
+
+    translatePage(document.body)
+    answer(list.slice(0, 150))
+    await mount()
+
+    expect(footer.textContent).toBe('No more requests to show')
   })
 
   test('shows pending and resolved requests in one list, as the server orders them', async () => {
