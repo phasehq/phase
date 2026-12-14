@@ -388,15 +388,21 @@ export function WebAuthApproval({
     canMintAgentTokens && !!permissions && userHasPermission(permissions, 'Agents', 'create')
   // The AI tool the CLI says it runs under, when it is one an Agent can be made for
   const reportedHarness = harnessForAITool(session.client?.aiTool)
+  const canCreateServiceAccounts =
+    !!permissions && userHasPermission(permissions, 'ServiceAccounts', 'create')
 
-  const { data: accountsData, loading: accountsLoading } = useQuery<
-    GetWebAuthServiceAccountsQuery,
-    GetWebAuthServiceAccountsQueryVariables
-  >(GetWebAuthServiceAccounts, {
-    variables: { orgId: organisationId ?? '' },
-    skip: !organisationId || needsAccountKeys || kind !== 'service_account',
-    fetchPolicy: 'cache-and-network',
-  })
+  const {
+    data: accountsData,
+    loading: accountsLoading,
+    refetch: refetchAccounts,
+  } = useQuery<GetWebAuthServiceAccountsQuery, GetWebAuthServiceAccountsQueryVariables>(
+    GetWebAuthServiceAccounts,
+    {
+      variables: { orgId: organisationId ?? '' },
+      skip: !organisationId || needsAccountKeys || kind !== 'service_account',
+      fetchPolicy: 'cache-and-network',
+    }
+  )
   const { data: agentsData, loading: agentsLoading } = useQuery<
     GetAgentsQuery,
     GetAgentsQueryVariables
@@ -444,6 +450,14 @@ export function WebAuthApproval({
   >(DenyWebAuthSessionOp, QUIET)
 
   const accounts = (accountsData?.serviceAccounts ?? []).flatMap((item) => (item ? [item] : []))
+  // A service account made in another tab shows up once the person comes back to this one
+  const noAccounts = kind === 'service_account' && !!accountsData && accounts.length === 0
+  useEffect(() => {
+    if (!noAccounts) return
+    const refresh = () => void refetchAccounts?.()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [noAccounts, refetchAccounts])
   // The server refuses a token for an account that holds more access than the user does
   const accountUsable = (item: (typeof accounts)[number]) =>
     (!!ownServiceAccountHandler(item) || item.serverSideKeyManagementEnabled === true) &&
@@ -928,7 +942,19 @@ export function WebAuthApproval({
                       <Spinner size="sm" />
                     ) : accounts.length === 0 ? (
                       <p className="text-xs text-neutral-500">
-                        There are no service accounts you can sign in as in this organisation.
+                        There are no service accounts you can sign in as in this organisation.{' '}
+                        {canCreateServiceAccounts && (
+                          <a
+                            href={`/${organisation.name}/access/service-accounts`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={VIEW_LINK}
+                          >
+                            Create a service account
+                            <FaExternalLinkAlt aria-hidden="true" className="size-2.5" />
+                            <span className="sr-only">(opens in a new tab)</span>
+                          </a>
+                        )}
                       </p>
                     ) : (
                       <WebAuthPicker

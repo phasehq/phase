@@ -1266,10 +1266,28 @@ describe('the CLI login approval form', () => {
       )
     })
 
+    const createLink = () =>
+      Array.from(container.querySelectorAll('a')).find((link) =>
+        link.textContent?.startsWith('Create a service account')
+      )
+
     test('says so when there are none', async () => {
       await mountAs([])
       expect(text()).toContain('There are no service accounts you can sign in as')
       expect(button('Approve').disabled).toBe(true)
+      // This member may not make one, so nothing is offered
+      expect(createLink()).toBeUndefined()
+    })
+
+    test('links to the service accounts page for a member who may make one', async () => {
+      const canCreate = JSON.stringify({
+        ...JSON.parse(permissions()),
+        permissions: { Agents: ['read'], ServiceAccounts: ['create', 'read'] },
+      })
+      const role = { ...organisation().role, permissions: canCreate }
+      await mountAs([], { organisations: [organisation({ role })] })
+      expect(createLink()?.getAttribute('href')).toBe('/acme/access/service-accounts')
+      expect(createLink()?.getAttribute('target')).toBe('_blank')
     })
 
     test('greys out one the user cannot make a token for', async () => {
