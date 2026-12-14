@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AgentMesh, type AgentMeshPermissions } from '@/components/agents/AgentMesh'
 import { buildMeshModel, type MeshModel } from '@/components/agents/AgentMeshUtils'
 import { translatePage } from '@/tests/helpers/pageTranslation'
+import { type as typeInto } from './customConnectionTestKit'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -582,6 +583,32 @@ describe('AgentMesh', () => {
       expect(cards()).toHaveLength(5)
     })
 
+    // Translation replaces the words of "no match", which React then can't remove for "none yet"
+    test('an unmatched column says "none yet" on a page the browser has translated', async () => {
+      await renderMesh({}, chipModel())
+      await typeInto(
+        container.querySelector<HTMLInputElement>('input[aria-label="Search the canvas"]')!,
+        'orders'
+      )
+      const placeholder = container.querySelector('[data-mesh-column] .border-dashed')!
+      expect(placeholder.textContent).toBe('No Agents match this search.')
+
+      translatePage(document.body)
+      // The last Agent is deleted; a Connection that matches the search stays.
+      await renderMesh(
+        {},
+        buildMeshModel({
+          agents: [],
+          workflows: [],
+          connections: [{ id: 'orders', name: 'orders', serviceType: 'postgres' }],
+        })
+      )
+
+      expect(placeholder.textContent).toBe(
+        'No Agents yet. Create an Agent to start building the graph.'
+      )
+    })
+
     test('says "none yet" only when there are none', async () => {
       await renderMesh({}, buildMeshModel({ agents: [], workflows: [] }))
 
@@ -805,6 +832,21 @@ describe('AgentMesh', () => {
     )
 
     expect(mockPush).toHaveBeenCalledWith('/phase/agents/agent-9')
+  })
+
+  // Translation replaces the restricted notice's words, which React then can't remove for others
+  test('a restricted Connections column opens on a page the browser has translated', async () => {
+    const none = buildMeshModel({ agents: [], workflows: [] })
+    await renderMesh({ canReadConnections: false }, none)
+    const placeholder = container.querySelectorAll('[data-mesh-column] .border-dashed')[1]
+    expect(placeholder.textContent).toBe('Connections are restricted for your role.')
+
+    translatePage(document.body)
+    await renderMesh({ canReadConnections: true }, none)
+
+    expect(placeholder.textContent).toBe(
+      'No Connections yet. Create one to define a trusted service endpoint for your Agents.'
+    )
   })
 
   test('permission-gates additive Agent and Connection actions', async () => {

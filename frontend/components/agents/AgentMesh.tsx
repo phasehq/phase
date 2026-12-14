@@ -806,9 +806,7 @@ export function AgentMesh({
   // One column with no match says so in place; the reset lives in the search
   // box, and in the single empty state shown when neither column has a match.
   const noMatch = (cards: string) => (
-    <MeshPlaceholder>
-      No {cards} match {filterNoun}.
-    </MeshPlaceholder>
+    <MeshPlaceholder>{`No ${cards} match ${filterNoun}.`}</MeshPlaceholder>
   )
 
   const visibleModel = useMemo(() => {
@@ -1153,7 +1151,7 @@ export function AgentMesh({
                 ) : (
                   <MeshPlaceholder>
                     <FaLock className="mx-auto mb-1" aria-hidden="true" />
-                    Connections are restricted for your role.
+                    <span>Connections are restricted for your role.</span>
                   </MeshPlaceholder>
                 ))}
             </MeshColumn>
