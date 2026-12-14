@@ -1429,22 +1429,6 @@ class SecretEvent(models.Model):
                 fields=["service_account_token", "-timestamp"],
                 name="sa_token_last_used_idx",
             ),
-            # For deletes of an Agent, its token or Workflow: only rows they made
-            models.Index(
-                fields=["agent"],
-                condition=models.Q(agent__isnull=False),
-                name="secret_event_agent_idx",
-            ),
-            models.Index(
-                fields=["agent_token"],
-                condition=models.Q(agent_token__isnull=False),
-                name="secret_event_agent_token_idx",
-            ),
-            models.Index(
-                fields=["agent_workflow"],
-                condition=models.Q(agent_workflow__isnull=False),
-                name="secret_event_workflow_idx",
-            ),
         ]
 
     id = models.TextField(default=uuid4, primary_key=True, editable=False)
@@ -1472,7 +1456,7 @@ class SecretEvent(models.Model):
         null=True,
         db_index=False,
     )
-    # Set on an Agent token's calls; indexed where set, by the Meta indexes.
+    # Set on an Agent token's calls. Their indexes come in a later migration.
     agent = models.ForeignKey(
         "Agent", on_delete=models.SET_NULL, blank=True, null=True,
         related_name="secret_events", db_index=False,
