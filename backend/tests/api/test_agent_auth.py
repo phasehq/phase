@@ -44,6 +44,8 @@ def _agent_token():
         workflow=workflow,
         created_by=member,
         created_by_id=member.id,
+        # Not pinned to a device
+        device_id=None,
     )
 
 
