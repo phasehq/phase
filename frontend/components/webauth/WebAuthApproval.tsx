@@ -819,36 +819,6 @@ export function WebAuthApproval({
               </span>
             </div>
           )}
-          {organisation && (
-            <div
-              data-testid="webauth-offline"
-              aria-disabled={!offlineOffered || undefined}
-              className={clsx(
-                'flex items-start gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 p-3',
-                offlineOffered && working === null ? 'cursor-pointer' : 'cursor-not-allowed'
-              )}
-              onClick={() => {
-                if (offlineOffered && working === null) setOfflineTicked((ticked) => !ticked)
-              }}
-            >
-              <Checkbox
-                checked={offlineAccess}
-                onChange={setOfflineTicked}
-                disabled={!offlineOffered || working !== null}
-                aria-label="Enable offline access"
-              />
-              <div className={clsx('min-w-0 flex-1', !offlineOffered && 'opacity-60')}>
-                <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                  Enable offline access
-                </div>
-                <p className="mt-0.5 text-xs text-neutral-500">
-                  {offlineOffered
-                    ? 'Allows the offline use of secrets.'
-                    : 'Not available for an Agent token.'}
-                </p>
-              </div>
-            </div>
-          )}
         </WebAuthDevice>
 
         {!organisation && (
@@ -1135,9 +1105,43 @@ export function WebAuthApproval({
                   />
                   <p className="mt-2 text-xs text-neutral-500">
                     {describeWebAuthExpiry(expiry.lifetime)}
-                    {expiry.source === 'saved' && ' Your saved choice on this browser.'}
+                    {expiry.source === 'saved' && ' · Your saved choice on this browser.'}
                   </p>
                 </div>
+              </div>
+
+              {/* A small choice under the token's own details */}
+              <div
+                data-testid="webauth-offline"
+                aria-disabled={!offlineOffered || undefined}
+                className={clsx(
+                  'flex flex-wrap items-center gap-x-2 gap-y-1 text-xs',
+                  offlineOffered && working === null ? 'cursor-pointer' : 'cursor-not-allowed'
+                )}
+                onClick={() => {
+                  if (offlineOffered && working === null) setOfflineTicked((ticked) => !ticked)
+                }}
+              >
+                <Checkbox
+                  size="sm"
+                  checked={offlineAccess}
+                  onChange={setOfflineTicked}
+                  disabled={!offlineOffered || working !== null}
+                  aria-label="Enable offline access"
+                />
+                <span
+                  className={clsx(
+                    'select-none font-medium text-zinc-900 dark:text-zinc-100',
+                    !offlineOffered && 'opacity-60'
+                  )}
+                >
+                  Enable offline access
+                </span>
+                <span className="select-none text-neutral-500">
+                  {offlineOffered
+                    ? 'Allows the offline use of secrets.'
+                    : 'Not available for an Agent token.'}
+                </span>
               </div>
             </>
           )}

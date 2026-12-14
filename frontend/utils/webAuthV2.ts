@@ -365,22 +365,27 @@ export const webAuthExpiryTimestamp = (
   now: number = Date.now()
 ): number | null => (lifetime === WEBAUTH_NEVER ? null : now + lifetime * 1000)
 
-export const formatWebAuthExpiryDate = (timestamp: number): string =>
-  new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const ordinal = (day: number): string => {
+  if (day % 100 >= 11 && day % 100 <= 13) return `${day}th`
+  return `${day}${['th', 'st', 'nd', 'rd'][day % 10] ?? 'th'}`
+}
 
-/** The line under the dropdown. */
+/** "Dec 15th, 1:54 PM", in local time, with the year only when it is not this one. */
+export const formatWebAuthExpiryDate = (timestamp: number, now: number = Date.now()): string => {
+  const date = new Date(timestamp)
+  const month = date.toLocaleString('en-US', { month: 'short' })
+  const year = date.getFullYear() === new Date(now).getFullYear() ? '' : `, ${date.getFullYear()}`
+  const time = date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit' })
+  return `${month} ${ordinal(date.getDate())}${year}, ${time}`
+}
+
+/** The line under the dropdown, and the expiry in the summary after approving. */
 export const describeWebAuthExpiry = (lifetime: number, now: number = Date.now()): string => {
   const timestamp = webAuthExpiryTimestamp(lifetime, now)
-  return timestamp === null
-    ? 'This token will never expire.'
-    : `This token will expire on ${formatWebAuthExpiryDate(timestamp)}.`
+  return timestamp === null ? 'Never expires' : `Expires ${formatWebAuthExpiryDate(timestamp, now)}`
 }
 
-/** The expiry as it reads in the summary after approving. */
-export const summariseWebAuthExpiry = (lifetime: number, now: number = Date.now()): string => {
-  const timestamp = webAuthExpiryTimestamp(lifetime, now)
-  return timestamp === null ? 'Never expires' : `Expires on ${formatWebAuthExpiryDate(timestamp)}`
-}
+export const summariseWebAuthExpiry = describeWebAuthExpiry
 
 // ---------------------------------------------------------------------------
 // The sealed answer

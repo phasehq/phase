@@ -15,6 +15,7 @@ import {
   defaultWebAuthOrganisation,
   describeLifetime,
   describeWebAuthExpiry,
+  formatWebAuthExpiryDate,
   initialTokenKind,
   initialWebAuthExpiry,
   isRefusedByBackend,
@@ -603,22 +604,20 @@ describe('the resulting date', () => {
     expect(timestamp).toBeLessThanOrEqual(Date.now() + DAY * 1000)
   })
 
-  test('is shown under the dropdown', () => {
-    const shown = new Date(now + DAY * 1000).toLocaleString(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    })
-    expect(describeWebAuthExpiry(DAY, now)).toBe(`This token will expire on ${shown}.`)
-    expect(describeWebAuthExpiry(0, now)).toBe('This token will never expire.')
-  })
-
-  test('is shown in the summary after approving', () => {
-    const shown = new Date(now + 7 * DAY * 1000).toLocaleString(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    })
-    expect(summariseWebAuthExpiry(7 * DAY, now)).toBe(`Expires on ${shown}`)
-    expect(summariseWebAuthExpiry(0, now)).toBe('Never expires')
+  test('reads as a day and a time, with the year only when it is not this one', () => {
+    const at = (month: number, day: number, year = 2026) =>
+      new Date(year, month, day, 13, 54).getTime()
+    const today = at(11, 14)
+    expect(describeWebAuthExpiry((at(11, 15) - today) / 1000, today)).toBe(
+      'Expires Dec 15th, 1:54 PM'
+    )
+    expect(formatWebAuthExpiryDate(at(11, 1), today)).toBe('Dec 1st, 1:54 PM')
+    expect(formatWebAuthExpiryDate(at(11, 22), today)).toBe('Dec 22nd, 1:54 PM')
+    expect(formatWebAuthExpiryDate(at(11, 13), today)).toBe('Dec 13th, 1:54 PM')
+    expect(formatWebAuthExpiryDate(at(0, 3, 2027), today)).toBe('Jan 3rd, 2027, 1:54 PM')
+    expect(describeWebAuthExpiry(0, now)).toBe('Never expires')
+    // The summary after approving says the same
+    expect(summariseWebAuthExpiry(7 * DAY, now)).toBe(describeWebAuthExpiry(7 * DAY, now))
   })
 })
 

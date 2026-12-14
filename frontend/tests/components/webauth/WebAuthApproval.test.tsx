@@ -615,7 +615,7 @@ describe('the CLI login approval form', () => {
       await mount()
       expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe(String(DAY))
       expect(text()).not.toContain('Your saved choice on this browser.')
-      expect(text()).toContain('This token will expire on')
+      expect(text()).toMatch(/Expires [A-Z][a-z]{2} \d{1,2}(st|nd|rd|th), \d{1,2}:\d{2} [AP]M/)
     })
 
     test('the six choices, in order', async () => {
@@ -649,7 +649,7 @@ describe('the CLI login approval form', () => {
       await mount()
       expect(byId<HTMLSelectElement>('webauth-expiry')!.value).toBe('0')
       expect(text()).toContain('Your saved choice on this browser.')
-      expect(text()).toContain('This token will never expire.')
+      expect(text()).toContain('Never expires')
     })
 
     test("not another member's saved choice", async () => {
@@ -1139,7 +1139,7 @@ describe('the CLI login approval form', () => {
         tokenName: 'nimish@Nimishs-MacBook-Pro',
         pinnedTo: "Pinned to Nimish's MacBook Pro",
       })
-      expect(onDone.mock.calls[0][0].expiry).toMatch(/^Expires on /)
+      expect(onDone.mock.calls[0][0].expiry).toMatch(/^Expires [A-Z]/)
       expect(mutations.RevokeUserToken).not.toHaveBeenCalled()
       expect(onEnded).not.toHaveBeenCalled()
     })
