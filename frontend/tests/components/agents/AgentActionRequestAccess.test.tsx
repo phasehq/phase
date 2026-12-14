@@ -353,6 +353,39 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(closing.textContent).toBe(note)
     })
 
+    // Translation replaces the app layout's words, which React then can't remove for the other's
+    test('an allow whose app was deleted is still shown on a page the browser has translated', async () => {
+      const onApp = (app: { id: string; name: string } | null): AgentActionRequest => {
+        const request = allowRequest()
+        const review = request.actionReview as Record<string, any>
+        return {
+          ...request,
+          actionReview: {
+            ...review,
+            current: {
+              ...review.current,
+              app,
+              environments: app ? [{ id: 'env-1', name: 'Development' }] : [],
+            },
+            requested: { ...review.requested, allow: { classes: ['update'] } },
+          },
+        }
+      }
+      await act(async () =>
+        root.render(<AgentActionReview request={onApp({ id: 'app-1', name: 'orders' })} />)
+      )
+      expect(container.textContent).toContain(
+        'Asks for Update secrets on GitHub, which its access rules answer with Ask.'
+      )
+
+      translatePage(document.body)
+      await act(async () => root.render(<AgentActionReview request={onApp(null)} />))
+
+      expect(container.textContent).toContain(
+        'Asks to let one kind of call through on GitHub, which the access rules refused with Ask.'
+      )
+    })
+
     describe('on an AWS Connection', () => {
       const everyService = 'it applies to every AWS service this Connection reaches'
       const awsRequest = (): AgentActionRequest => {

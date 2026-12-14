@@ -132,7 +132,7 @@ export function AllowDetails({
       : ''
   if (review.app || review.visibility.appRestricted)
     return (
-      <div className="space-y-3">
+      <div key="app" className="space-y-3">
         <p className="text-xs">
           Asks for{' '}
           <strong>
@@ -158,7 +158,8 @@ export function AllowDetails({
       </div>
     )
   return (
-    <div className="space-y-3">
+    // Keyed apart from the app layout, so a change of layout diffs no text of one into the other
+    <div key="call" className="space-y-3">
       <p className="text-xs">
         Asks to let one kind of call through on{' '}
         <strong>{review.connectionName || 'this Connection'}</strong>, which the access rules
