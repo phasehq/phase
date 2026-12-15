@@ -1,5 +1,10 @@
 import _sodium from 'libsodium-wrappers-sumo'
-import { WEBAUTH_SEAL_PREFIX, WebAuthSealedField, webAuthSealContext } from '@/utils/webAuthV2'
+import {
+  WEBAUTH_SEAL_PREFIX,
+  WebAuthSealedField,
+  webAuthSealContext,
+  webAuthSealHost,
+} from '@/utils/webAuthV2'
 
 /**
  * The vector the Console, the backend and the CLI all test against: the key pair in libsodium's
@@ -9,6 +14,8 @@ export const VECTOR_LINK_KEY = '3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b2
 export const VECTOR_VERIFICATION_CODE = '20F9-A7C3'
 
 export const VECTOR_SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
+/** The Console the CLI sealed SEALED_BY_THE_CLI for. */
+export const VECTOR_HOST = 'console.example.com'
 
 export interface LoginKeyPair {
   /** The X-Wing public key, lowercase hex: what the CLI sends when it opens a request. */
@@ -44,7 +51,8 @@ export const openSealedForLogin = async (
   sealed: string,
   privateKey: Uint8Array,
   sessionId: string,
-  field: WebAuthSealedField
+  field: WebAuthSealedField,
+  host: string = webAuthSealHost()
 ): Promise<string> => {
   await _sodium.ready
   const sodium = _sodium
@@ -56,7 +64,11 @@ export const openSealedForLogin = async (
   const ciphertextEnd = sodium.crypto_kem_CIPHERTEXTBYTES
   const nonceEnd = ciphertextEnd + sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
   const sharedSecret = sodium.crypto_kem_dec(raw.slice(0, ciphertextEnd), privateKey)
-  const key = sodium.crypto_generichash(32, webAuthSealContext(sessionId, field), sharedSecret)
+  const key = sodium.crypto_generichash(
+    32,
+    webAuthSealContext(host, sessionId, field),
+    sharedSecret
+  )
   return sodium.to_string(
     sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
@@ -69,7 +81,8 @@ export const openSealedForLogin = async (
 }
 
 /**
- * Values the CLI's own Go code sealed to the vector key, for the request VECTOR_SESSION_ID.
+ * Values the CLI's own Go code sealed to the vector key, for the request VECTOR_SESSION_ID on
+ * the Console VECTOR_HOST.
  * libsodium opening them shows the two sides agree on X-Wing and on the sealing around it.
  */
 export const SEALED_BY_THE_CLI = {
@@ -77,11 +90,11 @@ export const SEALED_BY_THE_CLI = {
     plaintext:
       'pss_user:v1:1111111111111111111111111111111111111111111111111111111111111111:made-by-the-cli-side',
     sealed:
-      'ph:xw1:VLZA6Dk3/6lEBPful3ysf0xqx5SyhR5eFO55S71SjvNc9aXXJZuFRSnt7bPOjw7SnMOgSQW+vSORpWxGToAbawbQ0pnasaoH/4v8vOqUVZNpaIoyDxRfF4HGffeDkxbEt9SHHHM3J+z5MZOdZZcSKjc1Vx/hQpNPezwP169adVksddhkZb6YsGLRjCujyKkptJaVw08sJHB0iRoOZk2LGHooLv7pXYcjq9w437/FvCKniFuyVeZCsPYibl89IDJpKbvgMITPKpYHlCIsnYTEPbt02CVFke+NcFf8DPQ9J708i2nKC3TcPFvxjyRCiI51eLjy0As7j0XPODC7LvOzbC9UO1RbHwGwwFdyioemT7K9jf70QBfaYJ9UjjORTGO6HEYOyzbNsL5o/Db4orZ8AIfBDTqZC8O0RNzwQ/coJQhsOpmh41b2ENAB5hqtHjJv/I6fGcezHMOYID3+sYRVhQVnKIfiSupKkSjhM4T1uEMDCVzcs8mt1jcDeFnbFMRkV1mhuRoAt0ZTgm0hmZbV2OiNCSvoNz3klVB2V9DvsLKvMsFnNzBmGjWRUhYqDw41ejUy7Dj3piijn0fHJ8/STi0roj9ShH5BBgMr/5aqz9HK1x12/lOyYDagK0xW3YjBA+8FE1rLp7B70uMKQqw8GmCX4/GecphizPgx3goMkF7Hua4Y3mtaSYQjx8u/cHMZLzGo2B563t+6e5wD+ilkOztZSxIpsJ1sZ5th5gd5tRlvwMAc/IufT+0zoPJcKPzsM7SxkHBqReFx0jonMpamfq8OcpoEmkPHCrTHQD9xYGoYQcUPMOtd70DqXiYjF2nHVKxKtRxKjX1KKUZTNVWheeMo+f6pBWqAs4F7P1MwcOntewENlGU9lp4WCTPZpzTlejVzDkrhphlZtFdOFTbi5Qd/znoJz9FH+FWJmj5IFrGfWoL5gy5gu5H3u4Tym1eyJphnwHQrEOdrb/Q905UtLefCE0eSyGjA+UtCFQgxX5wmOZ1J23iOarNeoqu4OrJR9q9+rUxV3HkrD2irCAiMe4b4f7kcHVgCOPOU4/ob9uqoSmlsNaYM6bthTyp2SsXKtdGsWnEIs+LWmNdbi8r623sr3EKnC5u6+j8rjUvV45YessKnUgEU5OReiJ8hExakmKDjDaScsJnLi5sBGeRlW9lvXlfiDmiS07zAWdgF4bnIpleUPXddhZD0XmpucoOcC8+6rTmmz2sCyum6GXKLACkkahFLQnfCd90n8ZxuRr7KDo2xahwSDDsyJoPYGvz6aJFwAlqYftTVnMp8O8OrjzGDinFE6c95U/J7t2uBXerciHTSpJPrWmtvvTcdpojpuy2NUQWuqbI/HqHP4Y8Q9mMgocIopNBtm82CYz7fv4ctGgTVRY9bNZV6htPdKKSKZplFxO44okOeLhjf3dDtUvEfZTw7ooc4iWixIg3UsIm9m4bVbVS+/6kZA2Gm0qoP+0RuQpNoQ631rYY69WeHM2/hiFOxFCZQt77FSSK7NyBrYlV8alsIfaHC6apdcboTVmDCMqMXFTzySxuRw74KNdAnJpXlPO6jCXgM7pWmZEk4BXVEQmntjs8u/k4J/FhkZ14JdXFqE09R/yz/KpP9SPEwfgtPipQCrf/hIRqYjCc09WUtrkoTpWiCxM2+81vDV9wCZpwsOJ17',
+      'ph:xw1:nY8qi2bhcDsDxhPEUdiJiS/ZC6gBjpmZ7p98ip9K8j34PCzGoSA9TNr6XixrxGGszPENu6e9i2nXZo/zfO9LZzo7kwngtsI2EkvETQrDKF/NtcUAbJlbGYy+e6lNzX2dOqaHiENjo1Vh0hgD/iwESG45LnHL5rJettuD4R/QjTTXnVr7Ir/iPPFhVsh6wWj6udLtE/bFjkZidll+hMHDQ9KMMu/pobS6YjTmpzUlSmWDLRfc219s+QIVsAWf7lU9DDw2023pNoddJ3IqVKvAiuQQdtRwMmSIQGmH9GNTlUCUkQ4I+Kc+vix+CPuKxQKjuYoPtJzxJLmiwjWV8TFB6En6nhGn4x4o6iaubPcwXqR2XHn0EXLiGNMvKlL/Bj8/Pn2wga2kYsPc9vOpmuYjz8JH7tTxt2pj4ad+Skx6TlxEb7AYzJn3OaTiXwmZTINaPLcoaQpNRCTu+wt6ogQv/8++uz8FpPAnAyVhOupQIf3RuJPmsWLLF/JAQPwFsU9TSEVHh1Qv9b1RpgIwFn5ujljboycaAVIhz6DijqL6ZjdnEna41jkzZUnj+KmNMBFIDagItRdHszH8kh3UVBlLh+XS1s47RlLiMoG4UFQy6flTXhNq/nrw0HP4fN5n0/H7KjIKXYuL5RgslSRCn6eZk4yqX/e6qCw4yQcaCNoR+l78uCr23weGQbeXR6hly+r/Nyr4csqKHdJ3xs/ljqUdCd6A9qO9OpMlGWeLZGu5t3fqPPO4Xg+xT0jMVuxU/Eef2BT0Zru22BNH4l29brH7OKq5Sm1sPKEtUm+LRdVzQKF4c81LeqEK1QLd3syLE5QjfSKnAOziDLb2qv7WXAbQtnf++wiD4I87q55zZ4OTjXMNQXV2h43bpILaMHy375OLEomW6HPCBExeeCVadmgfWtanTgabpgyr5QRFWxfRe/Pvrhn8WXabKxzuKq+/PGwq+ntW21iLtHjNQCdvZ0UygK5hQDiRdRyT4iNWfDZNr476g0cIYXhe7gIrW4j5K5QQ6htJH/Z7NI0OasHXqXYC5sxnHLcIlotDfgAflj+RTxuyst3PC8wSQ1Y9wKfJm4CbVAL9tJt4TFo4pyUo11IYN5Qgq5LPuY4FYlzODP3ucyYVbB4rijhze8TE35p2oEYELcuz2VUo5SA60p6QX8+OCPxJNwOoEacNgD1HE7yJ26HIMOgqFFLsRFPb/jCLr+XJNBLeGBBsVfsILlTvqB6Y/cfKx6NpixyiKdE6xwL9PBPy8xgdmfnYVUy6D6t/WnGVrXEMlzr+N+0iY9D3gXdAxG4MyDSyPOvMzuTUGQ7EwHA4PGkjAEvU0IaPKUrLzFYNsgLF9xmXNUgitvohrhrslm4znRnfqP0/KLKtismoH+5qJ+TJdVRGk1NiYaVVNXQr7QlLXYbusEY3mrxAu/4AB/hmiIyxHbIL0eIofglO95nvJJKQXHbiFdZHqQ81blT4qbHy1uXchbU/sbTPMH+BCbS6JcM5z3hqvakYiZSCO5lyIWOUShrNBCI2j7nDTnNqudtftLRnYmbvVs+5KkeNkwbBr73pYtziUsO2k5vWThgRQCn1DPKy/s9lOoHnYtYj5bEIK8d2n5OQ5a55wB7e8VkIclZgv1ZNAto8ZhdNRmNs8Zz4LhodGILZrIt0N4SsgZkPQch7tRyb',
   },
   email: {
     plaintext: 'nimish@example.com',
     sealed:
-      'ph:xw1:+nGG4xPv+lLj5e1bvaG1hn3hDxUBvcHbbWtTEZaLozF6P8vl41m01mV9JBaZKNXhaodRKiqGao4F1ht0c7cCY3fQQptHrxJ/22N5qL0da/hmZHlTKXlfkjSvtJa+Es2wcQG98XxpHj4EgmyVXVa2lKrEvLY32CaSyG04fnwcWBoxMwUqr8U5pKFCaC6wEDupqsmfCkKNHhxAg3kjUMAz35NmM8nwNE8ni8WMiW7/imf23m8itr3pcupFFCwbEUPeK+DjkEgyWuRPOzPE35+DMrwY4f6WPjQtkymO7qrFpOivocmElb+I4/P2l4Z+Ov/KNKvV9MdfkupB+32vpFLw4G0tVbTWXPfmSG20OoviEqJmx4aAf4CRsEZX7gEliOYLkNItLQ0Vwi6xZgTvNsHLMiwcodHQOYVGPTVfJ69nMS+p3cNmwah/+4dRrMJ7J0GxtC1ZmiZOEixEvju/KOy++VgTuByMbUbUVoE2YeGqGFILWkD1hO4O8xqdaD2YrTsqAvkoXfU2a5QEmHCiHhbOKZQrjVwnBJmlMKuL0X5BKJ18BiJyP9X16R2PQrKBN6Y9K8wO3+4Q2v1XbCb34E608LVhiay9hMGUcuGfVzmwMYLJAJmX4m3DoFy5RENrwm0ERCFJ/mA7mlspm8FSlZ/vdSTjMKPOZeF4qeJpmwSpJEW2Z9+3ekBivlEFMrecASjhnzyDTmKvw2kf7B3SohHj9c0srnPKHKyu5xYRiXBLSCvJXy8u8ABl3PwRPGE0Rnee3mKYkhVeJ3FsFE+KHSCUmxWS50BHTfkY+kP3wvIZTpDbXQw6XmLnncl4TfCjQCIEQB2Fgc11ofl/+hewZdhEoGrB6YXo4FgDSziMoMPmC4jKO4ey52ngAEC08VrjSI8+B3LQyf2nDbTtaI1kXUNzcrr91K0ZQoNd41m9oMmgsGTyX5DKUm8sz8udDHnn7EYYNspf33P5eLMu5DumbqZ0ujfnQZ+CUWXjTdZ2MfoYvIrZjHdpvr2PRv1hSmrH34TRiOR6CtES3P+f6j0ZxF0gLgVKJn3IkiBqomCtTEB0pAwXtwgr5PH6p5BCFwNee0fQJE6VY7SlxK3Zqp4HKZtSj/Zv8VmJYP3DkLDjZk/XRpAxQ0Y18/UFXQKlR61KMoLpzI4yBB6Ky2k7lAGqzdgfqJ+6J/kERU40OpFQ4Qm7GYGpYe0uL4pnyeDYl/7R7X094+JWBKIf1Jo6KsiIwbVt6zEbAgv0mTrL7aVjFSd6k08sfBXUHs+/r/uo1+9lA8FsnNRYVyhTHNFp/YRi+mfJL6fdubpaExvl5H6EB8ewjaMSi7EB/dWFLmBm8ariNPOmlOu6VFoWODYMMzlMGyYSzez1QsL+tM+g/H7daRZ0uCgCQ8JI834BKVxqAaEs/3qeXE0sQXceTgFUK6JLLkHqMhDLn9rjixCqu3q1JdRW+VquH0/lZDhkpaHB7yNDqSFMdd4/fAdC2EPBNaL4OOMlIrE1cdaO/8aeuDSQ6gUmSGww6xde2AowggHmPQUQnlJMV/w6GANcqqQlK1xmDNTAWTbpvtcBBlybUqE=',
+      'ph:xw1:fOH0YipAKAX0x8hrwVdKDqHoGQsg0kjvebbTa5Q2Edd2N5GvkK2Iae3BhFqYxmvxOtv16wekGT2HVyRjsnkxHCqdKb3KDuAOY+DJTOtgXQoqLWp7iXQSBa6DtrWatZKAnA/IJbgYG1HDaN8WiDUf+MQw/bdUKSPAu+7cZ1R0UprI2Ahk+W14qwohbbhOnMyL+YLzS9XbCRvucWzxluw8ikRb+Nqn73rBvQCBEftWCpiJUGw3gh4qgw1QhQUJFJYgyVUPF/vyinKINEYlXI7OK9/TTR15cfIxmWBvsDkwOJ+0Y7gy+lbDog9+Ki5mNrGWPwMWoxrlrv5y++9XYm2jPKzhUQweV5Zy9lDSLtSzNKI4Rd2bKt69Ms5r6oKkGlzZcSARmM7MXkk2Axt/C8Q45o5beg86JGG9QBd/0knQtS7wUM8cpQgJlASsh8tC5NWKdU2cbHiprHzPAk0oDCxAxTWF4WTcvYawIuibEoRt8zq46cZPvXlqbrDiediw/m81d5Bj1HOHxeRTzV1vcsAw7r1wKYAYZ7dLw6+hvJzKCHgtmmPRhy+BfNmiCxCqauS2Bdtyk/bftlgxnB0xMmtlknjs9AHkzIam1gQ3W187iX2biAhVf6Xx+UhvEsOs7DtvV/MvMwYWnpgHwnqKc/pWs1kCQyMAYpzcRx2Frj8RtzidUtJa9h8mgb7qBhyB05PMGYttpt4/1+YkqAMZpK0kN62NBUo4kP0M8+AIJxkQ6EDDWO4zn0PiIoh9Q59yp5NjezMznvRQpqU9XCz4jQaO4a/xrl4xKjum8C0l4n2cIWconmvKTUADdewrgGXWFhNXb5UkDNs/mMZLNl7VeZD4Z59+cjqImve6SZxyktjMN/WER2OWTlSbasTmx14ffkYVxnEv/hfYxwr6fk8g44Pt61xJbydR88U9KYfNqK2GqLXGSJIPFolxa2mpi90+YUSMrJg+fbukTtkgzG/OFtYKPwtvoZm+1UpBM3v3qojGpJgy96/T04RJMAtwqP+l8cPCpFBZli4otsVPMIm+U1QmQYXgU2i38gXJOCfi+pIbaGdXACPVnqZBzRaHUfKKz72SKJ3HVDj9swJ26ntXHDtI92gHH9K/TQUoGCwAdX8V2qOgAmvstL0US49/3svLxCXIM4L0goirqTziOdInFYO/El9CvMlIdy3AWzNh+EE1MB8NDsZAs+dTYzHrUvuz2HZg1mC/9mqSHEAafpH2nYKrMzmfXdW4LLXMqW6a5AkkI1JJfd2cAu7lNXvf7GLtJDhq07vFJK6+pKXq5NgXvVmtPKKYssfizhoC0hIvgzbgIOfPNUGMFRbkBdG1sV0+JQ63jiRnL+ThMvcevGpjs/G0Z2ta72q02zIGjkBQnNNbxT6QBqWo6ATRhNDrWNHau2vgw9zmYQRVupd0/Mwca37xsRgHcf5cVR+/ZqIcRfDqdN7IfjyILCMwZj9ToKIA8zdBc631I6wBWCumc4iKJuYKZx2WIdxUD2Jo6vsKnYoAYwdAweUS3sls0grMKbb/7UXSTslpduBUinqwfQjsxXB02Kvdzylu5lPtRtw=',
   },
 }

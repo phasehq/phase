@@ -48,6 +48,7 @@ import {
 } from '@/utils/webAuthV2'
 import {
   SEALED_BY_THE_CLI,
+  VECTOR_HOST,
   VECTOR_LINK_KEY,
   VECTOR_SESSION_ID,
   VECTOR_VERIFICATION_CODE,
@@ -771,11 +772,26 @@ describe("the request's key", () => {
 describe('sealForLogin', () => {
   const token = `pss_user:v1:${'1'.repeat(64)}:${'2'.repeat(64)}:${'3'.repeat(64)}:${'4'.repeat(64)}`
 
-  test('says what a value is for: the purpose, the request and the field', () => {
-    expect(webAuthSealContext(SESSION_ID, 'pss')).toBe(`phase-webauth-seal-v1\n${SESSION_ID}\npss`)
-    expect(webAuthSealContext(SESSION_ID, 'email')).toBe(
-      `phase-webauth-seal-v1\n${SESSION_ID}\nemail`
+  test('says what a value is for: the purpose, the Console, the request and the field', () => {
+    expect(webAuthSealContext('console.example.com', SESSION_ID, 'pss')).toBe(
+      `phase-webauth-seal-v1\nconsole.example.com\n${SESSION_ID}\npss`
     )
+    expect(webAuthSealContext('console.example.com', SESSION_ID, 'email')).toBe(
+      `phase-webauth-seal-v1\nconsole.example.com\n${SESSION_ID}\nemail`
+    )
+  })
+
+  test('seals for the Console the page is on, so a CLI sent to another host cannot open it', async () => {
+    const cli = await newLoginKeyPair()
+    const link = { sessionId: SESSION_ID, linkKey: cli.linkKey }
+    const sealed = await sealForLogin(token, cli.publicKey, link, 'pss')
+
+    expect(
+      await openSealedForLogin(sealed, cli.privateKey, SESSION_ID, 'pss', window.location.hostname)
+    ).toBe(token)
+    await expect(
+      openSealedForLogin(sealed, cli.privateKey, SESSION_ID, 'pss', 'console.example.net')
+    ).rejects.toThrow()
   })
 
   test('makes ph:xw1: and an X-Wing ciphertext, a nonce and a box', async () => {
@@ -863,7 +879,8 @@ describe('sealForLogin', () => {
         SEALED_BY_THE_CLI.pss.sealed,
         cli.privateKey,
         VECTOR_SESSION_ID,
-        'pss'
+        'pss',
+        VECTOR_HOST
       )
     ).toBe(SEALED_BY_THE_CLI.pss.plaintext)
     expect(
@@ -871,12 +888,19 @@ describe('sealForLogin', () => {
         SEALED_BY_THE_CLI.email.sealed,
         cli.privateKey,
         VECTOR_SESSION_ID,
-        'email'
+        'email',
+        VECTOR_HOST
       )
     ).toBe(SEALED_BY_THE_CLI.email.plaintext)
     // Each was sealed for its own field
     await expect(
-      openSealedForLogin(SEALED_BY_THE_CLI.pss.sealed, cli.privateKey, VECTOR_SESSION_ID, 'email')
+      openSealedForLogin(
+        SEALED_BY_THE_CLI.pss.sealed,
+        cli.privateKey,
+        VECTOR_SESSION_ID,
+        'email',
+        VECTOR_HOST
+      )
     ).rejects.toThrow()
   })
 })

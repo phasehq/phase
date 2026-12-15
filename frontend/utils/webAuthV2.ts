@@ -94,11 +94,19 @@ export const WEBAUTH_SEAL_PREFIX = 'ph:xw1:'
 export type WebAuthSealedField = 'pss' | 'email'
 
 /**
- * What one sealed value is for: one field of the answer to one login request. The CLI opens a
- * value with the same line, so a value sealed for anything else does not open.
+ * What one sealed value is for: one field of the answer to one login request, on one Console.
+ * The CLI opens a value with the same lines, so a value sealed for anything else does not open.
+ *
+ * `host` is the hostname of the Console the approval page is on, lower case, no port. The CLI
+ * uses the hostname it opened the request on. So when some other host passed the CLI's request
+ * on to this Console, what is approved here does not open for that CLI, and the other host
+ * never gets the token.
  */
-export const webAuthSealContext = (sessionId: string, field: WebAuthSealedField) =>
-  `phase-webauth-seal-v1\n${sessionId}\n${field}`
+export const webAuthSealContext = (host: string, sessionId: string, field: WebAuthSealedField) =>
+  `phase-webauth-seal-v1\n${host}\n${sessionId}\n${field}`
+
+/** This Console's hostname as the seal names it. */
+export const webAuthSealHost = () => window.location.hostname.toLowerCase()
 
 /**
  * Seal one value of a login's answer so that only the CLI that opened the request can read it.
@@ -123,7 +131,11 @@ export const sealForLogin = async (
   const sodium = _sodium
 
   const { ciphertext, sharedSecret } = sodium.crypto_kem_enc(sodium.from_hex(sessionKeyHex))
-  const key = sodium.crypto_generichash(32, webAuthSealContext(link.sessionId, field), sharedSecret)
+  const key = sodium.crypto_generichash(
+    32,
+    webAuthSealContext(webAuthSealHost(), link.sessionId, field),
+    sharedSecret
+  )
   try {
     const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES)
     const box = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(value, null, null, nonce, key)
