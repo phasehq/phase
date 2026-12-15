@@ -274,10 +274,6 @@ class _AgentEventAuthentication(AgentAPIAuthentication):
             )
             if token is None:
                 raise
-            # A token pinned to a device still needs that device's proof
-            # for its last upload, as for any other request.
-            if token.device_id is not None:
-                require_device_proof(request, token.device, token_value)
             agent = token.workflow.agent
             caller = AgentCaller(
                 organisation=agent.organisation,
@@ -286,6 +282,12 @@ class _AgentEventAuthentication(AgentAPIAuthentication):
             )
             if _access_ended_at(caller) is None:
                 raise
+            # A token pinned to a device still needs that device's proof
+            # for its last upload, as for any other request. Only a token
+            # about to be let in is asked: one refused above may have had
+            # its proof checked already, and a proof is good for one check.
+            if token.device_id is not None:
+                require_device_proof(request, token.device, token_value)
             auth.update(
                 {
                     "agent": agent,

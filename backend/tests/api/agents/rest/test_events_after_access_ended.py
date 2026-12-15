@@ -697,3 +697,35 @@ def test_a_pinned_token_needs_its_devices_proof_for_its_last_upload(space):
     response = _upload(client, space.workflow, events)
     assert response.status_code == 202, response.content
     assert _stored(space) == {"event-pinned": {MARK: True}}
+
+
+@pytest.mark.django_db
+def test_a_pinned_token_refused_for_another_reason_is_told_that_reason(space):
+    """Its proof is checked once: a second check would call it a replay,
+    and the CLI would keep retrying an upload that can never get in."""
+
+    from tests.webauth_fixtures import DeviceKey, make_device
+
+    key = DeviceKey()
+    device = make_device(space.organisation, key, space.member)
+    AgentToken.objects.filter(pk=space.token.pk).update(device=device)
+    AgentWorkflowMembership.objects.filter(workflow=space.workflow).update(
+        deleted_at=timezone.now()
+    )
+    value = space.bearer.split(" ")[1]
+    client = _client(space, "agent")
+    client.credentials(
+        HTTP_AUTHORIZATION=f"Bearer {space.bearer}",
+        HTTP_DPOP=key.proof(
+            "POST", "https://console.example.com/v1/agents/runtime/events/", value
+        ),
+    )
+
+    response = _upload(
+        client,
+        space.workflow,
+        [_event(space, "event-pinned", timezone.now() - timedelta(seconds=30))],
+    )
+
+    _refused(response, "agent")
+    assert _stored(space) == {}
