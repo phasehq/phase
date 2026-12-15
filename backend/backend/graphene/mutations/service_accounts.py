@@ -533,6 +533,37 @@ class DeleteServiceAccountMutation(graphene.Mutation):
         return DeleteServiceAccountMutation(ok=True)
 
 
+def _audit_sa_token_created(info, service_account, token):
+    organisation = service_account.organisation
+    actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
+        info, organisation=organisation
+    )
+    ip_address, user_agent = get_resolver_request_meta(info.context)
+    log_audit_event(
+        organisation=organisation,
+        event_type="C",
+        resource_type="sa_token",
+        resource_id=token.id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        actor_metadata=actor_metadata,
+        resource_metadata={
+            "name": token.name,
+            "service_account": service_account.name,
+            "service_account_id": str(service_account.id),
+            "device_id": str(token.device_id) if token.device_id else None,
+            "offline_access": token.offline_access,
+        },
+        new_values={
+            "name": token.name,
+            "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+        },
+        description=f"Created service account token '{token.name}' for '{service_account.name}'",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
 class CreateServiceAccountTokenMutation(graphene.Mutation):
     class Arguments:
         service_account_id = graphene.ID()
@@ -616,25 +647,7 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
             offline_access=offline_access is not False,
         )
 
-        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=service_account.organisation)
-        ip_address, user_agent = get_resolver_request_meta(info.context)
-        log_audit_event(
-            organisation=service_account.organisation,
-            event_type="C",
-            resource_type="sa_token",
-            resource_id=token.id,
-            actor_type=actor_type,
-            actor_id=actor_id,
-            actor_metadata=actor_metadata,
-            resource_metadata={"name": name, "service_account": service_account.name, "service_account_id": str(service_account.id)},
-            new_values={
-                "name": name,
-                "expires_at": token.expires_at.isoformat() if token.expires_at else None,
-            },
-            description=f"Created service account token '{name}' for '{service_account.name}'",
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
+        _audit_sa_token_created(info, service_account, token)
 
         return CreateServiceAccountTokenMutation(token=token)
 
@@ -781,6 +794,8 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         )
 
         full_token = f"pss_service:v2:{token_value}:{kx_pub}:{share_a}:{wrap_key}"
+
+        _audit_sa_token_created(info, service_account, token)
 
         return CreateServerSideServiceAccountTokenMutation(
             token_string=full_token,

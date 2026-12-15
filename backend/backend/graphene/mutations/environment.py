@@ -1009,7 +1009,13 @@ class CreateUserTokenMutation(graphene.Mutation):
                 actor_type=actor_type,
                 actor_id=actor_id,
                 actor_metadata=actor_metadata,
-                resource_metadata={"name": name},
+                resource_metadata={
+                    "name": name,
+                    "device_id": (
+                        str(user_token.device_id) if user_token.device_id else None
+                    ),
+                    "offline_access": user_token.offline_access,
+                },
                 description=f"Created personal access token '{name}'",
                 ip_address=ip_address,
                 user_agent=user_agent,
