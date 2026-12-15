@@ -87,6 +87,7 @@ import { deviceKeyKindLabel } from '@/utils/tokens'
 import { pinnedDeviceLabel } from '@/utils/tokens'
 import {
   WEBAUTH_TOKEN_KINDS,
+  WEBAUTH_V2_PATH,
   WebAuthExpiry,
   WebAuthLink,
   WebAuthRefusal,
@@ -116,7 +117,6 @@ import {
   webAuthExpiryOptions,
   webAuthErrorCode,
   webAuthExpiryTimestamp,
-  webAuthLinkPath,
   webAuthRefusal,
 } from '@/utils/webAuthV2'
 
@@ -304,8 +304,6 @@ export function WebAuthApproval({
   const { activeOrganisation, setActiveOrganisation } = useContext(organisationContext)
   const { keyring } = useContext(KeyringContext)
 
-  const linkPath = webAuthLinkPath(link)
-
   // The list is polled, so the chosen organisation is read from it and not from the copy that
   // was made active
   const chosen = activeOrganisation
@@ -328,9 +326,11 @@ export function WebAuthApproval({
   }, [activeOrganisation, organisations, user, lastOrganisationId, setActiveOrganisation])
 
   // A member whose account keys were never set up in this organisation does that first, then
-  // comes back to this link
+  // comes back to this page, which still has the link
   const needsAccountKeys = !!organisation && !organisation.keyring
-  const accountInitPath = organisation ? accountInitPathFor(organisation.name, linkPath) : null
+  const accountInitPath = organisation
+    ? accountInitPathFor(organisation.name, WEBAUTH_V2_PATH)
+    : null
   const sentTo = useRef<string | null>(null)
   useEffect(() => {
     if (!needsAccountKeys || !accountInitPath || sentTo.current === accountInitPath) return

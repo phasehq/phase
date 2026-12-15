@@ -9,6 +9,7 @@ import {
   WEBAUTH_PAYLOAD_MAX_BYTES,
   WEBAUTH_SEAL_PREFIX,
   WEBAUTH_TOKEN_KINDS,
+  WEBAUTH_V2_PATH,
   accountInitPathFor,
   buildWebAuthPayload,
   canPinToken,
@@ -27,6 +28,7 @@ import {
   loginPathFor,
   organisationSignInBlock,
   ownServiceAccountHandler,
+  openedWebAuthLink,
   parseWebAuthLink,
   refusalMessage,
   sealForLogin,
@@ -41,7 +43,6 @@ import {
   webAuthErrorCode,
   webAuthExpiryOptions,
   webAuthExpiryTimestamp,
-  webAuthLinkPath,
   webAuthRefusal,
   webAuthSealContext,
   webAuthRequestState,
@@ -107,34 +108,83 @@ describe('parseWebAuthLink', () => {
   })
 })
 
-describe('paths', () => {
+describe('the link the tab was opened with', () => {
+  const FRAGMENT = `${SESSION_ID}/${KEY}`
   const link = { sessionId: SESSION_ID, linkKey: KEY }
+  const at = (address: string) => window.history.replaceState(null, '', address)
 
-  test('the link path is the path the CLI printed', () => {
-    expect(webAuthLinkPath(link)).toBe(`/webauth/v2/${SESSION_ID}/${KEY}`)
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    at('/webauth/v2')
   })
 
-  test('the link path is one the Console will return to after sign-in', () => {
-    expect(isSafeRedirectPath(webAuthLinkPath(link))).toBe(true)
-    expect(
-      isSafeRedirectPath(webAuthLinkPath({ sessionId: 'a-_b'.repeat(5) + 'AQ', linkKey: KEY }))
-    ).toBe(true)
+  test('is read from after the #, as the CLI printed it', () => {
+    at(`/webauth/v2#${FRAGMENT}`)
+    expect(openedWebAuthLink()).toEqual(link)
   })
 
-  test('sign-in carries the link as callbackUrl', () => {
-    const path = loginPathFor(webAuthLinkPath(link))
-    expect(path).toBe(`/login?callbackUrl=%2Fwebauth%2Fv2%2F${SESSION_ID}%2F${KEY}`)
-    expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
-      webAuthLinkPath(link)
-    )
+  test('is still there after sign-in comes back to the bare page, and is put back', () => {
+    at(`/webauth/v2#${FRAGMENT}`)
+    openedWebAuthLink()
+    // Sign-in and account key setup return here
+    at('/webauth/v2')
+    expect(openedWebAuthLink()).toEqual(link)
+    expect(window.location.hash).toBe(`#${FRAGMENT}`)
+    expect(window.location.pathname).toBe('/webauth/v2')
   })
 
-  test('account key setup carries the link as callbackUrl', () => {
-    const path = accountInitPathFor('acme', webAuthLinkPath(link))
+  test('a tab that was never given a link has none', () => {
+    expect(openedWebAuthLink()).toBeNull()
+    expect(window.location.hash).toBe('')
+  })
+
+  test('a link that was cut short is not swapped for one opened earlier', () => {
+    at(`/webauth/v2#${FRAGMENT}`)
+    openedWebAuthLink()
+    at(`/webauth/v2#${FRAGMENT.slice(0, 40)}`)
+    expect(openedWebAuthLink()).toBeNull()
+    // And the earlier one is still what a bare return finds
+    at('/webauth/v2')
+    expect(openedWebAuthLink()).toEqual(link)
+  })
+
+  test('a newer link replaces the one kept', () => {
+    const newer = `aAbBcCdDeEfFgGhH_-0189/${KEY}`
+    at(`/webauth/v2#${FRAGMENT}`)
+    openedWebAuthLink()
+    at(`/webauth/v2#${newer}`)
+    openedWebAuthLink()
+    at('/webauth/v2')
+    expect(openedWebAuthLink()?.sessionId).toBe('aAbBcCdDeEfFgGhH_-0189')
+  })
+
+  test('something kept that is not a link is not used', () => {
+    window.sessionStorage.setItem('phaseWebAuthLink', 'javascript:alert(1)')
+    expect(openedWebAuthLink()).toBeNull()
+    expect(window.location.hash).toBe('')
+  })
+
+  test('with no storage the link is still read', () => {
+    const blocked = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    at(`/webauth/v2#${FRAGMENT}`)
+    expect(openedWebAuthLink()).toEqual(link)
+    blocked.mockRestore()
+  })
+})
+
+describe('paths', () => {
+  test('sign-in comes back to the page, and its address carries none of the link', () => {
+    const path = loginPathFor(WEBAUTH_V2_PATH)
+    expect(path).toBe('/login?callbackUrl=%2Fwebauth%2Fv2')
+    expect(isSafeRedirectPath(WEBAUTH_V2_PATH)).toBe(true)
+  })
+
+  test('account key setup comes back to the page', () => {
+    const path = accountInitPathFor('acme', WEBAUTH_V2_PATH)
     expect(path.startsWith('/acme/account-init?callbackUrl=')).toBe(true)
-    expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
-      webAuthLinkPath(link)
-    )
+    expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe('/webauth/v2')
   })
 })
 
