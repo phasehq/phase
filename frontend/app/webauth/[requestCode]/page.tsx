@@ -446,12 +446,16 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
                   3
                 </span>
                 <p className="text-black dark:text-white">
-                  When prompted, paste your Personal Access Token (PAT):
+                  {userToken
+                    ? 'When prompted, paste your Personal Access Token (PAT):'
+                    : 'When prompted, paste a Personal Access Token (PAT). Create one in Access → Authentication.'}
                 </p>
               </div>
-              <div className="ph-no-capture">
-                <CliCommand command={userToken} prefix="" wrap={true} />
-              </div>
+              {userToken && (
+                <div className="ph-no-capture">
+                  <CliCommand command={userToken} prefix="" wrap={true} />
+                </div>
+              )}
             </div>
           </div>
 

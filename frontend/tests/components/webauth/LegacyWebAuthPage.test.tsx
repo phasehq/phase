@@ -23,7 +23,13 @@ jest.mock('@/contexts/userContext', () => ({
 }))
 jest.mock('@/components/layout/OnboardingNavbar', () => () => null)
 jest.mock('@/components/users/RoleLabel', () => ({ RoleLabel: () => null }))
-jest.mock('@/components/dashboard/CliCommand', () => ({ CliCommand: () => null }))
+jest.mock('@/components/dashboard/CliCommand', () => {
+  const React = require('react')
+  return {
+    CliCommand: ({ command }: { command: string }) =>
+      React.createElement('code', { 'data-testid': 'cli-command' }, command),
+  }
+})
 // A trusted device, so the sudo password is already filled in
 jest.mock('@/utils/localStorage', () => ({ getDevicePassword: () => 'a stored sudo password' }))
 jest.mock('@/utils/crypto', () => ({
@@ -118,6 +124,11 @@ describe('the login page of older CLIs', () => {
 
   const nameSent = () => (generateUserToken as jest.Mock).mock.calls[0][2]
 
+  const commands = () =>
+    Array.from(container.querySelectorAll('[data-testid="cli-command"]')).map(
+      (item) => item.textContent
+    )
+
   test('a short name stays whole', async () => {
     await visit('nimish@Nimishs-MacBook-Pro.local')
     await logIn()
@@ -155,5 +166,19 @@ describe('the login page of older CLIs', () => {
     expect(container.textContent).toContain('CLI Authentication failed')
     expect(axios.post).not.toHaveBeenCalled()
     expect(container.querySelector('form')).toBeNull()
+    expect(commands()).toEqual(['auth --mode token'])
+    expect(container.textContent).toContain(
+      'paste a Personal Access Token (PAT). Create one in Access → Authentication.'
+    )
+  })
+
+  test('a token the CLI did not take is offered for pasting', async () => {
+    ;(axios.post as jest.Mock).mockRejectedValue(new Error('connection refused'))
+    await visit('nimish@build-box')
+    await logIn()
+
+    expect(container.textContent).toContain('CLI Authentication failed')
+    expect(commands()).toEqual(['auth --mode token', 'pss_user:v1:token'])
+    expect(container.textContent).toContain('paste your Personal Access Token (PAT):')
   })
 })
