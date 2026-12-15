@@ -1667,18 +1667,21 @@ def test_complete_still_says_ok_when_the_cache_cannot_be_reached(client):
 
 def test_nothing_from_the_body_is_logged(client, device, caplog):
     marker = "do-not-log-me"
-    body = open_body(device, tokenName=marker)
-    body["client"]["hostname"] = marker
-    body["device"]["name"] = marker
+    body = open_body(
+        device,
+        tokenName=marker,
+        client=client_body(hostname=marker),
+        device_fields={"name": marker},
+    )
 
     with caplog.at_level(logging.DEBUG):
-        _post(client, body)
-        _post(client, {**body, "publicKey": marker})
-        _post(client, json.dumps(body) + marker)
+        assert _post(client, body).status_code == 201
+        assert _post(client, {**body, "publicKey": marker}).status_code == 400
+        assert _post(client, json.dumps(body) + marker).status_code == 400
         body["device"]["signature"] = "A" * 86
-        _post(client, body)
+        assert _post(client, body).status_code == 400
         with patch("api.utils.webauth.cache", _Unreachable()):
-            _post(client, body)
+            assert _post(client, body).status_code == 503
 
     assert marker not in caplog.text
     assert device.public_hex not in caplog.text
