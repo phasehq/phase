@@ -12,6 +12,7 @@ import { CreateNewUserToken } from '@/graphql/mutations/users/createUserToken.gq
 import { CliCommand } from '@/components/dashboard/CliCommand'
 import { copyToClipBoard } from '@/utils/clipboard'
 import { isCloudHosted, getHostname } from '@/utils/appConfig'
+import { capTokenName } from '@/utils/tokens'
 import {
   OrganisationKeyring,
   getUserKxPublicKey,
@@ -54,8 +55,8 @@ const getWebAuthRequestParams = (hash: string): WebAuthRequestParams => {
   return {
     port: Number(params[0]),
     publicKey: params[1],
-    // Everything after the second hyphen, so a name with a hyphen in it stays whole
-    requestedTokenName: params.slice(2).join('-'),
+    // Everything after the second hyphen, so a hyphenated name stays whole, cut to what fits
+    requestedTokenName: capTokenName(params.slice(2).join('-')),
   }
 }
 
@@ -74,31 +75,30 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
 
   const { data: session } = useSession()
 
-  const handleCreatePat = (name: string, organisationId: string, keyring: OrganisationKeyring) => {
-    return new Promise<string>(async (resolve, reject) => {
-      if (keyring) {
-        const userKxKeys = {
-          publicKey: await getUserKxPublicKey(keyring.publicKey),
-          privateKey: await getUserKxPrivateKey(keyring.privateKey),
-        }
+  const handleCreatePat = async (
+    name: string,
+    organisationId: string,
+    keyring: OrganisationKeyring
+  ): Promise<string> => {
+    if (!keyring) throw new Error('Keyring is locked')
+    const userKxKeys = {
+      publicKey: await getUserKxPublicKey(keyring.publicKey),
+      privateKey: await getUserKxPrivateKey(keyring.privateKey),
+    }
 
-        const { pssUser, mutationPayload } = await generateUserToken(
-          organisationId,
-          userKxKeys,
-          name,
-          null
-        )
+    const { pssUser, mutationPayload } = await generateUserToken(
+      organisationId,
+      userKxKeys,
+      name,
+      null
+    )
 
-        const { data } = await createUserToken({
-          variables: mutationPayload,
-        })
-
-        if (data) resolve(pssUser)
-        else reject(new Error('Failed to create user token'))
-      } else {
-        reject(new Error('Keyring is locked'))
-      }
+    const { data } = await createUserToken({
+      variables: mutationPayload,
     })
+
+    if (!data?.createUserToken?.ok) throw new Error('Failed to create user token')
+    return pssUser
   }
 
   const validateKeyring = async (password: string, organisation: OrganisationType) => {

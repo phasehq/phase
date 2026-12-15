@@ -83,7 +83,7 @@ import {
   getWebAuthExpiry,
   setWebAuthExpiry,
 } from '@/utils/localStorage'
-import { deviceKeyKindLabel } from '@/utils/tokens'
+import { capTokenName, deviceKeyKindLabel } from '@/utils/tokens'
 import { pinnedDeviceLabel } from '@/utils/tokens'
 import {
   WEBAUTH_TOKEN_KINDS,
@@ -339,7 +339,7 @@ export function WebAuthApproval({
   }, [needsAccountKeys, accountInitPath, router])
 
   const [kind, setKind] = useState<WebAuthTokenKind>(() => initialTokenKind(session.requestedType))
-  const [name, setName] = useState(() => (session.tokenName ?? '').slice(0, TOKEN_NAME_MAX))
+  const [name, setName] = useState(() => capTokenName(session.tokenName ?? '', TOKEN_NAME_MAX))
   const [pinTicked, setPinTicked] = useState(true)
   // With it on, the CLI keeps this token's key share on disk for PHASE_OFFLINE
   const [offlineTicked, setOfflineTicked] = useState(true)
