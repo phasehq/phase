@@ -920,6 +920,12 @@ describe('the CLI login approval form', () => {
         expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
       })
 
+      test('one where the account keys are set up, over one they own without them', async () => {
+        await mount({ organisations: [acme, { ...owned, keyring: '' }] })
+        expect(setActiveOrganisation).toHaveBeenCalledTimes(1)
+        expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
+      })
+
       test('an organisation that is already active is left alone', async () => {
         await mount({ organisations: [acme, owned], active: acme, lastOrganisationId: 'org-2' })
         expect(setActiveOrganisation).not.toHaveBeenCalled()
@@ -1029,6 +1035,63 @@ describe('the CLI login approval form', () => {
       // Nothing of the form is offered meanwhile
       expect(button('Approve')).toBeUndefined()
       expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+    })
+
+    describe('with another to choose, one where the account keys are not set up', () => {
+      const bare = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2', keyring: '' })
+      const notice = () => container.querySelector('[data-testid="webauth-no-account-keys"]')
+
+      test('says so on the page, and does not leave it', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        expect(mockPush).not.toHaveBeenCalled()
+        expect(picker()!.value).toBe('org-2')
+        expect(offered()).toEqual([
+          { text: 'acme', disabled: false },
+          { text: 'globex', disabled: false },
+        ])
+        expect(notice()!.textContent).toContain('Your account keys in globex are not set up yet.')
+        expect(notice()!.textContent).toContain('Or choose another organisation.')
+        await setValue(picker()!, 'org-1')
+        expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
+      })
+
+      test('cannot be approved with, and asks for no password', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        expect(radio('Personal access token')).toBeUndefined()
+        expect(byId('webauth-token-name')).toBeNull()
+        expect(pinBox()).toBeNull()
+        expect(button('Approve').disabled).toBe(true)
+        // Enter in the form does not get round the button
+        await act(async () => {
+          container
+            .querySelector('form')!
+            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          await settle()
+        })
+        expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+        for (const mutation of Object.values(mutations)) expect(mutation).not.toHaveBeenCalled()
+        // The request can still be denied
+        expect(button('Deny').disabled).toBe(false)
+      })
+
+      test('has its keys set up from a button, then comes back to the link', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        await click(button('Set up account keys'))
+        expect(mockPush).toHaveBeenCalledTimes(1)
+        const path = mockPush.mock.calls[0][0] as string
+        expect(path.startsWith('/globex/account-init?callbackUrl=')).toBe(true)
+        expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+          `/webauth/v2/${SESSION_ID}/${cli.linkKey}`
+        )
+      })
+
+      test('is left at once when the other cannot be signed in to', async () => {
+        const locked = organisation({ requireSso: true })
+        await mount({ organisations: [locked, bare], active: bare, keyring: null })
+        expect(mockPush).toHaveBeenCalledTimes(1)
+        expect((mockPush.mock.calls[0][0] as string).startsWith('/globex/account-init?')).toBe(true)
+        expect(button('Approve')).toBeUndefined()
+      })
     })
   })
 

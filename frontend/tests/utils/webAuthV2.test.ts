@@ -420,6 +420,40 @@ describe('sign in as', () => {
       expect(defaultWebAuthOrganisation(all.slice(0, 2), user, null)).toBeNull()
       expect(defaultWebAuthOrganisation([], user, null)).toBeNull()
     })
+
+    describe('one where the account keys are set up comes first', () => {
+      const keyed = (id: string, role: string) => org(id, role, { keyring: 'wrapped' })
+
+      test('over one the user owns', () => {
+        const all = [org('a', 'Owner', { keyring: '' }), keyed('b', 'Developer')]
+        expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('b')
+      })
+
+      test('over the one chosen last time', () => {
+        const all = [keyed('a', 'Developer'), org('b', 'Developer', { keyring: null })]
+        expect(defaultWebAuthOrganisation(all, user, 'b')!.id).toBe('a')
+      })
+
+      test('and the usual order holds among those with keys', () => {
+        const all = [keyed('a', 'Developer'), keyed('b', 'Owner'), keyed('c', 'Developer')]
+        expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('b')
+        expect(defaultWebAuthOrganisation(all, user, 'c')!.id).toBe('c')
+      })
+
+      test('when none has them, the usual order', () => {
+        const all = [org('a', 'Developer', { keyring: '' }), org('b', 'Owner', { keyring: '' })]
+        expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('b')
+        expect(defaultWebAuthOrganisation(all, user, 'a')!.id).toBe('a')
+      })
+
+      test('but never one that cannot be signed in to', () => {
+        const all = [
+          org('a', 'Owner', { keyring: 'wrapped', requireSso: true }),
+          org('b', 'Developer', { keyring: '' }),
+        ]
+        expect(defaultWebAuthOrganisation(all, user, null)!.id).toBe('b')
+      })
+    })
   })
 
   test('opens on what the CLI asked for', () => {

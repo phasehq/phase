@@ -286,22 +286,25 @@ export const organisationSignInBlock = (
 /**
  * The organisation the page opens on when none is active: the one the user last made a token
  * in (`savedId`, which the backend reads from their tokens), else the first they own, else the
- * first they can sign in to. Null when there is none they can sign in to.
+ * first they can sign in to. One where their account keys are set up comes before one where
+ * they are not. Null when there is none they can sign in to.
  */
 export const defaultWebAuthOrganisation = <
-  T extends OrganisationLike & { role?: { name?: string | null } | null },
+  T extends OrganisationLike & {
+    role?: { name?: string | null } | null
+    keyring?: string | null
+  },
 >(
   organisations: readonly T[],
   user: SignedInUserLike | undefined,
   savedId: string | null
 ): T | null => {
   const usable = organisations.filter((item) => organisationSignInBlock(item, user) === null)
-  return (
-    usable.find((item) => item.id === savedId) ??
-    usable.find((item) => item.role?.name?.toLowerCase() === 'owner') ??
-    usable[0] ??
-    null
-  )
+  const pick = (choices: readonly T[]) =>
+    choices.find((item) => item.id === savedId) ??
+    choices.find((item) => item.role?.name?.toLowerCase() === 'owner') ??
+    choices[0]
+  return pick(usable.filter((item) => !!item.keyring)) ?? pick(usable) ?? null
 }
 
 // ---------------------------------------------------------------------------

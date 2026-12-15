@@ -5,7 +5,14 @@ import { useMutation, useQuery } from '@apollo/client'
 import { RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
 import { useRouter } from 'next/navigation'
-import { FaCheck, FaCheckCircle, FaExternalLinkAlt, FaPlus, FaTimes } from 'react-icons/fa'
+import {
+  FaArrowRight,
+  FaCheck,
+  FaCheckCircle,
+  FaExternalLinkAlt,
+  FaPlus,
+  FaTimes,
+} from 'react-icons/fa'
 import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
@@ -331,12 +338,16 @@ export function WebAuthApproval({
   // comes back to this link
   const needsAccountKeys = !!organisation && !organisation.keyring
   const accountInitPath = organisation ? accountInitPathFor(organisation.name, linkPath) : null
+  // Sent there at once only when there is no other organisation to choose
+  const onlyChoice =
+    organisations.filter((item) => organisationSignInBlock(item, user) === null).length === 1
+  const sendToAccountInit = needsAccountKeys && onlyChoice
   const sentTo = useRef<string | null>(null)
   useEffect(() => {
-    if (!needsAccountKeys || !accountInitPath || sentTo.current === accountInitPath) return
+    if (!sendToAccountInit || !accountInitPath || sentTo.current === accountInitPath) return
     sentTo.current = accountInitPath
     router.push(accountInitPath)
-  }, [needsAccountKeys, accountInitPath, router])
+  }, [sendToAccountInit, accountInitPath, router])
 
   const [kind, setKind] = useState<WebAuthTokenKind>(() => initialTokenKind(session.requestedType))
   const [name, setName] = useState(() => capTokenName(session.tokenName ?? '', TOKEN_NAME_MAX))
@@ -733,7 +744,7 @@ export function WebAuthApproval({
     }
   }
 
-  if (needsAccountKeys)
+  if (sendToAccountInit)
     return (
       <div className="mx-auto my-auto">
         <Spinner size="xl" />
@@ -747,9 +758,12 @@ export function WebAuthApproval({
       {/* The keyring follows the active organisation. It unlocks silently when this browser
           kept a key for it; otherwise the usual pop-up waits for Approve. An Agent token is
           made by the server and needs none. */}
-      {organisation && kind !== 'agent' && (unlockWanted || hasSavedUnlock(user, memberId)) && (
-        <UnlockKeyringDialog organisation={organisation} />
-      )}
+      {organisation &&
+        !needsAccountKeys &&
+        kind !== 'agent' &&
+        (unlockWanted || hasSavedUnlock(user, memberId)) && (
+          <UnlockKeyringDialog organisation={organisation} />
+        )}
 
       <form
         onSubmit={approve}
@@ -809,7 +823,7 @@ export function WebAuthApproval({
           )}
         </header>
         <WebAuthDevice session={session} link={link}>
-          {session.device && organisation && (
+          {session.device && organisation && !needsAccountKeys && (
             <div
               data-testid="webauth-pin"
               className={clsx(
@@ -849,8 +863,34 @@ export function WebAuthApproval({
           </p>
         )}
 
-        <div className={clsx('space-y-6 px-4', organisation ? 'py-4' : 'hidden')}>
-          {organisation && (
+        {organisation && needsAccountKeys && accountInitPath && (
+          <div className="space-y-3 px-4 py-4" data-testid="webauth-no-account-keys">
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                Your account keys in {organisation.name} are not set up yet.
+              </p>
+              <p className="text-xs text-neutral-500">
+                Set them up to approve this login with {organisation.name}. This page opens again
+                when you are done. Or choose another organisation.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              icon={FaArrowRight}
+              iconPosition="right"
+              disabled={working !== null}
+              onClick={() => router.push(accountInitPath)}
+            >
+              Set up account keys
+            </Button>
+          </div>
+        )}
+
+        <div
+          className={clsx('space-y-6 px-4', organisation && !needsAccountKeys ? 'py-4' : 'hidden')}
+        >
+          {organisation && !needsAccountKeys && (
             <>
               <RadioGroup value={kind} onChange={setKind} disabled={working !== null}>
                 <RadioGroup.Label as="div" className="mb-2 block text-xs text-neutral-500">
