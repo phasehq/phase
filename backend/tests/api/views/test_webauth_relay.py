@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import time
+import unicodedata
 from datetime import datetime
 from unittest.mock import patch
 
@@ -21,11 +22,14 @@ from tests.webauth_fixtures import (
     POLL_SECRET_HEADER,
     LINK_KEY,
     SESSION_KEY,
+    VECTOR_BINDING_DEVICE_NAME,
+    VECTOR_BINDING_ISSUED_AT,
     VECTOR_BINDING_MESSAGE_SHA256,
     VECTOR_LINK_KEY,
     VECTOR_SESSION_KEY,
     VECTOR_VERIFICATION_CODE,
     DeviceKey,
+    b64url,
     client_body,
     open_body,
     wrapped_payload,
@@ -461,12 +465,10 @@ def test_text_of_the_wrong_type_is_refused(client, field, parent, cap, value):
 
 
 def test_the_device_name_cap(client, device):
-    body = open_body(device)
-    body["device"]["name"] = "n" * 64
+    body = open_body(device, device_fields={"name": "n" * 64})
     assert _post(client, body).status_code == 201
 
-    body["device"]["name"] = "n" * 65
-    response = _post(client, body)
+    response = _post(client, open_body(device, device_fields={"name": "n" * 65}))
     assert response.status_code == 400
     assert response.json() == {"error": "device.name can be at most 64 characters."}
 
@@ -553,36 +555,34 @@ def test_fields_that_are_not_on_the_list_are_dropped(client, device):
     }
 
 
-@pytest.mark.parametrize(
-    "raw,cleaned",
-    [
-        ("  build box  ", "build box"),
-        ("build\x00box", "buildbox"),
-        ("build\tbox\r\n", "buildbox"),
-        ("build\x1b[31mbox", "build[31mbox"),
-        ("build\x7fbox\x85", "buildbox"),
-        # Direction marks, embeddings, overrides and isolates.
-        ("‮gnp.exe‬", "gnp.exe"),
-        ("a‎b‏c؜d", "abcd"),
-        ("a‪b‫c‭d", "abcd"),
-        ("a⁦b⁧c⁨d⁩e", "abcde"),
-        # Zero-width characters.
-        ("pay​pal", "paypal"),
-        ("a‌b‍c⁠d﻿e", "abcde"),
-        ("soft­hyphen", "softhyphen"),
-        # Line and paragraph separators.
-        ("one two three", "onetwothree"),
-        # Ordinary text in any script is left alone.
-        ("Zoë's Mac — 工作站 🖥", "Zoë's Mac — 工作站 🖥"),
-        ("​ ​", ""),
-    ],
-)
-def test_text_is_cleaned_before_it_is_stored(client, device, raw, cleaned):
-    body = open_body(device, tokenName=raw)
+CLEANED_TEXT = [
+    ("  build box  ", "build box"),
+    ("build\x00box", "buildbox"),
+    ("build\tbox\r\n", "buildbox"),
+    ("build\x1b[31mbox", "build[31mbox"),
+    ("build\x7fbox\x85", "buildbox"),
+    # Direction marks, embeddings, overrides and isolates.
+    ("‮gnp.exe‬", "gnp.exe"),
+    ("a‎b‏c؜d", "abcd"),
+    ("a‪b‫c‭d", "abcd"),
+    ("a⁦b⁧c⁨d⁩e", "abcde"),
+    # Zero-width characters.
+    ("pay​pal", "paypal"),
+    ("a‌b‍c⁠d﻿e", "abcde"),
+    ("soft­hyphen", "softhyphen"),
+    # Line and paragraph separators.
+    ("one two three", "onetwothree"),
+    # Ordinary text in any script is left alone.
+    ("Zoë's Mac — 工作站 🖥", "Zoë's Mac — 工作站 🖥"),
+    ("​ ​", ""),
+]
+
+
+@pytest.mark.parametrize("raw,cleaned", CLEANED_TEXT)
+def test_text_is_cleaned_before_it_is_stored(client, raw, cleaned):
+    body = open_body(tokenName=raw)
     body["client"]["hostname"] = raw
     body["client"]["user"] = raw
-    if cleaned:
-        body["device"]["name"] = raw
 
     opened = _open(client, body)
 
@@ -590,8 +590,22 @@ def test_text_is_cleaned_before_it_is_stored(client, device, raw, cleaned):
     assert stored["tokenName"] == (cleaned or None)
     assert stored["client"]["hostname"] == cleaned
     assert stored["client"]["user"] == cleaned
-    if cleaned:
-        assert stored["device"]["name"] == cleaned
+
+
+@pytest.mark.parametrize(
+    "raw,cleaned",
+    [
+        (raw, cleaned)
+        for raw, cleaned in CLEANED_TEXT
+        if cleaned and not any(unicodedata.category(ch) == "Cc" for ch in raw)
+    ],
+)
+def test_a_signed_device_name_is_cleaned_before_it_is_stored(
+    client, device, raw, cleaned
+):
+    opened = _open(client, open_body(device, device_fields={"name": raw}))
+
+    assert _session(opened["sessionId"])["device"]["name"] == cleaned
 
 
 def test_a_lone_surrogate_is_removed_not_an_error(client):
@@ -634,10 +648,7 @@ def test_a_device_needs_a_name(client, device, name):
 
 @pytest.mark.parametrize("key_kind", ["secure_enclave", "software"])
 def test_both_kinds_of_device_key_are_kept(client, device, key_kind):
-    body = open_body(device)
-    body["device"]["keyKind"] = key_kind
-
-    opened = _open(client, body)
+    opened = _open(client, open_body(device, device_fields={"keyKind": key_kind}))
 
     assert _session(opened["sessionId"])["device"]["keyKind"] == key_kind
 
@@ -716,9 +727,12 @@ def _signed_for_another_session(device, body):
 
 
 def _signed_without_the_prefix(device, body):
-    from tests.webauth_fixtures import b64url
-
     body["device"]["signature"] = b64url(device.sign_raw(SESSION_KEY.encode()))
+
+
+def _signed_with_the_first_version(device, body):
+    message = ("phase-webauth-device-v1\n" + SESSION_KEY).encode()
+    body["device"]["signature"] = b64url(device.sign_raw(message))
 
 
 def _flipped(device, body):
@@ -731,15 +745,53 @@ def _zeroed(device, body):
 
 
 def _der_instead_of_raw(device, body):
-    from tests.webauth_fixtures import b64url
-
-    der = device.sign_der(webauth.device_binding_message(SESSION_KEY))
+    message = webauth.device_binding_message(
+        SESSION_KEY,
+        body["device"]["issuedAt"],
+        body["device"]["keyKind"],
+        body["client"],
+        body["device"]["name"],
+    )
+    der = device.sign_der(message)
     body["device"]["signature"] = b64url(der)[:86].ljust(86, "A")
 
 
 def _key_swapped(device, body):
     # A valid signature, but the request names someone else's device key.
     body["device"]["publicKey"] = DeviceKey().public_hex
+
+
+def _renamed(device, body):
+    body["device"]["name"] = "Build server"
+
+
+def _key_kind_raised(device, body):
+    body["device"]["keyKind"] = "software"
+    body["device"]["signature"] = device.sign_binding(
+        SESSION_KEY, body["device"], body["client"]
+    )
+    body["device"]["keyKind"] = "secure_enclave"
+
+
+def _issued_later(device, body):
+    body["device"]["issuedAt"] += 1
+
+
+def _client_changed(field, value):
+    def change(device, body):
+        if value is None:
+            del body["client"][field]
+        else:
+            body["client"][field] = value
+
+    change.__name__ = f"_client_{field}_changed"
+    return change
+
+
+def _text_moved_between_lines(device, body):
+    # The same characters with one line break in another place.
+    body["client"]["model"] = "MacBook Pro Apple"
+    body["client"]["chip"] = "M3 Max"
 
 
 @pytest.mark.parametrize(
@@ -752,7 +804,18 @@ def _key_swapped(device, body):
         _zeroed,
         _der_instead_of_raw,
         _key_swapped,
+        _signed_with_the_first_version,
+        _renamed,
+        _key_kind_raised,
+        _issued_later,
+        _client_changed("kind", "server"),
+        _client_changed("os", "Linux"),
+        _client_changed("osVersion", "26.0"),
+        _client_changed("model", "Mac Studio"),
+        _client_changed("chip", None),
+        _text_moved_between_lines,
     ],
+    ids=lambda tamper: tamper.__name__.strip("_"),
 )
 def test_a_device_signature_that_does_not_verify_stores_nothing(client, device, tamper):
     body = open_body(device)
@@ -769,12 +832,36 @@ def test_a_device_signature_that_does_not_verify_stores_nothing(client, device, 
 
 
 def test_the_shared_test_vector(client):
-    """The device key signs `phase-webauth-device-v1\\n` followed by the
-    session key in lowercase hex. The digest is the one the CLI and the
-    Console test against."""
-    message = webauth.device_binding_message(VECTOR_SESSION_KEY)
+    """The device key signs these lines joined with "\\n", as the CLI sent
+    them. The digest is the one the CLI tests against."""
+    client_fields = {
+        "kind": "laptop",
+        "os": "macOS",
+        "osVersion": "27.2.1",
+        "model": "MacBook Pro",
+        "chip": "Apple M3 Max",
+    }
+    message = webauth.device_binding_message(
+        VECTOR_SESSION_KEY,
+        VECTOR_BINDING_ISSUED_AT,
+        "secure_enclave",
+        client_fields,
+        VECTOR_BINDING_DEVICE_NAME,
+    )
 
-    assert message == b"phase-webauth-device-v1\n" + VECTOR_SESSION_KEY.encode()
+    lines = [
+        "phase-webauth-device-v2",
+        VECTOR_SESSION_KEY,
+        "1765800000",
+        "secure_enclave",
+        "laptop",
+        "macOS",
+        "27.2.1",
+        "MacBook Pro",
+        "Apple M3 Max",
+        "Nimish\u2019s MacBook Pro",
+    ]
+    assert message == "\n".join(lines).encode("utf-8")
     assert hashlib.sha256(message).hexdigest() == VECTOR_BINDING_MESSAGE_SHA256
     # The link key is the key's BLAKE2b-256 hash, as libsodium works it out in
     # the browser.
@@ -790,6 +877,127 @@ def test_the_shared_test_vector(client):
     stored = _session(opened["sessionId"])
     assert stored["publicKey"] == VECTOR_SESSION_KEY
     assert stored["linkKey"] == VECTOR_LINK_KEY
+
+
+def test_an_absent_client_field_signs_as_empty_text():
+    absent = webauth.device_binding_message(SESSION_KEY, 1, "software", {}, "box")
+    empty = webauth.device_binding_message(
+        SESSION_KEY, 1, "software", {"kind": "", "chip": None}, "box"
+    )
+
+    assert absent == empty
+    assert absent.split(b"\n")[4:9] == [b""] * 5
+
+
+@pytest.mark.parametrize("offset", [-300, 0, 300])
+def test_the_device_key_may_sign_up_to_five_minutes_from_the_console_clock(
+    client, clock, device, offset
+):
+    body = open_body(device, device_fields={"issuedAt": int(clock.now) + offset})
+
+    assert _post(client, body).status_code == 201
+
+
+@pytest.mark.parametrize("offset", [-301, 301, -30 * 86400])
+def test_a_device_signature_from_another_time_is_refused(client, clock, device, offset):
+    body = open_body(device, device_fields={"issuedAt": int(clock.now) + offset})
+
+    response = _post(client, body)
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "device.issuedAt is more than 5 minutes from the Console's "
+        "clock. Check this machine's clock, then run `phase auth` again."
+    }
+    assert _stored("webauth:session:") == []
+
+
+def test_an_open_request_sent_again_a_month_later_is_refused(client, clock, device):
+    body = open_body(device)
+    assert _post(client, body).status_code == 201
+    cache.clear()
+    clock.advance(30 * 86400)
+
+    response = _post(client, body)
+
+    assert response.status_code == 400
+    assert "device.issuedAt" in response.json()["error"]
+    assert _stored("webauth:session:") == []
+
+
+@pytest.mark.parametrize(
+    "issued_at", ["1765800000", 1765800000.0, 1765800000.5, True, None, [1], 10**400]
+)
+def test_the_device_time_must_be_whole_seconds(client, device, issued_at):
+    body = open_body(device)
+    body["device"]["issuedAt"] = issued_at
+
+    response = _post(client, body)
+
+    assert response.status_code == 400
+    if isinstance(issued_at, int) and not isinstance(issued_at, bool):
+        assert "more than 5 minutes" in response.json()["error"]
+    else:
+        assert response.json() == {
+            "error": "device.issuedAt must be a whole number of seconds since 1970 "
+            "(Unix time)."
+        }
+
+
+def test_the_device_time_is_required(client, device):
+    body = open_body(device)
+    del body["device"]["issuedAt"]
+
+    response = _post(client, body)
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "device.issuedAt must be a whole number of seconds since 1970 "
+        "(Unix time)."
+    }
+
+
+@pytest.mark.parametrize(
+    "where,field,value",
+    [
+        ("device", "name", "Nimish's\nMacBook Pro"),
+        ("device", "name", "Nimish's MacBook Pro\x00"),
+        ("device", "name", "Nimish's MacBook Pro\ud800"),
+        ("client", "kind", "laptop\n"),
+        ("client", "os", "macOS\r"),
+        ("client", "osVersion", "27.2.1\nApple M3 Max"),
+        ("client", "model", "MacBook\tPro"),
+        ("client", "chip", "Apple M3 Max\x85"),
+    ],
+)
+def test_signed_text_with_a_control_character_is_refused(
+    client, device, where, field, value
+):
+    body = open_body(device)
+    body[where][field] = value
+    # Signed over the text as sent, so only the control character is wrong.
+    body["device"]["signature"] = device.sign_binding(
+        SESSION_KEY, body["device"], body["client"]
+    )
+
+    response = _post(client, body)
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": f"{where}.{field} cannot contain control characters."
+    }
+    assert _stored("webauth:session:") == []
+
+
+def test_unsigned_client_text_may_hold_control_characters(client, device):
+    body = open_body(device)
+    body["client"]["hostname"] = "build\nbox"
+    body["client"]["terminal"] = "iTerm\x00"
+
+    opened = _open(client, body)
+
+    stored = _session(opened["sessionId"])["client"]
+    assert (stored["hostname"], stored["terminal"]) == ("buildbox", "iTerm")
 
 
 # -- 2. per-address limit ------------------------------------------------------

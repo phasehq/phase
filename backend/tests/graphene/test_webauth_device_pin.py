@@ -546,12 +546,11 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
     renamed = open_body(
         key,
         session_key=OTHER_SESSION_KEY,
+        device_fields={"name": "Studio", "keyKind": "software"},
         client=client_body(
             kind="desktop", model="Mac Studio", chip="Apple M4 Ultra", osVersion="28.0"
         ),
     )
-    renamed["device"]["name"] = "Studio"
-    renamed["device"]["keyKind"] = "software"
     fields = webauth.validate_open_request(renamed)
     session, _ = webauth.open_session(fields, "203.0.113.7")
     body = _graphql(
@@ -578,8 +577,7 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
 
 
 def test_missing_details_are_stored_as_empty_text(browser, account, key):
-    body = open_body(key)
-    body["client"] = {}
+    body = open_body(key, client={})
     fields = webauth.validate_open_request(body)
     session, _ = webauth.open_session(fields, None)
 

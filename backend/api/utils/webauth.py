@@ -109,9 +109,11 @@ SEALED_VALUE_RE = re.compile(r"ph:xw1:([A-Za-z0-9+/]+={0,2})")
 # nonce (24) and the tag of an empty box (16).
 SEALED_VALUE_MIN_BYTES = 1120 + 24 + 16
 
-# What the device key signs when a request is opened, followed by the request's
-# one-time public key in lowercase hex.
-DEVICE_BINDING_PREFIX = "phase-webauth-device-v1\n"
+# The first line of what a device key signs; see `device_binding_message`.
+DEVICE_BINDING_PREFIX = "phase-webauth-device-v2"
+DEVICE_BINDING_CLIENT_FIELDS = ("kind", "os", "osVersion", "model", "chip")
+# How far the CLI's clock may be from this server's when its device key signs.
+DEVICE_BINDING_MAX_SKEW_SECONDS = 300
 
 # Removed from every text value before it is stored, because the approval page
 # shows these values: control characters, format characters (text-direction
@@ -180,9 +182,25 @@ def clean_text(value):
     ).strip()
 
 
-def device_binding_message(session_public_key):
-    """The bytes a device key signs to tie itself to one login request."""
-    return (DEVICE_BINDING_PREFIX + session_public_key).encode("utf-8")
+def device_binding_message(session_public_key, issued_at, key_kind, client, name):
+    """The bytes a device key signs to tie itself, at one time and with what the
+    CLI says about its machine, to one login request. The values are the text
+    as sent, before cleaning; an absent client field is empty text."""
+    client = client or {}
+    lines = [
+        DEVICE_BINDING_PREFIX,
+        session_public_key,
+        str(issued_at),
+        key_kind,
+        *(client.get(field) or "" for field in DEVICE_BINDING_CLIENT_FIELDS),
+        name,
+    ]
+    return "\n".join(lines).encode("utf-8")
+
+
+def _has_control_characters(value):
+    # A line break could blur where a signed value ends; a lone surrogate is not UTF-8.
+    return any(unicodedata.category(ch) in ("Cc", "Cs") for ch in value)
 
 
 def link_key_for(session_public_key):
@@ -229,9 +247,10 @@ def _validated_client(client):
     return fields
 
 
-def _validated_device(device, session_public_key):
+def _validated_device(device, session_public_key, client):
     """The device fields to keep, after checking that the device key signed
-    this request's one-time key."""
+    this request's one-time key, the time and the machine's description.
+    `client` is the request's client object as sent."""
     if not isinstance(device, dict):
         raise InvalidRequest("device must be an object.")
 
@@ -259,10 +278,33 @@ def _validated_device(device, session_public_key):
         raise InvalidRequest(
             "device.signature must be 86 base64url characters without padding."
         )
+
+    issued_at = device.get("issuedAt")
+    if isinstance(issued_at, bool) or not isinstance(issued_at, int):
+        raise InvalidRequest(
+            "device.issuedAt must be a whole number of seconds since 1970 "
+            "(Unix time)."
+        )
+    if abs(int(time.time()) - issued_at) > DEVICE_BINDING_MAX_SKEW_SECONDS:
+        raise InvalidRequest(
+            "device.issuedAt is more than 5 minutes from the Console's clock. "
+            "Check this machine's clock, then run `phase auth` again."
+        )
+
+    client = client or {}
+    signed = {"device.name": device["name"]}
+    for field in DEVICE_BINDING_CLIENT_FIELDS:
+        signed[f"client.{field}"] = client.get(field)
+    for label, value in signed.items():
+        if isinstance(value, str) and _has_control_characters(value):
+            raise InvalidRequest(f"{label} cannot contain control characters.")
+
     if not verify_device_signature(
         public_key,
         base64url_decode(signature),
-        device_binding_message(session_public_key),
+        device_binding_message(
+            session_public_key, issued_at, key_kind, client, device["name"]
+        ),
     ):
         raise InvalidRequest("device.signature does not match this login request.")
 
@@ -309,7 +351,7 @@ def validate_open_request(body):
 
     device = body.get("device")
     if device is not None:
-        device = _validated_device(device, public_key)
+        device = _validated_device(device, public_key, body.get("client"))
 
     return {
         "publicKey": public_key,
