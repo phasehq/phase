@@ -14,7 +14,7 @@ import {
   encryptAsymmetric,
   getUserKxPublicKey,
 } from '@/utils/crypto'
-import { WebAuthSealedField } from '@/utils/webAuthV2'
+import { WebAuthSealedField, verificationCode } from '@/utils/webAuthV2'
 import { LoginKeyPair, newLoginKeyPair, openSealedForLogin } from '../../helpers/webAuthXWing'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
@@ -459,9 +459,10 @@ describe('the CLI login approval form', () => {
     test('the verification code, with nothing to tick', async () => {
       await mount()
       await act(settle)
+      // Made from the request id too, as the CLI makes it
       expect(
         container.querySelector('[data-testid="webauth-verification-code"]')!.textContent
-      ).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
+      ).toBe(await verificationCode({ sessionId: SESSION_ID, linkKey: cli.linkKey }))
       expect(text()).not.toContain('Check it matches your terminal.')
       expect(button('Approve').disabled).toBe(false)
     })

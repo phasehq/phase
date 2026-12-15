@@ -139,35 +139,64 @@ describe('paths', () => {
 })
 
 describe('verificationCode', () => {
+  const vector = { sessionId: VECTOR_SESSION_ID, linkKey: VECTOR_LINK_KEY }
+
   test('matches the vector shared with the CLI and the backend', async () => {
-    expect(await verificationCode(VECTOR_LINK_KEY)).toBe(VECTOR_VERIFICATION_CODE)
+    expect(await verificationCode(vector)).toBe(VECTOR_VERIFICATION_CODE)
   })
 
-  test('is BLAKE2b-256 of the 32 link key bytes, not SHA-256', async () => {
+  test('is BLAKE2b-256 of the purpose, the request id and the 32 link key bytes', async () => {
     await _sodium.ready
-    const zeros = new Uint8Array(32)
-    const blake = _sodium.to_hex(_sodium.crypto_generichash(32, zeros, null)).toUpperCase()
-    const code = await verificationCode('0'.repeat(64))
+    const prefix = _sodium.from_string(`phase-webauth-code-v2\n${SESSION_ID}`)
+    const input = new Uint8Array(prefix.length + 32)
+    input.set(prefix)
+    const blake = _sodium.to_hex(_sodium.crypto_generichash(32, input, null)).toUpperCase()
+    const code = await verificationCode({ sessionId: SESSION_ID, linkKey: '0'.repeat(64) })
     expect(code).toBe(`${blake.slice(0, 4)}-${blake.slice(4, 8)}`)
-    // The code of the login before this one, which hashed with SHA-256
+    // The codes of earlier logins: SHA-256 of the key, then BLAKE2b-256 of the key alone
     expect(code).not.toBe('6668-7AAD')
+    expect(await verificationCode(vector)).not.toBe('20F9-A7C3')
   })
 
   test('is eight upper-case hex digits in two groups', async () => {
-    expect(await verificationCode('ab'.repeat(32))).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
-  })
-
-  test('changes with the key', async () => {
-    expect(await verificationCode('0'.repeat(63) + '1')).not.toBe(
-      await verificationCode('0'.repeat(64))
+    expect(await verificationCode({ sessionId: SESSION_ID, linkKey: 'ab'.repeat(32) })).toMatch(
+      /^[0-9A-F]{4}-[0-9A-F]{4}$/
     )
   })
 
+  test('changes with the key', async () => {
+    expect(
+      await verificationCode({ sessionId: SESSION_ID, linkKey: '0'.repeat(63) + '1' })
+    ).not.toBe(await verificationCode({ sessionId: SESSION_ID, linkKey: '0'.repeat(64) }))
+  })
+
+  test('changes with the request id, whose case counts', async () => {
+    const code = await verificationCode(vector)
+    for (const sessionId of ['Zk3vN0qXh2s8Jc4LwP1tQh', 'zk3vN0qXh2s8Jc4LwP1tQg']) {
+      expect(await verificationCode({ sessionId, linkKey: VECTOR_LINK_KEY })).not.toBe(code)
+    }
+  })
+
   test('refuses anything that is not a link key', async () => {
-    await expect(verificationCode(KEY.slice(0, 62))).rejects.toThrow()
-    await expect(verificationCode(KEY.toUpperCase())).rejects.toThrow()
+    const withKey = (linkKey: string) => verificationCode({ sessionId: SESSION_ID, linkKey })
+    await expect(withKey(KEY.slice(0, 62))).rejects.toThrow()
+    await expect(withKey(KEY.toUpperCase())).rejects.toThrow()
     // The request's own key is not what the code is made from
-    await expect(verificationCode((await vectorKeyPair()).publicKey)).rejects.toThrow()
+    await expect(withKey((await vectorKeyPair()).publicKey)).rejects.toThrow()
+  })
+
+  test('refuses anything that is not a request id', async () => {
+    for (const sessionId of [
+      '',
+      SESSION_ID.slice(0, 21),
+      SESSION_ID + 'A',
+      'Zk3vN0qXh2s8Jc4LwP1tQ=',
+      'Zk3vN0qXh2s8Jc4LwP1tQ+',
+      'Zk3vN0qXh2s8Jc4LwP1t/g',
+      'Zk3vN0qXh2s8Jc4LwP1tQ\n',
+    ]) {
+      await expect(verificationCode({ sessionId, linkKey: KEY })).rejects.toThrow()
+    }
   })
 
   test('does not need crypto.subtle, which plain HTTP lacks', async () => {
@@ -175,7 +204,7 @@ describe('verificationCode', () => {
     if (globalThis.crypto)
       Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
     try {
-      expect(await verificationCode(KEY)).toBe(VECTOR_VERIFICATION_CODE)
+      expect(await verificationCode(vector)).toBe(VECTOR_VERIFICATION_CODE)
     } finally {
       if (globalThis.crypto) {
         if (subtle) Object.defineProperty(globalThis.crypto, 'subtle', subtle)

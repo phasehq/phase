@@ -26,6 +26,7 @@ from tests.webauth_fixtures import (
     VECTOR_BINDING_ISSUED_AT,
     VECTOR_BINDING_MESSAGE_SHA256,
     VECTOR_LINK_KEY,
+    VECTOR_SESSION_ID,
     VECTOR_SESSION_KEY,
     VECTOR_VERIFICATION_CODE,
     DeviceKey,
@@ -868,7 +869,12 @@ def test_the_shared_test_vector(client):
     assert webauth.link_key_for(VECTOR_SESSION_KEY) == VECTOR_LINK_KEY
     # The code people compare is made by the CLI and the page, never here. It
     # is checked only so this file's vector stays the shared one.
-    code = hashlib.blake2b(bytes.fromhex(VECTOR_LINK_KEY), digest_size=32).digest()
+    code = hashlib.blake2b(
+        b"phase-webauth-code-v2\n"
+        + VECTOR_SESSION_ID.encode()
+        + bytes.fromhex(VECTOR_LINK_KEY),
+        digest_size=32,
+    ).digest()
     code = code[:4].hex().upper()
     assert f"{code[:4]}-{code[4:]}" == VECTOR_VERIFICATION_CODE
 

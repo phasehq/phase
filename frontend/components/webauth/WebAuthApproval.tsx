@@ -808,7 +808,7 @@ export function WebAuthApproval({
             )
           )}
         </header>
-        <WebAuthDevice session={session} linkKey={link.linkKey}>
+        <WebAuthDevice session={session} link={link}>
           {session.device && organisation && (
             <div
               data-testid="webauth-pin"

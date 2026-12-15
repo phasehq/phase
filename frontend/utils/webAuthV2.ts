@@ -53,18 +53,27 @@ export const loginPathFor = (returnTo: string) =>
 export const accountInitPathFor = (team: string, returnTo: string) =>
   `/${team}/account-init?callbackUrl=${encodeURIComponent(returnTo)}`
 
+/** Starts what the verification code is made from. */
+const VERIFICATION_CODE_PURPOSE = 'phase-webauth-code-v2\n'
+
 /**
- * The code the user compares with their terminal: BLAKE2b-256 of the 32 link key bytes, first 4
- * bytes, upper-case hex, shown as `XXXX-XXXX`. The CLI derives the same code from the same
- * link key.
+ * The code the user compares with their terminal: BLAKE2b-256 of `phase-webauth-code-v2\n`, the
+ * request id and the 32 link key bytes; the first 4 bytes, upper-case hex, shown as `XXXX-XXXX`.
+ * The CLI derives the same code from the same request. The backend picks the id when the
+ * request opens, so no key can be chosen ahead of time to give another login's code.
  *
  * libsodium, not `crypto.subtle`: the latter is missing on a self-hosted Console served over
  * plain HTTP.
  */
-export const verificationCode = async (linkKeyHex: string): Promise<string> => {
-  if (!LINK_KEY.test(linkKeyHex)) throw new Error('Not a link key')
+export const verificationCode = async (link: WebAuthLink): Promise<string> => {
+  if (!REQUEST_ID.test(link.sessionId)) throw new Error('Not a request id')
+  if (!LINK_KEY.test(link.linkKey)) throw new Error('Not a link key')
   await _sodium.ready
-  const digest = _sodium.crypto_generichash(32, _sodium.from_hex(linkKeyHex), null)
+  const prefix = _sodium.from_string(VERIFICATION_CODE_PURPOSE + link.sessionId)
+  const input = new Uint8Array(prefix.length + 32)
+  input.set(prefix)
+  input.set(_sodium.from_hex(link.linkKey), prefix.length)
+  const digest = _sodium.crypto_generichash(32, input, null)
   const code = _sodium.to_hex(digest.slice(0, 4)).toUpperCase()
   return `${code.slice(0, 4)}-${code.slice(4)}`
 }

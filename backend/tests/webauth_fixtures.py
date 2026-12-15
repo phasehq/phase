@@ -13,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 # The vector the backend, the Console and the CLI all test against: the public
 # key of the key pair in libsodium's own X-Wing test (seed 00 01 02 ... 1f),
-# with the link key, the code and the binding message's hash for it. The
-# binding is for the VECTOR_BINDING_* values below.
+# with the link key, the code in request VECTOR_SESSION_ID and the binding
+# message's hash for it. The binding is for the VECTOR_BINDING_* values below.
 VECTOR_SESSION_KEY = (
     "6f54098a0a0e641146614b6960ba60d8603d62f447f9ab499b47bd6906cc40b0"
     "61d8634a3e88906f284958e7441ca6c725cbb97095b7671a462b6681c9e6580b"
@@ -56,7 +56,8 @@ VECTOR_SESSION_KEY = (
     "44e9d7d146647281fbba7b3c56cafd5833b7a930ec4206e7c3a6d7764fe81d7a"
 )
 VECTOR_LINK_KEY = "3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b20c35319dfd540157"
-VECTOR_VERIFICATION_CODE = "20F9-A7C3"
+VECTOR_SESSION_ID = "Zk3vN0qXh2s8Jc4LwP1tQg"
+VECTOR_VERIFICATION_CODE = "CC9E-259D"
 VECTOR_BINDING_ISSUED_AT = 1765800000
 VECTOR_BINDING_DEVICE_NAME = "Nimish\u2019s MacBook Pro"
 VECTOR_BINDING_MESSAGE_SHA256 = (
