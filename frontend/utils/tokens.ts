@@ -56,8 +56,9 @@ export interface TokenDeviceT {
 
 const trimmed = (value: string | null | undefined) => (value ?? '').trim()
 
+// The CLI says which kind of key it holds; nothing proves the key is in hardware.
 export const deviceKeyKindLabel = (keyKind: string | null | undefined): string =>
-  keyKind === 'secure_enclave' ? 'Secure Enclave key' : 'Software key'
+  keyKind === 'secure_enclave' ? 'Secure Enclave key (reported by the CLI)' : 'Software key'
 
 /** What is known of a machine, most general first: model, chip, then system and version. */
 export const deviceSystemLine = (device: {

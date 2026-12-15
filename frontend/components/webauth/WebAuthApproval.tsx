@@ -836,11 +836,7 @@ export function WebAuthApproval({
                 </p>
               </div>
               <span className="shrink-0">
-                <AgentBadge
-                  tone={session.device.keyKind === 'secure_enclave' ? 'green' : 'neutral'}
-                >
-                  {deviceKeyKindLabel(session.device.keyKind)}
-                </AgentBadge>
+                <AgentBadge>{deviceKeyKindLabel(session.device.keyKind)}</AgentBadge>
               </span>
             </div>
           )}

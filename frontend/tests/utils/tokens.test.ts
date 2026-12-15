@@ -34,7 +34,8 @@ describe('a token pinned to a device', () => {
 
   test('the rest of the device is in the tooltip', () => {
     expect(pinnedDeviceDetail(device)).toBe(
-      'MacBook Pro · Apple M3 Max · macOS 27.2.1 · Secure Enclave key · 0123456789abcdef'
+      'MacBook Pro · Apple M3 Max · macOS 27.2.1 · Secure Enclave key (reported by the CLI) · ' +
+        '0123456789abcdef'
     )
   })
 
@@ -49,7 +50,8 @@ describe('a token pinned to a device', () => {
   })
 
   test('names the two kinds of device key', () => {
-    expect(deviceKeyKindLabel('secure_enclave')).toBe('Secure Enclave key')
+    // The CLI's own word for it: nothing proves where the key is kept
+    expect(deviceKeyKindLabel('secure_enclave')).toBe('Secure Enclave key (reported by the CLI)')
     expect(deviceKeyKindLabel('software')).toBe('Software key')
     expect(deviceKeyKindLabel(null)).toBe('Software key')
   })

@@ -37,7 +37,8 @@ describe('a pinned token in a token list', () => {
     expect(field.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true')
     expect(field.querySelector('svg')!.getAttribute('class')).toContain('text-emerald-500')
     expect(field.getAttribute('title')).toBe(
-      'MacBook Pro · Apple M3 Max · macOS 27.2.1 · Secure Enclave key · 0123456789abcdef'
+      'MacBook Pro · Apple M3 Max · macOS 27.2.1 · Secure Enclave key (reported by the CLI) · ' +
+        '0123456789abcdef'
     )
   })
 

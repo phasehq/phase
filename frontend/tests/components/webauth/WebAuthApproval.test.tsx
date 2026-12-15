@@ -564,7 +564,12 @@ describe('the CLI login approval form', () => {
     test("the key's kind is in the pin box, not beside the device's name", async () => {
       await mount()
       const pin = container.querySelector('[data-testid="webauth-pin"]')!
-      expect(pin.textContent).toContain('Secure Enclave key')
+      expect(pin.textContent).toContain('Secure Enclave key (reported by the CLI)')
+      // The CLI's claim, so not shown in the colour of something checked
+      const badge = Array.from(pin.querySelectorAll('span')).find(
+        (span) => span.textContent === 'Secure Enclave key (reported by the CLI)'
+      )!
+      expect(badge.className).not.toMatch(/emerald|green/)
       expect(
         container.querySelector('section[aria-label="Device"] h2')!.parentElement!.textContent
       ).toBe("Nimish's MacBook Pro")
