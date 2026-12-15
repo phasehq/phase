@@ -34,6 +34,8 @@ SCHEMA_VERSION = 1
 # The label a CLI gives one start of its proxy.
 _RUN = re.compile(r"^[A-Za-z0-9._:/-]{8,128}$")
 _MAX_CLIENT_BYTES = 8192
+# Postgres refuses NUL, and a lone surrogate has no UTF-8 encoding.
+UNSTORABLE_CHARACTERS = re.compile(r"[\x00\ud800-\udfff]")
 
 
 @dataclass
@@ -45,17 +47,42 @@ class AgentRuntimeError(Exception):
     details: dict | None = None
 
 
+def _holds_unstorable_text(data):
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if UNSTORABLE_CHARACTERS.search(item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
 class AgentJSONParser(CamelCaseJSONParser):
     """The Agent API's JSON parser: a body nested too deeply to read is a
-    malformed body, as any other JSON that cannot be parsed is."""
+    malformed body, as any other JSON that cannot be parsed is. A body with
+    text the database cannot store is refused whole."""
+
+    refuse_unstorable_text = True
 
     def parse(self, stream, media_type=None, parser_context=None):
         try:
-            return super().parse(
+            data = super().parse(
                 stream, media_type=media_type, parser_context=parser_context
             )
         except RecursionError as exc:
             raise ParseError("JSON parse error - nested too deeply") from exc
+        if self.refuse_unstorable_text and _holds_unstorable_text(data):
+            raise AgentRuntimeError(
+                "invalid_request_body",
+                "The request body contains a NUL character or an unpaired "
+                "surrogate, which cannot be stored.",
+            )
+        return data
 
 
 def error_response(exc):
@@ -150,6 +177,8 @@ class AgentCaller:
     member: object = None
     client: dict = field(default_factory=dict)
     run: str = ""
+    # The token of a person's login, when the call carried one.
+    user_token: object = None
 
     @property
     def agent(self):
@@ -221,7 +250,9 @@ def require_caller_access(caller):
     require_workflow_permission(caller, "create", "AgentSessions")
 
 
-def _read_caller(organisation, workflow_id, *, token_id, member_id, client, run):
+def _read_caller(
+    organisation, workflow_id, *, token_id, member_id, client, run, user_token=None
+):
     """The caller's Workflow, Agent, token and member as the database has them
     now. None when the organisation has no such Workflow."""
 
@@ -254,6 +285,7 @@ def _read_caller(organisation, workflow_id, *, token_id, member_id, client, run)
         member=member,
         client=client,
         run=run,
+        user_token=user_token,
     )
 
 
@@ -267,6 +299,7 @@ def current_caller(caller):
         member_id=getattr(caller.member, "pk", None),
         client=caller.client,
         run=caller.run,
+        user_token=caller.user_token,
     )
     if current is None:
         raise _access_revoked("The Agent or its Workflow is no longer active.")
@@ -312,6 +345,7 @@ def resolve_caller(request, workflow_id, *, client=None, run=""):
             organisation,
             workflow_id,
             **{**rows, "member_id": getattr(member, "pk", None)},
+            user_token=request.auth.get("user_token"),
         )
         if caller is None:
             # Organisation-scoping intentionally avoids a cross-tenant

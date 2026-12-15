@@ -13,7 +13,7 @@ from api.utils.access.roles import default_roles
 
 
 migration = importlib.import_module(
-    "api.migrations.0151_custom_role_agent_permissions"
+    "api.migrations.0153_custom_role_agent_permissions"
 )
 
 AGENT_RESOURCES = ("Agents", "AgentConnections", "AgentRequests")

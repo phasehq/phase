@@ -1517,10 +1517,7 @@ class SecretEvent(models.Model):
         null=True,
         db_index=False,
     )
-    # Set when an Agent token made the call, through an app Connection of
-    # this Workflow. Not indexed: building an index on this large table would
-    # block writes to the secret log, and every query on these fields is also
-    # narrowed by an indexed column.
+    # Set on an Agent token's calls. Their indexes come in a later migration.
     agent = models.ForeignKey(
         "Agent", on_delete=models.SET_NULL, blank=True, null=True,
         related_name="secret_events", db_index=False,
@@ -1552,6 +1549,62 @@ class SecretEvent(models.Model):
     timestamp = models.DateTimeField(auto_now_add=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.TextField(null=True, blank=True)
+
+
+class SecretReadEvent(models.Model):
+    """One fetch of secrets from one environment. Unmanaged: the table is
+    partitioned, and created with SQL in migration 0150. Its primary key is
+    (environment, timestamp, id, retention_class), and it has no foreign keys:
+    load relations with `select_related`, which gives None for a missing row.
+    """
+
+    # Version 7, from `api.utils.secret_read_log.event_id`: it holds the timestamp
+    id = models.UUIDField(primary_key=True, editable=False)
+    environment = models.ForeignKey(
+        Environment,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        db_index=False,
+        related_name="+",
+    )
+    digest = models.BinaryField()
+    secret_count = models.PositiveIntegerField()
+    user = models.ForeignKey(
+        OrganisationMember,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        db_index=False,
+        related_name="+",
+        blank=True,
+        null=True,
+    )
+    service_account = models.ForeignKey(
+        ServiceAccount,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        db_index=False,
+        related_name="+",
+        blank=True,
+        null=True,
+    )
+    service_account_token = models.ForeignKey(
+        ServiceAccountToken,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        db_index=False,
+        related_name="+",
+        blank=True,
+        null=True,
+    )
+    timestamp = models.DateTimeField()
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(null=True, blank=True)
+    # The organisation's plan at the time
+    retention_class = models.CharField(max_length=2)
+
+    class Meta:
+        managed = False
+        db_table = "api_secretreadevent"
 
 
 class AuditEvent(models.Model):
@@ -2928,9 +2981,11 @@ class AgentToken(models.Model):
         on_delete=models.RESTRICT,
         related_name="agent_tokens",
     )
+    # SET_NULL: a retired token outlives its creator's account, for the secret log.
     created_by = models.ForeignKey(
         OrganisationMember,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
         related_name="agent_tokens_created",
     )
     created_at = models.DateTimeField(auto_now_add=True)

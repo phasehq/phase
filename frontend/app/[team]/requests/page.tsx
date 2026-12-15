@@ -560,7 +560,11 @@ export default function AgentRequestsPage(props: { params: Promise<{ team: strin
                         {!pending && request.resolvedBy && (
                           <div className="min-w-0">
                             <dt className="text-neutral-500">
-                              {requestStatus === 'DENIED' ? 'Denied by' : 'Approved by'}
+                              {requestStatus === 'DENIED'
+                                ? 'Denied by'
+                                : requestStatus === 'CANCELLED'
+                                  ? 'Cancelled by'
+                                  : 'Approved by'}
                             </dt>
                             <dd className="mt-1">
                               <AgentRequestResolver member={request.resolvedBy} detailed />
@@ -696,8 +700,7 @@ export default function AgentRequestsPage(props: { params: Promise<{ team: strin
               </Button>
             ) : listed.length >= REQUEST_LIST_LIMIT ? (
               <span className="text-sm">
-                Showing the latest {REQUEST_LIST_LIMIT} requests. Filter by status to see older
-                ones.
+                {`Showing the latest ${REQUEST_LIST_LIMIT} requests. Filter by status to see older ones.`}
               </span>
             ) : (
               <span className="text-sm">No more requests to show</span>

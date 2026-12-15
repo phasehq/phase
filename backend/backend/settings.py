@@ -512,6 +512,18 @@ try:
 except:
     APP_HOST = "self"
 
+# "false" logs a secret read as one SecretEvent per secret, as before the
+# read log, and stops partitions being created or dropped. Logical
+# replication does not carry new partitions to a replica.
+_read_log_partitioning = os.getenv("SECRET_READ_LOG_PARTITIONING", "true")
+# Not read loosely: a mistyped value must not turn it on or off unnoticed
+if _read_log_partitioning.strip().lower() not in ("true", "1", "false", "0"):
+    raise ImproperlyConfigured(
+        "SECRET_READ_LOG_PARTITIONING must be true or false, not "
+        f"{_read_log_partitioning!r}"
+    )
+SECRET_READ_LOG_PARTITIONING = _read_log_partitioning.strip().lower() in ("true", "1")
+
 
 PHASE_LICENSE = check_license(get_secret("PHASE_LICENSE_OFFLINE"))
 

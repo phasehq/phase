@@ -3,6 +3,7 @@
 from datetime import timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from nacl.encoding import RawEncoder
 from nacl.hash import blake2b
@@ -17,6 +18,7 @@ from api.models import (
     AgentWorkflowMembership,
     Organisation,
     OrganisationMember,
+    Role,
 )
 from api.utils.access.permissions import (
     account_can_access_workflow,
@@ -105,12 +107,17 @@ def file_action_request(
     return draft
 
 
-def close_agent_request(agent_request, status, now):
-    """Close a locked pending request as expired or cancelled."""
+def close_agent_request(agent_request, status, now, resolved_by=None):
+    """Close a locked pending request as expired or cancelled, recording the
+    member who cancelled it when one did."""
 
     agent_request.status = status
     agent_request.resolved_at = now
-    agent_request.save(update_fields=["status", "resolved_at", "updated_at"])
+    fields = ["status", "resolved_at", "updated_at"]
+    if resolved_by is not None:
+        agent_request.resolved_by = resolved_by
+        fields.append("resolved_by")
+    agent_request.save(update_fields=fields)
     retire_unused_setup_connection(agent_request, now)
 
 
@@ -125,16 +132,17 @@ def cancel_pending_requests(queryset, now):
 
 
 def expire_overdue_requests(queryset, now, *, batch_size=100):
-    """Expire a bounded batch of overdue pending requests."""
+    """Expire a bounded batch of overdue pending requests. Returns how many."""
 
     with transaction.atomic():
-        expired = (
+        expired = list(
             queryset.select_for_update(of=("self",))
             .filter(status=AgentRequest.PENDING, expires_at__lte=now)
             .order_by("expires_at", "id")[:batch_size]
         )
         for agent_request in expired:
             close_agent_request(agent_request, AgentRequest.EXPIRED, now)
+    return len(expired)
 
 
 @transaction.atomic
@@ -143,11 +151,14 @@ def retire_member_agent_authentication(
     member_id,
     agent_id=None,
     workflow_id=None,
+    workflow_ids=None,
     retired_at=None,
 ):
     """Permanently retire a member's Agent tokens in scope, and move the
     config generation of every Workflow in it on.
 
+    Without an Agent or a Workflow the scope is the whole organisation, whose
+    Workflows ``workflow_ids`` narrows to those the member reaches.
     Membership rows may be reactivated, but tokens must never be: a reassigned
     member needs a new token. Returns how many tokens were retired.
     """
@@ -167,6 +178,8 @@ def retire_member_agent_authentication(
     elif agent_id is not None:
         token_filter["workflow__agent_id"] = agent_id
         workflows = AgentWorkflow.objects.filter(agent_id=agent_id)
+    elif workflow_ids is not None:
+        workflows = AgentWorkflow.objects.filter(id__in=workflow_ids)
     else:
         workflows = AgentWorkflow.objects.filter(
             organisation__in=OrganisationMember.objects.filter(
@@ -195,6 +208,8 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
     a second time: the member mints a new one. Returns how many were retired.
     """
 
+    from api.utils.agent_runtime import move_config_generation
+
     tokens = AgentToken.objects.filter(
         deleted_at__isnull=True, created_by__isnull=False
     ).select_related("created_by__role", "workflow__agent")
@@ -205,8 +220,8 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
     if agent_id is not None:
         tokens = tokens.filter(workflow__agent_id=agent_id)
 
-    retired = 0
     decided = set()
+    unusable = set()
     for token in tokens:
         key = (token.created_by_id, token.workflow_id)
         if key in decided:
@@ -215,10 +230,21 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
         if not account_can_access_workflow(
             token.created_by, token.workflow, "create", resource="AgentSessions"
         ):
-            retired += retire_member_agent_authentication(
-                member_id=token.created_by_id, workflow_id=token.workflow_id
-            )
-    return retired
+            unusable.add(key)
+    if not unusable:
+        return 0
+
+    # Every Workflow at once, in key order, as a member removal locks them.
+    move_config_generation({workflow_id for _, workflow_id in unusable})
+    pairs = Q()
+    for member_id, workflow_id in unusable:
+        pairs |= Q(created_by_id=member_id, workflow_id=workflow_id)
+    now = timezone.now()
+    return AgentToken.objects.filter(pairs, deleted_at__isnull=True).update(
+        deleted_at=now,
+        updated_at=now,
+        wrapped_key_share="",
+    )
 
 
 @transaction.atomic
@@ -226,6 +252,22 @@ def retire_organisation_member_agent_access(member, *, retired_at=None):
     """Retire all Agent access owned by one OrganisationMember."""
 
     now = retired_at or timezone.now()
+    reached = None
+    # The role as it is now, not as the caller read it.
+    role = Role.objects.filter(organisation_members=member.id).first()
+    if not role_has_global_access(role):
+        # Read before the memberships below are ended.
+        reached = list(
+            AgentWorkflowMembership.objects.filter(
+                agent_membership__member_id=member.id, deleted_at__isnull=True
+            )
+            .values_list("workflow_id", flat=True)
+            .union(
+                AgentToken.objects.filter(
+                    created_by_id=member.id, deleted_at__isnull=True
+                ).values_list("workflow_id", flat=True)
+            )
+        )
     AgentWorkflowMembership.objects.filter(
         agent_membership__member_id=member.id,
         deleted_at__isnull=True,
@@ -236,6 +278,7 @@ def retire_organisation_member_agent_access(member, *, retired_at=None):
     ).update(deleted_at=now, updated_at=now)
     return retire_member_agent_authentication(
         member_id=member.id,
+        workflow_ids=reached,
         retired_at=now,
     )
 

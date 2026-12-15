@@ -2,6 +2,8 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useMutation, useQuery } from '@apollo/client'
 import AgentConnectionsPage from '@/app/[team]/agents/connections/page'
+import { organisationContext } from '@/contexts/organisationContext'
+import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/queries/agents/getAgentAssets.gql', () => ({
   GetAgentAssets: Symbol('GetAgentAssets'),
@@ -354,6 +356,107 @@ describe('Agent Connections', () => {
     )
   })
 
+  test('a pending review lists every host it would approve; a settled one folds after three', async () => {
+    const hosts = ['one', 'two', 'three', 'four'].map((name) => ({
+      match: 'exact',
+      value: `${name}.storage.internal`,
+    }))
+    const shown = (name: string) =>
+      Array.from(details(name).querySelectorAll('[aria-label="Hosts"] li')).map(
+        (item) => item.textContent
+      )
+    const current = (useQuery as jest.Mock).mock.results[0].value
+    ;(useQuery as jest.Mock).mockReturnValue({
+      ...current,
+      data: {
+        ...current.data,
+        agentConnections: [
+          { ...override('wide', 'member-author'), config: { hosts } },
+          { ...override('settled', 'member-author', true), config: { hosts } },
+        ],
+      },
+    })
+    await act(async () => root.render(<AgentConnectionsPage />))
+    await expand('wide')
+    await expand('settled')
+
+    expect(shown('wide')).toEqual(hosts.map((host) => host.value))
+    expect(button(details('wide'), 'Show all 4')).toBeUndefined()
+    expect(button(row('wide'), 'Approve reviewed version')).toBeDefined()
+    expect(shown('settled')).toHaveLength(3)
+    expect(button(details('settled'), 'Show all 4')).toBeDefined()
+  })
+
+  // Translation replaces the label under the hosts, which the approved tick then can't go in before
+  test('shows an override approved while open on a page the browser has translated', async () => {
+    await expand('theirs')
+    const panel = details('theirs')
+    const approve = button(panel, 'Approve reviewed version')!
+    const current = (useQuery as jest.Mock).mock.results[0].value
+    const [mutate] = (useMutation as jest.Mock).mock.results[0].value
+    // The approval refetches the Connections.
+    mutate.mockImplementation(async () => {
+      ;(useQuery as jest.Mock).mockReturnValue({
+        ...current,
+        data: {
+          ...current.data,
+          agentConnections: current.data.agentConnections.map((listed: { id: string }) =>
+            listed.id === 'theirs' ? override('theirs', 'member-author', true) : listed
+          ),
+        },
+      })
+    })
+
+    translatePage(document.body)
+    await act(async () => approve.click())
+    await act(async () => root.render(<AgentConnectionsPage />))
+
+    expect(mutate.mock.calls[0][0].variables.connectionId).toBe('theirs')
+    expect(panel.textContent).toContain('Approved override')
+    expect(panel.contains(approve)).toBe(false)
+  })
+
+  // Translation replaces the credential name's text node, which React then can't swap for its link
+  test('links a credential once readable on a page the browser has translated', async () => {
+    const show = (credentials: string[]) =>
+      act(async () =>
+        root.render(
+          <organisationContext.Provider
+            value={
+              {
+                activeOrganisation: {
+                  id: 'org-1',
+                  name: 'acme',
+                  role: {
+                    permissions: JSON.stringify({
+                      permissions: {
+                        AgentConnections: ['read'],
+                        IntegrationCredentials: credentials,
+                      },
+                    }),
+                  },
+                },
+              } as any
+            }
+          >
+            <AgentConnectionsPage />
+          </organisationContext.Provider>
+        )
+      )
+    await show([])
+    await expand('built-in')
+    const panel = details('built-in')
+    expect(panel.textContent).toContain('Credentialsbuilt-in keys · AWS')
+    expect(panel.querySelector('a[title="View credential built-in keys"]')).toBeNull()
+
+    translatePage(document.body)
+    await show(['read'])
+
+    expect(panel.querySelector('a[title="View credential built-in keys"]')?.textContent).toBe(
+      'built-in keys'
+    )
+  })
+
   test('shows Edit and a red Delete with the trash can on row hover, always on touch screens', () => {
     const body = row('approved')
     expect(body.classList).toContain('group')
@@ -490,6 +593,16 @@ describe('custom HTTP Connections in the list', () => {
 
   const expand = async (name: string) =>
     act(async () => body(name).querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+  /** What a refetch brings while the list is on screen. */
+  const refetched = async (connections: Array<Record<string, unknown>>) => {
+    ;(useQuery as jest.Mock).mockReturnValue({
+      data: { agentConnections: connections, agentServiceTemplates: [] },
+      loading: false,
+      error: undefined,
+      refetch: jest.fn(),
+    })
+    await act(async () => root.render(<AgentConnectionsPage />))
+  }
 
   test('shows its policies on one line, with no missing credentials or host review', async () => {
     await render([custom('example-api')])
@@ -524,6 +637,36 @@ describe('custom HTTP Connections in the list', () => {
     expect(detail.textContent).not.toContain('Server-readable')
     expect(detail.textContent).not.toContain('Phase can open this value')
     expect(detail.textContent).not.toContain('Key version')
+  })
+
+  // Translation replaces the name after the time, which React then can't remove
+  test('drops who updated the value on a page the browser has translated', async () => {
+    const shown = custom('example-api')
+    await render([shown])
+    await expand('example-api')
+    const detail = body('example-api').querySelectorAll('tr')[1]
+    expect(detail.textContent).toContain('Value updated 2 days ago by Alice Example')
+
+    translatePage(document.body)
+    await refetched([{ ...shown, valueUpdatedBy: null }])
+
+    expect(container.contains(detail)).toBe(true)
+    expect(detail.textContent).not.toContain('Alice Example')
+  })
+
+  // Translation replaces the name after the time, which a first time then can't go in before
+  test('shows a first value update on a page the browser has translated', async () => {
+    const shown = custom('example-api')
+    await render([{ ...shown, valueUpdatedAt: null }])
+    await expand('example-api')
+    const detail = body('example-api').querySelectorAll('tr')[1]
+    expect(detail.textContent).toContain('Value updated never by Alice Example')
+
+    translatePage(document.body)
+    await refetched([shown])
+
+    expect(container.contains(detail)).toBe(true)
+    expect(detail.querySelector('time')?.textContent).toBe('2 days ago')
   })
 
   test('is found by any of its hosts', async () => {

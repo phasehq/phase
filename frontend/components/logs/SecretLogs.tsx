@@ -1,11 +1,13 @@
 'use client'
 
 import { GetAppSecretsLogs } from '@/graphql/queries/secrets/getAppSecretsLogs.gql'
+import { GetSecretReadEventSecrets } from '@/graphql/queries/secrets/getSecretReadEventSecrets.gql'
 import { NetworkStatus, useQuery } from '@apollo/client'
 import {
   ApiSecretEventEventTypeChoices,
   EnvironmentKeyType,
-  SecretEventType,
+  ReadEventSecretType,
+  SecretLogEntryType,
   OrganisationMemberType,
   ServiceAccountType,
   MemberType,
@@ -25,7 +27,7 @@ import {
   FaRobot,
 } from 'react-icons/fa'
 import { FiRefreshCw, FiChevronsDown } from 'react-icons/fi'
-import { dateToUnixTimestamp, relativeTimeFromDates } from '@/utils/time'
+import { relativeTimeFromDates } from '@/utils/time'
 import { ReactNode, Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/common/Button'
 import { Count } from 'reaviz'
@@ -143,6 +145,8 @@ export default function SecretLogs(props: { app: string }) {
 
   const handleRefetch = async () => {
     const now = Date.now()
+    listVersion.current += 1
+    setLastPageShort(false)
 
     await refetch({
       appId: props.app,
@@ -155,9 +159,13 @@ export default function SecretLogs(props: { app: string }) {
     })
   }
 
-  const logs: Array<SecretEventType> = data?.secretLogs.logs || []
+  const logs: Array<SecretLogEntryType> = data?.secretLogs.logs || []
   const totalCount = data?.secretLogs.count || 0
-  const endOfList = logs.length === totalCount
+  // The count is an estimate: the list ends where a page comes back short
+  const [lastPageShort, setLastPageShort] = useState(false)
+  // Goes up when the list starts over, so a page asked for before that is ignored
+  const listVersion = useRef(0)
+  const endOfList = lastPageShort || logs.length < DEFAULT_PAGE_SIZE
 
   const memberOptions: OrganisationMemberType[] = accountsData?.appUsers ?? []
   const accountOptions: ServiceAccountType[] = accountsData?.appServiceAccounts ?? []
@@ -190,9 +198,6 @@ export default function SecretLogs(props: { app: string }) {
   // Environment + Secret columns are hidden below md
   const tableColSpan = useResponsiveColSpan(4, 6)
 
-  const getLastLogTimestamp = () =>
-    logs.length > 0 ? dateToUnixTimestamp(logs[logs.length - 1].timestamp) : getCurrentTimeStamp()
-
   /**
    * Fetches logs for the app with the given start and end timestamps,
    * and then adds the result of the query to the current log list.
@@ -205,12 +210,14 @@ export default function SecretLogs(props: { app: string }) {
   const loadMore = () => {
     if (loading || isFetchingMore) return
 
-    const lastTs = getLastLogTimestamp()
+    const last = logs[logs.length - 1]
+    const version = listVersion.current
 
     fetchMore({
-      variables: { end: lastTs },
+      variables: { before: last?.timestamp ?? null, beforeId: last?.id ?? null },
       updateQuery: (prev, { fetchMoreResult }) => {
-        if (!fetchMoreResult?.secretLogs?.logs?.length) {
+        // A page asked for before the list started over belongs to the old list
+        if (version !== listVersion.current || !fetchMoreResult?.secretLogs?.logs?.length) {
           return prev
         }
 
@@ -225,7 +232,25 @@ export default function SecretLogs(props: { app: string }) {
         }
       },
     })
+      .then(({ data: page }) => {
+        if (version !== listVersion.current) return
+        if ((page?.secretLogs?.logs?.length ?? 0) < DEFAULT_PAGE_SIZE) setLastPageShort(true)
+      })
+      .catch((error) => console.error('Error loading more logs:', error))
   }
+
+  useEffect(() => {
+    listVersion.current += 1
+    setLastPageShort(false)
+  }, [
+    queryStart,
+    queryEnd,
+    eventTypes,
+    selectedUser,
+    selectedAccount,
+    selectedAgent,
+    selectedEnvironment,
+  ])
 
   useEffect(() => {
     const initEnvKeys = async () => {
@@ -261,12 +286,124 @@ export default function SecretLogs(props: { app: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, keyring])
 
-  const LogRow = (props: { log: SecretEventType }) => {
+  // The secrets one fetch returned, loaded when its row is opened
+  const FetchedSecrets = (props: { log: SecretLogEntryType }) => {
     const { log } = props
 
     const team = useParams<{ team: string }>()?.team ?? ''
 
-    const [decryptedEvent, setDecryptedEvent] = useState<SecretEventType | null>(null)
+    const { data, loading, error } = useQuery(GetSecretReadEventSecrets, {
+      variables: { appId, environmentId: log.environment.id, logId: log.id },
+    })
+
+    type FetchedSecret = ReadEventSecretType & { undecrypted?: boolean }
+    const [secrets, setSecrets] = useState<FetchedSecret[] | null>(null)
+    const [decryptFailed, setDecryptFailed] = useState(false)
+
+    useEffect(() => {
+      const decryptKeys = async () => {
+        const envKeyPair = envKeys.find((envKey) => envKey.envId === log.environment.id)
+        if (!envKeyPair) return setDecryptFailed(true)
+
+        const { publicKey, privateKey } = envKeyPair.keys
+        const fetched: ReadEventSecretType[] = data.secretReadEventSecrets ?? []
+
+        // One name that can't be decrypted doesn't hide the rest
+        const results = await Promise.allSettled(
+          fetched.map((secret) =>
+            secret.key ? decryptAsymmetric(secret.key, privateKey, publicKey) : ''
+          )
+        )
+        const decrypted: FetchedSecret[] = fetched.map((secret, index) => {
+          const result = results[index]
+          return result.status === 'fulfilled'
+            ? { ...secret, key: result.value }
+            : { ...secret, key: '', undecrypted: true }
+        })
+        const name = (secret: FetchedSecret) => `${secret.path ?? ''}/${secret.key}`
+        setSecrets(
+          decrypted.sort(
+            (a, b) => Number(a.deleted) - Number(b.deleted) || name(a).localeCompare(name(b))
+          )
+        )
+      }
+
+      if (data && envKeys.length > 0) decryptKeys()
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [data])
+
+    if (error || decryptFailed)
+      return <span className="font-sans text-red-500">Could not load the secrets.</span>
+
+    if (loading || !secrets)
+      return (
+        <div className="space-y-1.5">
+          {[...Array(Math.min(log.secretCount, 4))].map((_, n) => (
+            <div
+              key={n}
+              className="bg-neutral-300 dark:bg-neutral-700 animate-pulse h-3.5 w-48 rounded-md"
+            />
+          ))}
+        </div>
+      )
+
+    if (secrets.length === 0)
+      return (
+        <span className="font-sans text-neutral-500">
+          The list of secrets is no longer available.
+        </span>
+      )
+
+    return (
+      <ul className="max-h-64 overflow-y-auto space-y-1 ph-no-capture">
+        {secrets.map((secret) => {
+          const name = `${secret.path && secret.path !== '/' ? `${secret.path}/` : ''}${secret.key}`
+          return (
+            <li key={secret.secretId} className="flex items-center gap-2">
+              {secret.deleted ? (
+                <>
+                  {secret.key && <span className="line-through">{name}</span>}
+                  <span className="font-sans text-neutral-500">
+                    {secret.key ? '(Deleted)' : 'Deleted secret'}
+                  </span>
+                </>
+              ) : (
+                <Link
+                  className="hover:text-emerald-500 transition ease"
+                  href={appSecretsUrl(team, appId, {
+                    envId: log.environment.id,
+                    path: secret.path ?? '/',
+                    secretId: secret.secretId,
+                  })}
+                >
+                  {secret.undecrypted ? (
+                    <span className="font-sans">Name could not be decrypted</span>
+                  ) : (
+                    name
+                  )}
+                </Link>
+              )}
+              <span className="text-neutral-500">v{secret.version}</span>
+            </li>
+          )
+        })}
+        {secrets.length < log.secretCount && (
+          <li className="font-sans text-neutral-500">
+            The first {secrets.length} of {log.secretCount} secrets are listed.
+          </li>
+        )}
+      </ul>
+    )
+  }
+
+  const LogRow = (props: { log: SecretLogEntryType }) => {
+    const { log } = props
+
+    const team = useParams<{ team: string }>()?.team ?? ''
+
+    const [decryptedEvent, setDecryptedEvent] = useState<SecretLogEntryType | null>(null)
+
+    const isFetch = log.secretCount > 1
 
     useEffect(() => {
       const decryptSecretEvent = async () => {
@@ -279,13 +416,21 @@ export default function SecretLogs(props: { app: string }) {
         const { publicKey, privateKey } = envKeyPair!.keys
 
         // Decrypt event fields
-        decryptedEvent!.key = await decryptAsymmetric(event!.key, privateKey, publicKey)
+        if (event.key)
+          decryptedEvent!.key = await decryptAsymmetric(event!.key, privateKey, publicKey)
 
         setDecryptedEvent(decryptedEvent)
       }
 
       if (log && envKeys.length > 0) decryptSecretEvent()
     }, [log])
+
+    const subject = () => {
+      if (isFetch) return `${log.secretCount} secrets`
+      if (!decryptedEvent?.key) return 'Deleted secret'
+      const path = decryptedEvent.path
+      return `${path && path !== '/' ? `${path}/` : ''}${decryptedEvent.key}`
+    }
 
     const relativeTimeStamp = () => {
       return relativeTimeFromDates(new Date(log.timestamp))
@@ -317,13 +462,14 @@ export default function SecretLogs(props: { app: string }) {
     const getEventTypeText = (eventType: ApiSecretEventEventTypeChoices) => {
       if (eventType === ApiSecretEventEventTypeChoices.C) return 'Created secret'
       if (eventType === ApiSecretEventEventTypeChoices.U) return 'Updated secret'
-      if (eventType === ApiSecretEventEventTypeChoices.R) return 'Read secret'
+      if (eventType === ApiSecretEventEventTypeChoices.R)
+        return isFetch ? `Read ${log.secretCount} secrets` : 'Read secret'
       if (eventType === ApiSecretEventEventTypeChoices.D) return 'Deleted secret'
     }
 
     // 'row' renders compact: first name only below md, truncating, with a
     // shrink-proof avatar. 'panel' always shows the full name.
-    const logCreatedBy = (log: SecretEventType, variant: 'row' | 'panel' = 'panel') => {
+    const logCreatedBy = (log: SecretLogEntryType, variant: 'row' | 'panel' = 'panel') => {
       const textStyle = 'text-2xs md:text-xs font-medium text-zinc-900 dark:text-zinc-100'
 
       if (log.user) {
@@ -436,8 +582,7 @@ export default function SecretLogs(props: { app: string }) {
                   {/* On mobile the secret path/key doubles as the event summary;
                       the event type text lives in the expanded view */}
                   <div className="md:hidden min-w-0 truncate font-mono ph-no-capture text-2xs font-medium text-zinc-800 dark:text-zinc-200">
-                    {decryptedEvent?.path !== '/' && `${decryptedEvent?.path}/`}
-                    {decryptedEvent?.key}
+                    {subject()}
                   </div>
                 </div>
               </td>
@@ -445,8 +590,7 @@ export default function SecretLogs(props: { app: string }) {
                 {log.environment.name}
               </td>
               <td className="hidden md:table-cell truncate pl-6 py-2 font-mono ph-no-capture text-xs font-medium">
-                {decryptedEvent?.path !== '/' && `${decryptedEvent?.path}/`}
-                {decryptedEvent?.key}
+                {subject()}
               </td>
               <td className="whitespace-nowrap px-2 md:px-6 py-2 text-2xs md:text-xs font-medium capitalize">
                 {relativeTimeStamp()}
@@ -495,17 +639,23 @@ export default function SecretLogs(props: { app: string }) {
                       </div>
                     </LogField>
 
-                    <LogField label="Path">
-                      <div className="flex items-center gap-2 ph-no-capture">
-                        {decryptedEvent?.path}
-                      </div>
-                    </LogField>
+                    {!isFetch && (
+                      <LogField label="Path">
+                        <div className="flex items-center gap-2 ph-no-capture">
+                          {decryptedEvent?.path ?? '-'}
+                        </div>
+                      </LogField>
+                    )}
 
-                    <LogField label="Key">
-                      <div className="flex items-center gap-2 ph-no-capture">
-                        {decryptedEvent?.key}
-                      </div>
-                    </LogField>
+                    {!isFetch && (
+                      <LogField label="Key">
+                        <div className="flex items-center gap-2 ph-no-capture">
+                          {decryptedEvent?.key || (
+                            <span className="font-sans text-neutral-500">Deleted secret</span>
+                          )}
+                        </div>
+                      </LogField>
+                    )}
 
                     <LogField label="Created by">
                       <div className="flex items-center gap-2">
@@ -583,21 +733,31 @@ export default function SecretLogs(props: { app: string }) {
 
                     <LogField label="Timestamp">{verboseTimeStamp()}</LogField>
 
-                    <div className="flex justify-end md:col-span-3">
-                      <Button variant="outline">
-                        <Link
-                          className="flex items-center gap-2"
-                          href={appSecretsUrl(team, appId, {
-                            envId: log.environment.id,
-                            path: log.secret ? log.secret.path : log.path,
-                            secretId: log.secret?.id,
-                          })}
-                        >
-                          View this secret
-                          <FaExternalLinkAlt />
-                        </Link>
-                      </Button>
-                    </div>
+                    {isFetch && (
+                      <div className="md:col-span-3">
+                        <LogField label="Secrets">
+                          <FetchedSecrets log={log} />
+                        </LogField>
+                      </div>
+                    )}
+
+                    {!isFetch && (log.secret || log.path) && (
+                      <div className="flex justify-end md:col-span-3">
+                        <Button variant="outline">
+                          <Link
+                            className="flex items-center gap-2"
+                            href={appSecretsUrl(team, appId, {
+                              envId: log.environment.id,
+                              path: (log.secret ? log.secret.path : log.path) ?? '/',
+                              secretId: log.secret?.id,
+                            })}
+                          >
+                            View this secret
+                            <FaExternalLinkAlt />
+                          </Link>
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </Disclosure.Panel>
               </td>
@@ -691,9 +851,9 @@ export default function SecretLogs(props: { app: string }) {
         <div className="w-full text-black dark:text-white flex flex-col">
           <div className="flex w-full justify-between p-4 sticky top-0 z-5 bg-neutral-200 dark:bg-neutral-900">
             <span className="text-neutral-500 font-light text-base">
-              {totalCount >= COUNT_ACCURACY_THRESHOLD ? '~' : ''}
+              <span>{totalCount >= COUNT_ACCURACY_THRESHOLD ? '~' : ''}</span>
               {totalCount !== undefined && <Count from={0} to={totalCount} />}{' '}
-              {totalCount === 1 ? 'event' : 'events'}
+              <span>{totalCount === 1 ? 'event' : 'events'}</span>
             </span>
 
             <div className="flex items-center gap-2">
@@ -958,7 +1118,7 @@ export default function SecretLogs(props: { app: string }) {
                                     ) : (
                                       <FaCircle />
                                     )}{' '}
-                                    {label}
+                                    <span>{label}</span>
                                   </Button>
                                 )}
                               </RadioGroup.Option>
@@ -1062,7 +1222,7 @@ export default function SecretLogs(props: { app: string }) {
                           <FiChevronsDown /> Load more
                         </Button>
                       )}
-                      {endOfList && `No${logs.length ? ' more ' : ' '}logs to show`}
+                      {endOfList && <span>{`No${logs.length ? ' more ' : ' '}logs to show`}</span>}
                     </div>
                   </td>
                 </tr>

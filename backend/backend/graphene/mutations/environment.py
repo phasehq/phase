@@ -15,6 +15,7 @@ from api.utils.access.permissions import (
 )
 from api.utils.access.roles import OWNER_ROLE_KEY
 from api.utils.audit_logging import log_secret_event, log_secret_events_bulk, log_audit_event, get_actor_info_from_graphql, get_member_display_name
+from api.utils.secret_read_log import log_secret_read
 from api.utils.resource_deletion import (
     NAME_PENDING_DELETION,
     ResourceDeletionError,
@@ -714,6 +715,11 @@ class UpdateMemberEnvScopeMutation(graphene.Mutation):
     def mutate(
         cls, root, info, member_id, app_id, env_keys, member_type=MemberType.USER
     ):
+        if member_type == MemberType.AGENT:
+            raise GraphQLError("Agents cannot be app members")
+        if member_type not in (MemberType.USER, MemberType.SERVICE):
+            raise GraphQLError("Invalid member type")
+
         user = info.context.user
         app = App.objects.get(id=app_id)
 
@@ -1589,7 +1595,7 @@ class ReadSecretMutation(graphene.Mutation):
                 "environment", "folder"
             )
         }
-        # As sent: each id is a read of its own, and one that matches nothing is skipped
+        # An id that matches nothing is skipped
         secrets = [found[id] for id in ids if id in found]
 
         for environment_id in {secret.environment_id for secret in secrets}:
@@ -1605,14 +1611,7 @@ class ReadSecretMutation(graphene.Mutation):
                 organisation=secrets[0].environment.app.organisation,
                 deleted_at=None,
             )
-            log_secret_events_bulk(
-                secrets,
-                SecretEvent.READ,
-                org_member,
-                None,
-                ip_address,
-                user_agent,
-            )
+            log_secret_read(secrets, org_member, None, ip_address, user_agent)
         return ReadSecretMutation(ok=True)
 
 

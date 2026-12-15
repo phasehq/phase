@@ -39,7 +39,7 @@ export function AppEnvironments({
 }) {
   const names = environments.map((environment) => environment.name).join(', ')
   const hidden = hiddenEnvironmentCount ?? 0
-  if (!hidden) return <>{names || empty}</>
+  if (!hidden) return <span>{names || empty}</span>
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5">
       {names && <span>{names}</span>}

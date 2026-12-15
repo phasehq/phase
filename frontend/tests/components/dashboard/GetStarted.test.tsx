@@ -22,7 +22,11 @@ const CAN_SET_UP = { permissions: { Agents: ['read'] }, agent: { AgentTokens: ['
 const READ_ONLY = { permissions: { Agents: ['read'] }, agent: { AgentTokens: ['read'] } }
 const NO_AGENTS = { permissions: { Apps: ['read'] }, agent: { AgentTokens: ['create'] } }
 
-type Grants = { permissions: Record<string, string[]>; agent: Record<string, string[]> }
+type Grants = {
+  permissions: Record<string, string[]>
+  agent: Record<string, string[]>
+  app?: Record<string, string[]>
+}
 
 const organisation = (grants: Grants) =>
   ({
@@ -31,7 +35,7 @@ const organisation = (grants: Grants) =>
     role: {
       permissions: JSON.stringify({
         permissions: grants.permissions,
-        app_permissions: {},
+        app_permissions: grants.app ?? {},
         agent_permissions: grants.agent,
         global_access: false,
       }),
@@ -239,13 +243,34 @@ describe('Getting started on Home', () => {
     expect(skipFor(GetAgents)).toBe(true)
   })
 
-  test('a member who cannot see Agents is shown no guide', async () => {
+  test('a member who cannot see Agents is shown no guide, and links to what the role can read', async () => {
     mockQueries()
 
     await render(NO_AGENTS)
 
-    expect(container.textContent).toBe('')
+    expect(shownPrompt()).toBeUndefined()
     expect(skipFor(GetAgents)).toBe(true)
+    const links = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+    expect(links).toEqual(['/acme/apps'])
+    expect(container.textContent).toBe('Go to Apps')
+  })
+
+  test('each link shows only when the role can read that section', async () => {
+    mockQueries()
+    const linksFor = async (
+      permissions: Record<string, string[]>,
+      app: Record<string, string[]> = {}
+    ) => {
+      await render({ permissions, agent: {}, app })
+      return Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+    }
+
+    expect(
+      await linksFor({ Apps: ['read'], Members: ['read'] }, { Integrations: ['read'] })
+    ).toEqual(['/acme/apps', '/acme/access/members', '/acme/integrations/syncs'])
+    expect(await linksFor({ Members: ['read'] })).toEqual(['/acme/access/members'])
+    expect(await linksFor({}, { Integrations: ['read'] })).toEqual(['/acme/integrations/syncs'])
+    expect(await linksFor({})).toEqual([])
   })
 
   test('a hidden guide folds into one line, stays hidden in this browser, and comes back', async () => {

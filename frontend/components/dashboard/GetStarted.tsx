@@ -64,7 +64,32 @@ export const GetStarted = (props: { organisation: OrganisationType }) => {
     setShowGuide(true)
   }
 
-  if (!canSetUpAgent) return <></>
+  if (!canSetUpAgent) {
+    // A role that cannot set up an Agent is linked to the sections it can read instead.
+    const userCanReadApps = userHasPermission(permissions, 'Apps', 'read')
+    const userCanReadMembers = userHasPermission(permissions, 'Members', 'read')
+    const userCanReadSyncs = userHasPermission(permissions, 'Integrations', 'read', true)
+    if (!userCanReadApps && !userCanReadMembers && !userCanReadSyncs) return <></>
+    return (
+      <div className="flex flex-wrap gap-3">
+        {userCanReadApps && (
+          <Link href={`/${organisation.name}/apps`}>
+            <Button variant="secondary">Go to Apps</Button>
+          </Link>
+        )}
+        {userCanReadMembers && (
+          <Link href={`/${organisation.name}/access/members`}>
+            <Button variant="secondary">Go to Members</Button>
+          </Link>
+        )}
+        {userCanReadSyncs && (
+          <Link href={`/${organisation.name}/integrations/syncs`}>
+            <Button variant="secondary">Go to Integrations</Button>
+          </Link>
+        )}
+      </div>
+    )
+  }
 
   // A hidden guide folds into one line.
   if (!showGuide)
