@@ -12,7 +12,6 @@ import { organisationContext } from '@/contexts/organisationContext'
 import { GetWebAuthSession } from '@/graphql/queries/webauth/getWebAuthSession.gql'
 import {
   WEBAUTH_ERROR_CODES,
-  WEBAUTH_V2_PATH,
   WebAuthLink,
   WebAuthRefusal,
   WebAuthRequestState,
@@ -20,6 +19,7 @@ import {
   isSignedOutError,
   loginPathFor,
   webAuthErrorCode,
+  webAuthLinkPath,
   webAuthRequestState,
 } from '@/utils/webAuthV2'
 
@@ -75,13 +75,13 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
     }
   }, [data?.webAuthSession, sessionKey, link])
 
-  // With no session the user signs in and comes back to this page, which still has the link:
-  // the link itself is never part of an address a server sees. The page loads without a
-  // session, and its first request is what fails.
+  // A session that has ended sends the user to sign in and back to this link. The session
+  // cookie can outlive the session, so the page loads and its first request is what fails.
+  const linkPath = webAuthLinkPath(link)
   const toSignIn = useCallback(() => {
     setSignedOut(true)
-    void handleSignout(loginPathFor(WEBAUTH_V2_PATH))
-  }, [])
+    void handleSignout(loginPathFor(linkPath))
+  }, [linkPath])
 
   useEffect(() => {
     if (error && isSignedOutError(error)) toSignIn()

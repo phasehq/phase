@@ -27,12 +27,6 @@ export function initializePostHog() {
         // Pinned client-side: bodies carry TOTP secrets, recovery codes and tokens.
         recordBody: false,
         recordHeaders: false,
-        // A recording keeps each page's address. What follows a `#` is left out, as it is from
-        // events: a CLI login link is there.
-        maskCapturedNetworkRequestFn: (request) => ({
-          ...request,
-          name: request.name?.split('#')[0],
-        }),
       },
     })
   }

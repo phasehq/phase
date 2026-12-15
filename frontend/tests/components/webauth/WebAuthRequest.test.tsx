@@ -41,8 +41,7 @@ const SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
 const KEY = VECTOR_LINK_KEY
 const link = { sessionId: SESSION_ID, linkKey: KEY }
 let sessionKey = ''
-// The link is not in the address sign-in is given: the tab keeps it
-const LOGIN = `/login?callbackUrl=${encodeURIComponent('/webauth/v2')}`
+const LOGIN = `/login?callbackUrl=${encodeURIComponent(`/webauth/v2/${SESSION_ID}/${KEY}`)}`
 
 const organisation: any = { id: 'org-1', name: 'acme', memberId: 'member-1', keyring: 'wrapped' }
 const session = (extra: Record<string, unknown> = {}) => ({

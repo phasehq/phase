@@ -1,5 +1,5 @@
 /**
- * Helpers for the relayed CLI login: the approval page at `/webauth/v2#<request id>/<link key>`.
+ * Helpers for the relayed CLI login: the approval page at `/webauth/v2/<request id>/<link key>`.
  *
  * The CLI opens a login request on the backend and prints a link. The CLI's one-time key is an
  * X-Wing public key (ML-KEM-768 with X25519): 1216 bytes, too long for a link. So the link
@@ -30,8 +30,8 @@ const LINK_KEY = /^[0-9a-f]{64}$/
 const SESSION_KEY = /^[0-9a-f]{2432}$/
 
 /**
- * Read the two parts of a link: a request id, then a link key. Anything else is not a link, so
- * a link that was cut short is never sent to the backend.
+ * Read the two path parts after `/webauth/v2`. Anything but a request id followed by a link key
+ * is not a link, so a link that was cut short is never sent to the backend.
  */
 export const parseWebAuthLink = (
   parts: readonly string[] | null | undefined
@@ -43,44 +43,9 @@ export const parseWebAuthLink = (
   return { sessionId, linkKey }
 }
 
-const HELD_LINK = 'phaseWebAuthLink'
-
-const heldLink = (): string | null => {
-  try {
-    return window.sessionStorage.getItem(HELD_LINK)
-  } catch {
-    return null
-  }
-}
-
-const holdLink = (fragment: string) => {
-  try {
-    window.sessionStorage.setItem(HELD_LINK, fragment)
-  } catch {
-    // Without storage the link is lost on the way through sign-in, and the user opens it again
-  }
-}
-
-/**
- * The link this tab was opened with. The CLI prints it after a `#`, and a browser sends nothing
- * after a `#` to any server, so the link is in no access log.
- *
- * Signing in and setting up account keys come back to `/webauth/v2` with nothing after it. So
- * the tab keeps the link it was opened with, and puts it back in the address when it returns.
- * Something after the `#` that is not a link is never swapped for a link kept earlier.
- */
-export const openedWebAuthLink = (): WebAuthLink | null => {
-  const fragment = window.location.hash.replace(/^#/, '')
-  if (fragment) {
-    const link = parseWebAuthLink(fragment.split('/'))
-    if (link) holdLink(fragment)
-    return link
-  }
-  const held = heldLink()
-  const link = held ? parseWebAuthLink(held.split('/')) : null
-  if (link) window.history.replaceState(window.history.state, '', `#${held}`)
-  return link
-}
+/** The link's own path, to come back to after signing in or setting up account keys. */
+export const webAuthLinkPath = (link: WebAuthLink) =>
+  `${WEBAUTH_V2_PATH}/${link.sessionId}/${link.linkKey}`
 
 export const loginPathFor = (returnTo: string) =>
   `/login?callbackUrl=${encodeURIComponent(returnTo)}`

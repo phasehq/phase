@@ -1017,8 +1017,9 @@ describe('the CLI login approval form', () => {
       expect(mockPush).toHaveBeenCalledTimes(1)
       const path = mockPush.mock.calls[0][0] as string
       expect(path.startsWith('/acme/account-init?callbackUrl=')).toBe(true)
-      // The link is not in the address: the tab keeps it
-      expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe('/webauth/v2')
+      expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+        `/webauth/v2/${SESSION_ID}/${cli.linkKey}`
+      )
       // Nothing of the form is offered meanwhile
       expect(button('Approve')).toBeUndefined()
       expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()

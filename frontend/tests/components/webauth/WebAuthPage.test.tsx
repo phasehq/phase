@@ -30,7 +30,6 @@ describe('/webauth/v2', () => {
   let root: Root
 
   beforeEach(() => {
-    window.sessionStorage.clear()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -42,8 +41,7 @@ describe('/webauth/v2', () => {
     jest.clearAllMocks()
   })
 
-  const open = async (address: string, parts?: string[]) => {
-    window.history.replaceState(null, '', address)
+  const open = async (parts: string[] | undefined) => {
     await act(async () => {
       root.render(
         <Suspense fallback={<div>Loading</div>}>
@@ -53,52 +51,29 @@ describe('/webauth/v2', () => {
       await Promise.resolve()
     })
   }
-  const LINK = `/webauth/v2#${SESSION_ID}/${KEY}`
 
   test('the top bar has no user menu: the card says who is signed in', async () => {
-    await open(LINK)
+    await open([SESSION_ID, KEY])
     expect(mockNavbar).toHaveBeenCalledWith({ userMenu: false })
   })
 
-  test('a request id and a link key after the # open the request', async () => {
-    await open(LINK)
+  test('a request id and a link key open the request', async () => {
+    await open([SESSION_ID, KEY])
     expect(container.querySelector('[data-testid="request"]')).toBeTruthy()
     expect(mockRequest).toHaveBeenCalledWith({ link: { sessionId: SESSION_ID, linkKey: KEY } })
     expect(container.textContent).not.toContain('This link is not valid')
   })
 
-  test('coming back from sign-in to the bare page opens the same request', async () => {
-    await open(LINK)
-    await act(async () => root.unmount())
-    root = createRoot(container)
-    mockRequest.mockClear()
-    await open('/webauth/v2')
-    expect(mockRequest).toHaveBeenCalledWith({ link: { sessionId: SESSION_ID, linkKey: KEY } })
-    expect(window.location.hash).toBe(`#${SESSION_ID}/${KEY}`)
-  })
-
-  test('another link pasted over this one opens that request', async () => {
-    const other = 'aAbBcCdDeEfFgGhH_-0189'
-    await open(LINK)
-    await act(async () => {
-      window.history.replaceState(null, '', `/webauth/v2#${other}/${KEY}`)
-      window.dispatchEvent(new Event('hashchange'))
-    })
-    expect(mockRequest).toHaveBeenLastCalledWith({ link: { sessionId: other, linkKey: KEY } })
-  })
-
   test.each([
-    ['nothing after /webauth/v2', '/webauth/v2', undefined],
-    ['the request id alone', `/webauth/v2#${SESSION_ID}`, undefined],
-    ['a key that was cut short', `/webauth/v2#${SESSION_ID}/${KEY.slice(0, 40)}`, undefined],
-    ['a request id that was cut short', `/webauth/v2#${SESSION_ID.slice(0, 10)}/${KEY}`, undefined],
-    ['a key in upper case', `/webauth/v2#${SESSION_ID}/${KEY.toUpperCase()}`, undefined],
-    ['something after the key', `/webauth/v2#${SESSION_ID}/${KEY}/more`, undefined],
-    ['the link as a path', `/webauth/v2/${SESSION_ID}/${KEY}`, [SESSION_ID, KEY]],
-    ['a path before a good link', `/webauth/v2/x#${SESSION_ID}/${KEY}`, ['x']],
-    ['one segment, as an older CLI sends', '/webauth/v2/ODAwMi1hYmM', ['ODAwMi1hYmM']],
-  ])('%s is not a link, and the backend is never asked', async (_name, address, parts) => {
-    await open(address, parts)
+    ['nothing after /webauth/v2', undefined],
+    ['the request id alone', [SESSION_ID]],
+    ['a key that was cut short', [SESSION_ID, KEY.slice(0, 40)]],
+    ['a request id that was cut short', [SESSION_ID.slice(0, 10), KEY]],
+    ['a key in upper case', [SESSION_ID, KEY.toUpperCase()]],
+    ['something after the key', [SESSION_ID, KEY, 'more']],
+    ['one segment, as an older CLI sends', ['ODAwMi1hYmMtbmFtZQ==']],
+  ])('%s is not a link, and the backend is never asked', async (_name, parts) => {
+    await open(parts)
     expect(container.textContent).toContain('This link is not valid')
     expect(container.querySelector('[data-testid="request"]')).toBeNull()
     expect(mockRequest).not.toHaveBeenCalled()

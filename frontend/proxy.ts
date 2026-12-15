@@ -36,9 +36,7 @@ export const config = {
      * - login (login page)
      * - register (registration page)
      * - lockbox (public lockbox viewer)
-     * - webauth/v2 (CLI login approval: the link is after the `#`, which a redirect to
-     *   sign-in would lose, so the page loads, keeps it and sends the user to sign in itself)
      */
-    '/((?!api|_next/static|_next/image|favicon.ico|favicon.svg|assets|login|signup|register|lockbox|webauth/v2|api/health).*)',
+    '/((?!api|_next/static|_next/image|favicon.ico|favicon.svg|assets|login|signup|register|lockbox|api/health).*)',
   ],
 }
