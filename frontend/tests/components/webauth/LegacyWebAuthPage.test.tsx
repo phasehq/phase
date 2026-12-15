@@ -151,6 +151,14 @@ describe('the login page of older CLIs', () => {
     expect(container.textContent).toContain('CLI Authentication complete')
   })
 
+  test('a long name is cut without splitting an emoji', async () => {
+    await visit('a' + '\u{1F680}'.repeat(33))
+    await logIn()
+
+    expect(nameSent()).toBe('a' + '\u{1F680}'.repeat(31))
+    expect(container.textContent).toContain('CLI Authentication complete')
+  })
+
   test.each([
     ['refused', () => createUserToken.mockRejectedValue(new Error('value too long'))],
     ['answered without a token', () => createUserToken.mockResolvedValue({ data: null })],

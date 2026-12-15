@@ -6,7 +6,7 @@ import { toast } from 'react-toastify'
 import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
-import { setMemberDeviceKey } from '@/utils/localStorage'
+import { setDeviceKey, setMemberDeviceKey } from '@/utils/localStorage'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   OrganisationKeyring,
@@ -610,6 +610,11 @@ describe('the CLI login approval form', () => {
       expect(name.disabled).toBe(false)
     })
 
+    test('a long name is cut to 64 characters without splitting an emoji', async () => {
+      await mount({ session: pendingSession({ tokenName: 'a' + '\u{1F680}'.repeat(33) }) })
+      expect(byId<HTMLInputElement>('webauth-token-name')!.value).toBe('a' + '\u{1F680}'.repeat(31))
+    })
+
     test('a name is needed to approve', async () => {
       await mount({ session: pendingSession({ tokenName: null }) })
       expect(byId<HTMLInputElement>('webauth-token-name')!.value).toBe('')
@@ -1073,6 +1078,29 @@ describe('the CLI login approval form', () => {
         for (const mutation of Object.values(mutations)) expect(mutation).not.toHaveBeenCalled()
         // The request can still be denied
         expect(button('Deny').disabled).toBe(false)
+      })
+
+      test.each([
+        ['for its member', () => setMemberDeviceKey('member-2', 'aa'.repeat(32))],
+        [
+          'for a password user',
+          () => {
+            mockUser.current.userId = 'user-1'
+            setDeviceKey('user-1', 'aa'.repeat(32))
+          },
+        ],
+      ])('mounts no unlock dialog, even with a key this browser kept %s', async (_, keep) => {
+        keep()
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        const unlock = () => container.querySelector('[data-testid="unlock-keyring"]')
+        expect(unlock()).toBeNull()
+        await act(async () => {
+          container
+            .querySelector('form')!
+            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          await settle()
+        })
+        expect(unlock()).toBeNull()
       })
 
       test('has its keys set up from a button, then comes back to the link', async () => {
