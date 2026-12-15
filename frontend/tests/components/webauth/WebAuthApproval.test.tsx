@@ -566,9 +566,10 @@ describe('the CLI login approval form', () => {
       const pin = container.querySelector('[data-testid="webauth-pin"]')!
       expect(pin.textContent).toContain('Secure Enclave key (reported by the CLI)')
       // The CLI's claim, so not shown in the colour of something checked
-      const badge = Array.from(pin.querySelectorAll('span')).find(
-        (span) => span.textContent === 'Secure Enclave key (reported by the CLI)'
-      )!
+      const badge = Array.from(pin.querySelectorAll('span'))
+        .filter((span) => span.textContent === 'Secure Enclave key (reported by the CLI)')
+        .pop()!
+      expect(badge.className).toContain('rounded-full')
       expect(badge.className).not.toMatch(/emerald|green/)
       expect(
         container.querySelector('section[aria-label="Device"] h2')!.parentElement!.textContent
