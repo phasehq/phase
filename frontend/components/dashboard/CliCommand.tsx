@@ -1,4 +1,4 @@
-import CopyButton from 'components/common/CopyButton'
+import CopyButton from '@/components/common/CopyButton'
 
 export const CliCommand = (props: { 
   command: string; 
@@ -13,7 +13,9 @@ export const CliCommand = (props: {
 
   return (
     <div className="group relative rounded-lg border border-neutral-500/40 bg-zinc-300/50 dark:bg-zinc-800/50 p-3 text-left text-xs text-zinc-900 dark:text-zinc-100">
-      <div className={`${!wrap ? 'overflow-x-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-neutral-600' : ''}`}>
+      {/* Wrapped text keeps clear of the Copy button; a line that scrolls can run under it, so
+          the button has a solid backing. */}
+      <div className={`${!wrap ? 'overflow-x-auto scrollbar-thin scrollbar-track-transparent scrollbar-thumb-neutral-600' : 'pr-24'}`}>
         <pre className={`${wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}>
           {prefix && (
             <span className="text-emerald-800 dark:text-emerald-300">{prefix}</span>
@@ -28,7 +30,7 @@ export const CliCommand = (props: {
           )}
         </pre>
       </div>
-      <div className="absolute right-4 top-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+      <div className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-zinc-200 opacity-0 transition-opacity duration-200 group-hover:opacity-100 dark:bg-zinc-800">
         <CopyButton value={prefixedCommand} />
       </div>
     </div>

@@ -1,0 +1,38 @@
+query GetWebAuthSession($sessionId: ID!, $linkKey: String!) {
+  webAuthSession(sessionId: $sessionId, linkKey: $linkKey) {
+    id
+    # The request's key. The page checks it against the link before sealing to it
+    publicKey
+    requestedType
+    tokenName
+    requestedLifetime
+    ipAddress
+    status
+    createdAt
+    expiresAt
+    client {
+      cliVersion
+      os
+      osVersion
+      arch
+      kind
+      model
+      chip
+      modelId
+      hostname
+      user
+      terminal
+      aiTool
+      ssh
+      container
+      ci
+    }
+    device {
+      name
+      keyKind
+      fingerprint
+    }
+  }
+  # The organisation the user last made a token in, for the page to open on
+  webAuthLastOrganisationId
+}

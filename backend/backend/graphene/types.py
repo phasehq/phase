@@ -1,7 +1,11 @@
 from api.services import Providers, ServiceConfig
-from api.utils.syncing.auth import decrypt_credential_values, get_credentials
+from api.utils.syncing.auth import (
+    decrypt_credential_values,
+    get_sealed_credential_keys,
+)
 from api.utils.organisation_deletion import deletion_scheduled_for
 from api.utils import resource_deletion
+from api.utils.device_proof import device_fingerprint
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
@@ -10,7 +14,7 @@ from api.utils.access.permissions import (
 )
 from ee.integrations.secrets.dynamic.graphene.queries import resolve_dynamic_secrets
 from ee.integrations.secrets.dynamic.graphene.types import DynamicSecretType
-from backend.quotas import PLAN_CONFIG
+from backend.quotas import PLAN_CONFIG, get_org_seats_used
 import graphene
 from graphene import ObjectType, NonNull
 from graphene_django import DjangoObjectType
@@ -18,6 +22,7 @@ from api.models import (
     ActivatedPhaseLicense,
     AuditEvent,
     CustomUser,
+    Device,
     DynamicSecret,
     Environment,
     EnvironmentKey,
@@ -62,6 +67,7 @@ from itertools import chain
 class SeatsUsed(ObjectType):
     users = graphene.Int()
     service_accounts = graphene.Int()
+    agents = graphene.Int()
     total = graphene.Int()
 
 
@@ -70,9 +76,12 @@ class OrganisationPlanType(ObjectType):
     max_users = graphene.Int()
     max_apps = graphene.Int()
     max_envs_per_app = graphene.Int()
+    max_agents = graphene.Int()
+    max_workflows_per_agent = graphene.Int()
     seat_limit = graphene.Int()
     seats_used = graphene.Field(SeatsUsed)
     app_count = graphene.Int()
+    agent_count = graphene.Int()
 
 
 class RoleType(DjangoObjectType):
@@ -218,25 +227,10 @@ class OrganisationType(DjangoObjectType):
 
     def resolve_plan_detail(self, info):
 
-        plan = PLAN_CONFIG[self.plan]
+        # Copy: the counts below are per organisation, and PLAN_CONFIG is shared.
+        plan = dict(PLAN_CONFIG[self.plan])
 
-        plan["seats_used"] = {
-            "users": (
-                OrganisationMember.objects.filter(
-                    organisation=self, deleted_at=None
-                ).count()
-                + OrganisationMemberInvite.objects.filter(
-                    organisation=self, valid=True, expires_at__gte=timezone.now()
-                ).count()
-            ),
-            "service_accounts": ServiceAccount.objects.filter(
-                organisation=self, deleted_at=None
-            ).count(),
-        }
-
-        plan["seats_used"]["total"] = (
-            plan["seats_used"]["users"] + plan["seats_used"]["service_accounts"]
-        )
+        plan["seats_used"] = get_org_seats_used(self)
 
         plan["app_count"] = App.objects.filter(
             organisation=self, deleted_at=None
@@ -351,8 +345,10 @@ class OrganisationMemberType(DjangoObjectType):
         if not can_view_tokens and self.user != info.context.user:
             return []
 
-        return UserToken.objects.filter(user=self, deleted_at=None).order_by(
-            "-created_at"
+        return (
+            UserToken.objects.filter(user=self, deleted_at=None)
+            .select_related("device")
+            .order_by("-created_at")
         )
 
     def resolve_network_policies(self, info):
@@ -388,9 +384,36 @@ class ServiceAccountHandlerType(DjangoObjectType):
         fields = "__all__"
 
 
+class DeviceType(DjangoObjectType):
+    """The device a token is pinned to. Only the key's short fingerprint is
+    shown, and everything else is what the Phase CLI said about the machine."""
+
+    id = graphene.ID(required=True)
+    fingerprint = graphene.String(required=True)
+    created_at = graphene.DateTime()
+
+    class Meta:
+        model = Device
+        fields = (
+            "id",
+            "name",
+            "kind",
+            "model",
+            "chip",
+            "os",
+            "os_version",
+            "key_kind",
+            "created_at",
+        )
+
+    def resolve_fingerprint(self, info):
+        return device_fingerprint(self.public_key)
+
+
 class ServiceAccountTokenType(DjangoObjectType):
 
     last_used = graphene.DateTime()
+    device = graphene.Field(DeviceType)
 
     class Meta:
         model = ServiceAccountToken
@@ -405,7 +428,31 @@ class ServiceAccountTokenType(DjangoObjectType):
             "deleted_at",
             "expires_at",
             "last_used_at",
+            "device",
         )
+
+    def resolve_device(self, info):
+        if self.device_id is None:
+            return None
+        # Also reached through secret logs and history, which do not check token access.
+        allowed = getattr(info.context, "_sa_token_read_access", None)
+        if allowed is None:
+            allowed = {}
+            setattr(info.context, "_sa_token_read_access", allowed)
+        if self.service_account_id not in allowed:
+            from api.utils.access.permissions import _check_sa_permission
+
+            try:
+                _check_sa_permission(
+                    info.context.user,
+                    self.service_account,
+                    "read",
+                    "ServiceAccountTokens",
+                )
+                allowed[self.service_account_id] = True
+            except GraphQLError:
+                allowed[self.service_account_id] = False
+        return self.device if allowed[self.service_account_id] else None
 
     def resolve_last_used(self, info):
         # Direct bump from auth is authoritative — every authenticated
@@ -435,6 +482,7 @@ class ServiceAccountTokenType(DjangoObjectType):
 class MemberType(graphene.Enum):
     USER = "user"
     SERVICE = "service"
+    AGENT = "agent"
 
 
 class ProviderType(graphene.ObjectType):
@@ -446,10 +494,12 @@ class ProviderType(graphene.ObjectType):
     optional_credentials = graphene.List(
         graphene.NonNull(graphene.String), required=True
     )
-    # Backwards compatibility: Null for providers that don't list them yet; their reads return every
-    # value (see ProviderCredentialsType.resolve_credentials).
-    non_sensitive_credentials = graphene.List(graphene.NonNull(graphene.String))
-    endpoint_credentials = graphene.List(graphene.NonNull(graphene.String))
+    non_sensitive_credentials = graphene.List(
+        graphene.NonNull(graphene.String), required=True
+    )
+    endpoint_credentials = graphene.List(
+        graphene.NonNull(graphene.String), required=True
+    )
     auth_scheme = graphene.String()
 
 
@@ -538,6 +588,23 @@ class SecretPathCountType(ObjectType):
     secret_count = graphene.Int(required=True)
 
 
+class SecretEventAgentRefType(graphene.ObjectType):
+    id = graphene.ID(required=True)
+    name = graphene.String(required=True)
+
+
+class SecretEventAgentType(graphene.ObjectType):
+    """The Agent that made a secrets call, with the Workflow and token it
+    used. Names only: nothing here reaches the Agent's credentials."""
+
+    id = graphene.ID(required=True)
+    name = graphene.String(required=True)
+    harness_type = graphene.String(required=True)
+    deleted = graphene.Boolean(required=True)
+    workflow = graphene.Field(SecretEventAgentRefType)
+    token = graphene.Field(SecretEventAgentRefType)
+
+
 # Versions looked up per statement in writes_of_versions
 VERSIONS_CHUNK = 100
 # Secrets of one fetch that are listed
@@ -583,6 +650,9 @@ def attach_keys_when_read(events):
 
 class SecretEventType(DjangoObjectType):
     actor_deleted = graphene.Boolean()
+    # Set when an Agent token made the call; ``user`` and the service
+    # account fields are then null.
+    agent = graphene.Field(SecretEventAgentType)
 
     class Meta:
         model = SecretEvent
@@ -627,6 +697,23 @@ class SecretEventType(DjangoObjectType):
             return self.user
         return None
 
+    def resolve_agent(self, info):
+        agent = self.agent if self.agent_id else None
+        if agent is None:
+            return None
+        workflow = self.agent_workflow if self.agent_workflow_id else None
+        token = self.agent_token if self.agent_token_id else None
+        return {
+            "id": str(agent.id),
+            "name": agent.name,
+            "harness_type": agent.harness_type,
+            "deleted": agent.deleted_at is not None,
+            "workflow": (
+                {"id": str(workflow.id), "name": workflow.name} if workflow else None
+            ),
+            "token": {"id": str(token.id), "name": token.name} if token else None,
+        }
+
     def resolve_actor_deleted(self, info):
         # A hard-deleted account SET_NULLs the actor FKs. The client can't
         # infer "deleted" from a null user: resolve_user also nulls for
@@ -637,6 +724,8 @@ class SecretEventType(DjangoObjectType):
             or self.service_token_id
             or self.service_account_id
             or self.service_account_token_id
+            or self.agent_id
+            or self.agent_token_id
         )
         if has_actor:
             return False
@@ -771,6 +860,7 @@ class SecretLogEntryType(ObjectType):
     service_token = graphene.Field(lambda: LegacyServiceTokenActorType)
     service_account = graphene.Field(lambda: ServiceAccountType)
     service_account_token = graphene.Field(lambda: ServiceAccountTokenType)
+    agent = graphene.Field(SecretEventAgentType)
     key = graphene.String(required=True)
     value = graphene.String(required=True)
     version = graphene.Int()
@@ -801,6 +891,12 @@ class SecretLogEntryType(ObjectType):
 
     def resolve_user(self, info):
         return SecretEventType.resolve_user(self, info)
+
+    def resolve_agent(self, info):
+        # A fetch in the read log is never an Agent's
+        if isinstance(self, ReadLogEntry):
+            return None
+        return SecretEventType.resolve_agent(self, info)
 
     def resolve_actor_deleted(self, info):
         if isinstance(self, ReadLogEntry):
@@ -1475,7 +1571,9 @@ class ServiceAccountType(DjangoObjectType):
             )
         except GraphQLError:
             return []
-        return ServiceAccountToken.objects.filter(service_account=self, deleted_at=None)
+        return ServiceAccountToken.objects.filter(
+            service_account=self, deleted_at=None
+        ).select_related("device")
 
     def resolve_app_memberships(self, info):
         # Fetch all apps that this service account is related to
@@ -1564,11 +1662,13 @@ class EnvironmentTokenType(DjangoObjectType):
 
 class ProviderCredentialsType(DjangoObjectType):
     sync_count = graphene.Int()
+    agent_connection_count = graphene.Int()
     provider = graphene.Field(ProviderType)
-    # Nullable: resolve_credentials withholds the value for users without
+    # Nullable: both resolvers withhold the value for users without
     # IntegrationCredentials read — non-null would turn that into a hard
     # error that nulls the surrounding payload.
     credentials = graphene.JSONString()
+    sealed_credentials = graphene.List(graphene.NonNull(graphene.String))
 
     class Meta:
         model = ProviderCredentials
@@ -1577,9 +1677,12 @@ class ProviderCredentialsType(DjangoObjectType):
             "name",
             "provider",
             "credentials",
+            "sealed_credentials",
+            "revision",
             "created_at",
             "updated_at",
             "sync_count",
+            "agent_connection_count",
         )
 
     def resolve_sync_count(self, info):
@@ -1598,24 +1701,31 @@ class ProviderCredentialsType(DjangoObjectType):
     def resolve_provider(self, info):
         return Providers.get_provider_config(self.provider)
 
+    def resolve_agent_connection_count(self, info):
+        return self.agent_connections.filter(deleted_at=None).count()
+
     def resolve_credentials(self, info):
-        """Only non-sensitive values, for providers that list them."""
+        """Only non-sensitive values. Sealed values are write-only."""
         if not user_has_permission(
             info.context.user, "read", "IntegrationCredentials", self.organisation
         ):
             return None
         provider = Providers.get_provider_config(self.provider)
-        # Providers that don't list their non-sensitive fields yet still
-        # return every value.
-        if "non_sensitive_credentials" not in provider:
-            return get_credentials(self.id)
         return decrypt_credential_values(
             self.credentials, provider["non_sensitive_credentials"]
         )
 
+    def resolve_sealed_credentials(self, info):
+        if not user_has_permission(
+            info.context.user, "read", "IntegrationCredentials", self.organisation
+        ):
+            return None
+        return get_sealed_credential_keys(self)
+
 
 class UserTokenType(DjangoObjectType):
     created_by = graphene.Field(lambda: OrganisationMemberType)
+    device = graphene.Field(DeviceType)
 
     class Meta:
         model = UserToken
@@ -1629,6 +1739,7 @@ class UserTokenType(DjangoObjectType):
             "updated_at",
             "expires_at",
             "created_by",
+            "device",
         )
 
     def resolve_created_by(self, info):

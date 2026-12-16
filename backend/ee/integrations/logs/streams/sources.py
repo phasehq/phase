@@ -142,6 +142,9 @@ def _secret_events(organisation):
         "service_token",
         "service_account",
         "service_account_token",
+        "agent",
+        "agent_token",
+        "agent_workflow",
     )
 
 
@@ -167,7 +170,10 @@ class SecretReadLogSource(LogSource):
 
     id = "secret_reads"
     name = "App secret reads"
-    description = "One event for each fetch of secrets, across all apps."
+    description = (
+        "One event for each fetch of secrets, across all apps. "
+        "A fetch by an Agent is one event for each secret."
+    )
 
     def _fetches(self, organisation):
         SecretReadEvent = apps.get_model("api", "SecretReadEvent")

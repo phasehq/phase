@@ -9,7 +9,7 @@ from django.utils import timezone
 from graphql import GraphQLError
 from ee.billing.graphene.types import BillingIssueEnum, BillingPeriodEnum, PlanTypeEnum
 from ee.billing.stripe import cached_billing_issue
-from ee.billing.utils import calculate_graduated_price, get_org_billable_seats
+from ee.billing.utils import calculate_graduated_price, get_org_billable_seats, plan_for
 
 
 class StripeCheckoutDetails(graphene.ObjectType):
@@ -251,7 +251,9 @@ def resolve_estimate_stripe_subscription(
         is_v2 = org.pricing_version == 2 or preview_v2
         pricing_version = 2 if is_v2 else 1
 
-        seats = get_org_billable_seats(org, pricing_version=pricing_version)
+        seats = get_org_billable_seats(
+            org, pricing_version=pricing_version, plan=plan_for(plan_type)
+        )
 
         if not is_v2:
             estimated_total = calculate_graduated_price(

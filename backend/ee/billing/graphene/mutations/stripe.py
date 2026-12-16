@@ -6,7 +6,7 @@ import stripe
 from django.conf import settings
 from graphene import Mutation, ID, String, Boolean, ObjectType
 from graphql import GraphQLError
-from ee.billing.utils import get_org_billable_seats
+from ee.billing.utils import get_org_billable_seats, plan_for
 
 
 class UpdateSubscriptionResponse(ObjectType):
@@ -40,7 +40,7 @@ class CreateSubscriptionCheckoutSession(Mutation):
             if not organisation.stripe_customer_id:
                 raise GraphQLError("Organisation must have a Stripe customer ID.")
 
-            seats = get_org_billable_seats(organisation)
+            seats = get_org_billable_seats(organisation, plan=plan_for(plan_type))
 
             if plan_type == PlanTypeEnum.ENTERPRISE:
                 price = (
@@ -277,7 +277,9 @@ class ModifySubscriptionMutation(Mutation):
                     {
                         "id": subscription_item_id,  # Assuming there's only one item in the subscription
                         "price": price,
-                        "quantity": get_org_billable_seats(organisation),
+                        "quantity": get_org_billable_seats(
+                            organisation, plan=plan_for(plan_type)
+                        ),
                     },
                 ],
             )

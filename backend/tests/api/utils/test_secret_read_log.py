@@ -1,6 +1,7 @@
 """The read log: one event per fetch, and the per-secret fallback."""
 
 import hashlib
+import inspect
 import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -12,6 +13,7 @@ from django.db import IntegrityError, OperationalError
 from django.db.models import Q
 
 from api.utils import secret_read_log as srl
+from api.utils.audit_logging import log_secret_events_bulk
 from api.utils.partitions import SECRET_READ_EVENTS, SECRET_READ_TABLES, Leaf
 
 _NOW = datetime(2026, 12, 11, 10, 30, 0, 123456, tzinfo=timezone.utc)
@@ -348,6 +350,24 @@ class TestFallback:
         log.per_secret.assert_called_once_with(
             secrets, "R", None, token, "10.0.0.1", None
         )
+
+    def test_the_per_secret_call_fits_the_function_it_reaches(self):
+        # It takes an Agent caller after these, by keyword only
+        member = SimpleNamespace(id="member-1")
+        log = _log(partitioning=False)(
+            [_secret(S1)], user=member, ip_address="10.0.0.1", user_agent="phase-cli"
+        )
+
+        call = log.per_secret.call_args
+        sent = inspect.signature(log_secret_events_bulk).bind(*call.args, **call.kwargs)
+        assert sent.arguments == {
+            "secrets": [_secret(S1)],
+            "event_type": "R",
+            "user": member,
+            "service_account_token": None,
+            "ip_address": "10.0.0.1",
+            "user_agent": "phase-cli",
+        }
 
     def test_an_id_that_is_not_a_uuid_logs_per_secret(self):
         odd = _secret("not-a-uuid")

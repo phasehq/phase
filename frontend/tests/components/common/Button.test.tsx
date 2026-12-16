@@ -1,4 +1,4 @@
-import { act } from 'react'
+import React, { act } from 'react'
 import { createRoot, Root } from 'react-dom/client'
 import { FaCheck } from 'react-icons/fa'
 
@@ -56,5 +56,67 @@ describe('Button', () => {
     await render(props)
     expect([icons(), spinners()]).toEqual([props.icon ? 1 : 0, 0])
     expect(button().textContent).toBe('[Save]')
+  })
+
+  test('textWarning is the text link in amber', async () => {
+    await act(async () =>
+      root.render(
+        <>
+          <Button variant="text">Emerald</Button>
+          <Button variant="textWarning">Amber</Button>
+        </>
+      )
+    )
+
+    const [text, warning] = Array.from(container.querySelectorAll('button'))
+    expect(text.className).toContain('text-emerald-500')
+    expect(warning.className).toContain('text-amber-700')
+    expect(warning.className).toContain('dark:text-amber-400')
+    // Like the emerald link: no pill and no padding.
+    expect(warning.className).not.toMatch(/rounded-full|px-3/)
+  })
+
+  test('a pill is padded by its size and a text link by none', async () => {
+    await act(async () =>
+      root.render(
+        <>
+          <Button variant="success">Approve</Button>
+          <Button variant="success" size="sm">
+            Approve
+          </Button>
+          <Button variant="textWarning" size="sm">
+            Amber
+          </Button>
+        </>
+      )
+    )
+
+    const [medium, small, link] = Array.from(container.querySelectorAll('button'))
+    expect(medium.className).toContain('px-3')
+    expect(small.className).toContain('px-2')
+    expect(small.className).not.toContain('px-3')
+    expect(link.className).not.toMatch(/\bp[xy]-/)
+  })
+
+  test('a loading button is disabled whatever the caller passes', async () => {
+    const submitted = jest.fn((event: React.FormEvent) => event.preventDefault())
+    const renderForm = (isLoading: boolean) =>
+      act(async () =>
+        root.render(
+          <form onSubmit={submitted}>
+            <input name="name" defaultValue="x" />
+            <Button type="submit" isLoading={isLoading} disabled={false}>
+              Save
+            </Button>
+          </form>
+        )
+      )
+
+    await renderForm(false)
+    expect(button().disabled).toBe(false)
+
+    // A form whose default button is disabled is not sent by Enter in a field.
+    await renderForm(true)
+    expect(button().disabled).toBe(true)
   })
 })

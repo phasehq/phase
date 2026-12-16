@@ -42,7 +42,7 @@ def _stub_auth_scaffolding():
     """Make every code-path past the env/app resolution succeed cheaply —
     these tests only care about how that resolution behaves."""
     with patch("api.auth.get_token_type", return_value="User"), patch(
-        "api.auth.token_is_expired_or_deleted", return_value=False
+        "api.auth.get_live_token", return_value=MagicMock(device_id=None)
     ), patch("api.auth.user_can_access_environment", return_value=True), patch(
         "api.auth.user_can_access_app", return_value=True
     ):

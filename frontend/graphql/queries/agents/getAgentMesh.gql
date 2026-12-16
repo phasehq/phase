@@ -1,0 +1,28 @@
+query GetAgentMesh($organisationId: ID!) {
+  agentWorkflows(organisationId: $organisationId) {
+    id
+    name
+    createdAt
+    agent {
+      id
+    }
+    grants {
+      id
+      expiresAt
+      connection {
+        id
+        name
+        serviceType
+        state
+        authentication {
+          id
+          name
+          provider {
+            id
+            name
+          }
+        }
+      }
+    }
+  }
+}

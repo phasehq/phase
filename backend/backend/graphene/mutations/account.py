@@ -11,6 +11,7 @@ from django.db import transaction
 from graphql import GraphQLError
 
 from api.models import (
+    AgentToken,
     AuditEvent,
     DynamicSecretLease,
     NetworkAccessPolicy,
@@ -192,6 +193,15 @@ class DeleteAccountMutation(graphene.Mutation):
             NetworkAccessPolicy.objects.filter(
                 updated_by_id__in=member_ids
             ).update(updated_by=None)
+
+            # The CustomUser hard-delete cascades through OrganisationMember
+            # and bypasses its soft-delete override. Retire Agent access first
+            # so member-created tokens can never revive after reassignment.
+            for membership in memberships:
+                membership.retire_agent_access()
+            AgentToken.objects.filter(created_by_id__in=member_ids).update(
+                created_by=None
+            )
 
             # AuditEvent has no actor FK — these tombstones survive the
             # cascade and record who left in each org's audit trail.

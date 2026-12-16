@@ -39,21 +39,17 @@ def test_self_hosted_free_plan_reports_unlimited_seats():
     ), patch(
         f"{_M}.Organisation"
     ) as MockOrg, patch(
-        f"{_M}.OrganisationMember"
-    ) as MockMember, patch(
-        f"{_M}.OrganisationMemberInvite"
-    ) as MockInvite, patch(
-        f"{_M}.ServiceAccount"
-    ) as MockSA, patch(
+        f"{_M}.get_org_seats_used",
+        return_value={"users": 3, "service_accounts": 0, "agents": 0, "total": 3},
+    ), patch(
         f"{_M}.App"
-    ) as MockApp:
+    ) as MockApp, patch(
+        f"{_M}.Agent"
+    ) as MockAgent:
         MockOrg.FREE_PLAN = "FR"
-        MockOrg.PRICING_V2 = "v2"
         MockOrg.objects.get.return_value = org
-        MockMember.objects.filter.return_value.count.return_value = 2
-        MockInvite.objects.filter.return_value.count.return_value = 1
-        MockSA.objects.filter.return_value.count.return_value = 0
         MockApp.objects.filter.return_value.count.return_value = 0
+        MockAgent.objects.filter.return_value.count.return_value = 0
 
         plan = resolve_organisation_plan(None, _info(), organisation_id="org-1")
 
@@ -76,21 +72,17 @@ def test_capped_plan_reports_numeric_seat_limit():
     ), patch(
         f"{_M}.Organisation"
     ) as MockOrg, patch(
-        f"{_M}.OrganisationMember"
-    ) as MockMember, patch(
-        f"{_M}.OrganisationMemberInvite"
-    ) as MockInvite, patch(
-        f"{_M}.ServiceAccount"
-    ) as MockSA, patch(
+        f"{_M}.get_org_seats_used",
+        return_value={"users": 2, "service_accounts": 0, "agents": 0, "total": 2},
+    ), patch(
         f"{_M}.App"
-    ) as MockApp:
+    ) as MockApp, patch(
+        f"{_M}.Agent"
+    ) as MockAgent:
         MockOrg.FREE_PLAN = "FR"
-        MockOrg.PRICING_V2 = "v2"
         MockOrg.objects.get.return_value = org
-        MockMember.objects.filter.return_value.count.return_value = 2
-        MockInvite.objects.filter.return_value.count.return_value = 0
-        MockSA.objects.filter.return_value.count.return_value = 0
         MockApp.objects.filter.return_value.count.return_value = 0
+        MockAgent.objects.filter.return_value.count.return_value = 0
 
         plan = resolve_organisation_plan(None, _info(), organisation_id="org-1")
 

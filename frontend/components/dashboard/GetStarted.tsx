@@ -1,526 +1,184 @@
-import { Disclosure, Transition } from '@headlessui/react'
 import clsx from 'clsx'
-import { ReactNode, useEffect, useState } from 'react'
-import {
-  FaArrowRight,
-  FaCheckCircle,
-  FaChevronRight,
-  FaMinusCircle,
-  FaPlug,
-  FaQuestionCircle,
-  FaRegCircle,
-  FaRegDotCircle,
-  FaSlack,
-} from 'react-icons/fa'
-import { PiMonitorDuotone, PiMagicWandFill, PiTerminalWindow } from 'react-icons/pi'
-import { GetDashboard } from '@/graphql/queries/getDashboard.gql'
+import { useEffect, useMemo, useState } from 'react'
+import { FaCheckCircle, FaMinusCircle, FaPlusCircle, FaRegCircle } from 'react-icons/fa'
+import { GetAgents } from '@/graphql/queries/agents/getAgents.gql'
 import { useQuery } from '@apollo/client'
-import { AppType, OrganisationType } from '@/apollo/graphql'
+import { OrganisationType } from '@/apollo/graphql'
 import Link from 'next/link'
 import { Button } from '../common/Button'
-import { CliInstallCommands } from './CliInstallCommands'
-import Spinner from '../common/Spinner'
-import { Card } from '../common/Card'
-import { CliCommand } from './CliCommand'
+import CopyButton from '../common/CopyButton'
+import { MarkdownSource } from './MarkdownSource'
+import { agentCardSurface } from '@/components/agents/AgentUI'
 import { userHasPermission } from '@/utils/access/permissions'
+import { getHostname, isCloudHosted } from '@/utils/appConfig'
+import { phaseSetupPrompt } from '@/utils/agents/setupPrompt'
 
-const TaskPanel = (props: {
-  title: string
-  progress: string
-  defaultOpen: boolean
-  children: ReactNode
-}) => {
-  const { title, progress, defaultOpen, children } = props
+type GuideAgent = { lastSeenAt?: string | null }
 
-  const progressBarColor = progress === '100%' ? 'bg-emerald-500' : 'bg-amber-500'
-
-  const isComplete = progress === '100%'
-
-  return (
-    <Disclosure
-      as="div"
-      defaultOpen={defaultOpen}
-      // real border, not ring-inset: an inset box-shadow spanning the card is the
-      // classic WebRender tile-seam trigger on thin edges (visually identical)
-      className="border border-neutral-500/40 rounded-md overflow-hidden flex flex-col divide-y divide-neutral-500/30 w-full text-xs"
-    >
-      {({ open }) => (
-        <>
-          <Disclosure.Button>
-            <div>
-              <div
-                className={clsx(
-                  'p-3 flex justify-between items-center gap-6 transition ease w-full',
-                  open
-                    ? 'bg-zinc-200 dark:bg-zinc-800 rounded-t-md'
-                    : 'bg-zinc-300 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded-md'
-                )}
-              >
-                <div className="flex items-center gap-2">
-                  {isComplete ? (
-                    <FaCheckCircle className="text-emerald-500" />
-                  ) : progress === '0%' ? (
-                    <FaRegCircle className="text-neutral-500" />
-                  ) : (
-                    <FaRegDotCircle className="text-amber-500" />
-                  )}
-                  <h2 className="text-xs font-semibold text-black dark:text-white">{title}</h2>
-                </div>
-                <FaChevronRight
-                  className={clsx(
-                    'transform transition ease text-neutral-500',
-                    open ? 'rotate-90' : 'rotate-0'
-                  )}
-                />
-              </div>
-              {/* Deliberately minimal paint — two solid rects, no radius/clip/shadow/
-                  transform on the bar itself (the card root's overflow-hidden rounds it).
-                  Fancier variants (scaleX fill, rounded inset ring) mis-rasterized in
-                  Firefox as a partially thinner bar. */}
-              <div className="h-0.5 w-full bg-neutral-300 dark:bg-neutral-600">
-                <div
-                  className={clsx('h-full transition-all ease', progressBarColor)}
-                  style={{ width: progress }}
-                ></div>
-              </div>
-            </div>
-          </Disclosure.Button>
-
-          <Transition
-            enter="transition duration-100 ease-out"
-            enterFrom="transform scale-95 opacity-0"
-            enterTo="transform scale-100 opacity-100"
-            leave="transition duration-75 ease-out"
-            leaveFrom="transform scale-100 opacity-100"
-            leaveTo="transform scale-95 opacity-0"
-          >
-            <Disclosure.Panel>
-              <div className="p-3">{children}</div>
-            </Disclosure.Panel>
-          </Transition>
-        </>
-      )}
-    </Disclosure>
+/** Grey until an AI tool has run through Phase, then green. */
+const SetUpIcon = (props: { done: boolean }) =>
+  props.done ? (
+    <FaCheckCircle className="shrink-0 text-emerald-500" aria-hidden="true" />
+  ) : (
+    <FaRegCircle className="shrink-0 text-neutral-500" aria-hidden="true" />
   )
-}
 
+/**
+ * Getting started on Home: one prompt for the person's AI tool, which installs the Phase CLI,
+ * signs it in as an Agent and turns Phase on for itself. The person's part is to approve the
+ * sign-in in the browser. Apps, members and integrations are no longer steps here.
+ */
 export const GetStarted = (props: { organisation: OrganisationType }) => {
   const { organisation } = props
 
-  // Permissions
-  const userCanReadApps = userHasPermission(organisation?.role?.permissions, 'Apps', 'read')
-  const userCanReadMembers = userHasPermission(organisation?.role?.permissions, 'Members', 'read')
-  const userCanReadCredentials = userHasPermission(
-    organisation?.role?.permissions,
-    'IntegrationCredentials',
-    'read'
-  )
-  const userCanReadSyncs = userHasPermission(
-    organisation?.role?.permissions,
-    'Integrations',
-    'read',
-    true
-  )
+  // The prompt signs in as an Agent, so it is shown to those who may make an Agent token: the
+  // same rule as the page that approves the sign-in.
+  const permissions = organisation?.role?.permissions
+  const canSetUpAgent =
+    userHasPermission(permissions, 'Agents', 'read') &&
+    userHasPermission(permissions, 'AgentTokens', 'create')
 
-  const hasPermissionsForGuide =
-    userCanReadApps && userCanReadMembers && userCanReadCredentials && userCanReadSyncs
-
-  const { data, loading } = useQuery(GetDashboard, {
+  // The same query as the sidebar's Agents list, so it is usually already cached.
+  const { data: agentsData } = useQuery(GetAgents, {
     variables: { organisationId: organisation.id },
-    skip: !hasPermissionsForGuide,
+    skip: !canSetUpAgent,
   })
+  const agents: GuideAgent[] = (agentsData?.agents ?? []).filter(Boolean)
+  // An Agent is first seen when a Phase proxy running for it calls Phase.
+  const phaseAiOn = agents.some((agent) => Boolean(agent.lastSeenAt))
 
+  // A self-hosted Console names itself, so the CLI signs in to it and not to Phase Cloud.
+  const prompt = useMemo(() => phaseSetupPrompt(isCloudHosted() ? '' : getHostname() || ''), [])
+
+  // Hidden until shown again: the choice is kept in this browser.
   const [showGuide, setShowGuide] = useState(true)
-
   useEffect(() => {
-    const hideGuide = localStorage.getItem('hideGettingStartedGuide')
-    if (hideGuide === 'true') {
-      setShowGuide(false)
-    }
+    if (localStorage.getItem('hideGettingStartedGuide') === 'true') setShowGuide(false)
   }, [])
-
-  const clearLocalStorageKey = () => {
+  const hideGuide = () => {
+    localStorage.setItem('hideGettingStartedGuide', 'true')
+    setShowGuide(false)
+  }
+  const unhideGuide = () => {
     localStorage.removeItem('hideGettingStartedGuide')
-  }
-
-  const handleShowGuide = () => {
     setShowGuide(true)
-    clearLocalStorageKey()
   }
-  // Don't count the example app setup during on-boarding
-  const userApps = data?.apps.filter((app: AppType) => app.name !== 'example-app')
-  const appCreated = userApps?.length > 0
 
-  const cliSetup = data?.userTokens.length > 0
-
-  const memberInvited = data?.organisationInvites.length > 0
-  const memberAdded = data?.organisationMembers.length > 1
-  const membersProgress = memberAdded ? '100%' : memberInvited ? '50%' : '0%'
-
-  const syncAuthAdded = data?.savedCredentials.length > 0
-  const sseEnabled: boolean = data?.apps.some((app: AppType) => app.sseEnabled)
-  const syncCreated = data?.syncs.length > 0
-  const integrationProgress = syncCreated
-    ? '100%'
-    : sseEnabled
-      ? '66%'
-      : syncAuthAdded
-        ? '33%'
-        : '0%'
-
-  const guideStarted: boolean =
-    appCreated ||
-    cliSetup ||
-    memberInvited ||
-    memberAdded ||
-    syncAuthAdded ||
-    sseEnabled ||
-    syncCreated
-
-  const DismissButton = () => {
-    const handleDismiss = () => {
-      localStorage.setItem('hideGettingStartedGuide', 'true')
-      setShowGuide(false)
-    }
-
+  if (!canSetUpAgent) {
+    // A role that cannot set up an Agent is linked to the sections it can read instead.
+    const userCanReadApps = userHasPermission(permissions, 'Apps', 'read')
+    const userCanReadMembers = userHasPermission(permissions, 'Members', 'read')
+    const userCanReadSyncs = userHasPermission(permissions, 'Integrations', 'read', true)
+    if (!userCanReadApps && !userCanReadMembers && !userCanReadSyncs) return <></>
     return (
-      <Button variant="secondary" onClick={handleDismiss}>
-        <FaMinusCircle /> Dismiss
-      </Button>
+      <div className="flex flex-wrap gap-3">
+        {userCanReadApps && (
+          <Link href={`/${organisation.name}/apps`}>
+            <Button variant="secondary">Go to Apps</Button>
+          </Link>
+        )}
+        {userCanReadMembers && (
+          <Link href={`/${organisation.name}/access/members`}>
+            <Button variant="secondary">Go to Members</Button>
+          </Link>
+        )}
+        {userCanReadSyncs && (
+          <Link href={`/${organisation.name}/integrations/syncs`}>
+            <Button variant="secondary">Go to Integrations</Button>
+          </Link>
+        )}
+      </div>
     )
   }
 
-  const resources = [
-    {
-      href: 'https://docs.phase.dev/quickstart',
-      title: 'Quickstart',
-      description: 'A step-by-step guide on getting up and running with Phase in minutes',
-      logo: <PiMagicWandFill className="shrink-0" />,
-    },
-    {
-      href: 'https://docs.phase.dev/console',
-      title: 'Console Docs',
-      description: 'Complete documentation for the Phase Console',
-      logo: <PiMonitorDuotone className="shrink-0" />,
-    },
-    {
-      href: 'https://docs.phase.dev/cli/commands',
-      title: 'CLI Docs',
-      description: 'Complete documentation for the Phase CLI',
-      logo: <PiTerminalWindow className="shrink-0" />,
-    },
-    {
-      href: 'https://docs.phase.dev/integrations',
-      title: 'Framework Integrations',
-      description:
-        'Learn how to inject secrets into frameworks such as Node.js, Django, Rails, and Laravel.',
-      logo: <FaPlug className="shrink-0" />,
-    },
-    {
-      href: 'https://slack.phase.dev',
-      title: 'Join Slack',
-      description: 'Need help? Ping us on Slack',
-      logo: <FaSlack className="shrink-0" />,
-      linkText: 'Join',
-    },
-  ]
-
-  if (!hasPermissionsForGuide) return <></>
-
+  // A hidden guide folds into one line.
   if (!showGuide)
     return (
-      <div className="flex justify-end">
-        <Button onClick={handleShowGuide} variant="secondary">
-          <FaQuestionCircle /> Help
-        </Button>
-      </div>
+      <section
+        aria-label="Getting started"
+        className={clsx(
+          agentCardSurface(),
+          'flex items-center justify-between gap-4 px-4 py-2.5 text-xs'
+        )}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <SetUpIcon done={phaseAiOn} />
+          <h2 className="text-xs font-semibold text-black dark:text-white">Getting started</h2>
+          <span className="text-neutral-500">
+            <span aria-hidden="true">· </span>
+            {phaseAiOn ? 'Phase is set up' : 'Not set up yet'}
+          </span>
+        </div>
+        {/* Never squeezed: a squeezed button cuts its label off. */}
+        <span className="shrink-0">
+          <Button onClick={unhideGuide} variant="secondary">
+            <FaPlusCircle /> Show guide
+          </Button>
+        </span>
+      </section>
     )
 
   return (
-    <>
-      <div className="flex justify-end">
-        <DismissButton />
+    <div className="space-y-4">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-base font-semibold text-black dark:text-white">Getting started</h1>
+          <p className="text-xs text-neutral-500">
+            Paste this prompt into your AI tool: Claude Code, Codex or OpenCode. It installs the
+            Phase CLI, signs in and turns Phase on, so the tool can use your services without
+            holding the keys.
+          </p>
+        </div>
+        {/* Never squeezed: a squeezed button cuts its label off. */}
+        <span className="shrink-0">
+          <Button variant="secondary" onClick={hideGuide}>
+            <FaMinusCircle /> Hide guide
+          </Button>
+        </span>
       </div>
-      <div className="flex flex-col lg:flex-row gap-4">
-        <div className="space-y-4 w-full lg:w-2/3">
-          <div className="flex items-start justify-between">
-            <div>
-              <h1 className="text-black dark:text-white font-semibold text-base">Getting started</h1>
-              <p className="text-neutral-500 text-xs">
-                Start using Phase by creating an App and setting up your local dev environment. Add
-                your team members to start collaborating and set up syncing with third-party
-                services.
-              </p>
-            </div>
-          </div>
 
-          {loading ? (
-            <div className="p-20 flex items-center justify-center">
-              <Spinner size="lg" />
-            </div>
+      <section
+        aria-label="Prompt to set up Phase"
+        className={clsx(agentCardSurface(), 'max-w-4xl overflow-hidden')}
+      >
+        <div className="flex items-center justify-between gap-4 border-b border-neutral-500/20 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            <SetUpIcon done={phaseAiOn} />
+            <h2 className="truncate font-semibold text-black dark:text-white">
+              Prompt for your AI tool
+            </h2>
+            <span className="sr-only">{phaseAiOn ? 'Done' : 'To do'}</span>
+          </div>
+          {/* Never squeezed: a squeezed button cuts its label off. */}
+          <span className="shrink-0">
+            <CopyButton value={prompt} buttonVariant="primary" title="Copy the prompt" />
+          </span>
+        </div>
+
+        <div className="px-4 py-3">
+          <MarkdownSource source={prompt} />
+        </div>
+
+        <p className="border-t border-neutral-500/20 px-4 py-2.5 text-xs text-neutral-500">
+          {phaseAiOn ? (
+            <>
+              An AI tool has run through Phase.{' '}
+              <Link
+                href={`/${organisation.name}/agents`}
+                className="text-emerald-700 hover:underline dark:text-emerald-400"
+              >
+                View your Agents
+              </Link>
+            </>
           ) : (
-            <div className="space-y-4">
-              <TaskPanel
-                title="Create an App"
-                defaultOpen={!appCreated}
-                progress={appCreated ? '100%' : '0%'}
-              >
-                <div className="space-y-4">
-                  <div className="text-xs">
-                    Apps are where you can store, manage and sync secrets across{' '}
-                    <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Development</code>{' '}
-                    <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Staging</code> and{' '}
-                    <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Production</code>{' '}
-                    environments.
-                  </div>
-                  <div
-                    className={clsx(
-                      'flex items-center gap-2 text-xs',
-                      appCreated ? 'text-emerald-500' : 'text-neutral-500'
-                    )}
-                  >
-                    {appCreated ? <FaCheckCircle /> : <FaRegCircle />}
-                    <span>Create a new App</span>
-                  </div>
-                  {!appCreated && (
-                    <div className="flex gap-3">
-                      <Link href={`/${organisation.name}/apps`}>
-                        <Button variant="primary">Go to Apps</Button>
-                      </Link>
-                      <Link href="https://docs.phase.dev/console/apps" target="_blank">
-                        <Button variant="secondary">View Docs</Button>
-                      </Link>
-                    </div>
-                  )}
-                </div>
-              </TaskPanel>
-
-              <TaskPanel
-                title="Install and set up the CLI"
-                defaultOpen={!cliSetup && guideStarted}
-                progress={cliSetup ? '100%' : '0%'}
-              >
-                <div className="space-y-4">
-                  <div className="text-xs">
-                    The Phase CLI is how you can integrate Phase with your local development
-                    environment.
-                  </div>
-
-                  {/* Show as plain text step before completion */}
-                  {!cliSetup && (
-                    <>
-                      <div>
-                        <div className="my-4 text-xs">1. Install the Phase CLI</div>
-                        <CliInstallCommands />
-                      </div>
-                      <div className="space-y-3 text-xs">
-                        <div>2. Authenticate</div>
-                        <div>
-                          <CliCommand command="auth" />
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {/* Show as a completed step after completion */}
-                  {cliSetup && (
-                    <div className="my-4">
-                      <div className="space-y-3">
-                        <div
-                          className={clsx('flex items-center gap-2 text-xs', 'text-emerald-500')}
-                        >
-                          <FaCheckCircle />
-                          Install the Phase CLI
-                        </div>
-                      </div>
-                      <div className="space-y-3">
-                        <div
-                          className={clsx('flex items-center gap-2 text-xs', 'text-emerald-500')}
-                        >
-                          <FaCheckCircle />
-                          Authenticate
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-3 text-xs">
-                    <div className="my-4">
-                      <div className="space-y-3">
-                        <div>3. Link your App</div>
-                        <div>
-                          <CliCommand command="init" />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="my-4">
-                      <div className="space-y-3">
-                        <div>4. Start your application and inject secrets</div>
-                        <div>
-                          <CliCommand
-                            command="run <your_start_command>"
-                            comment="e.g., phase run yarn start"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex gap-3">
-                      <Link href="https://docs.phase.dev/cli/install" target="_blank">
-                        <Button variant="secondary">View Docs</Button>
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              </TaskPanel>
-
-              <TaskPanel
-                title="Add an Organisation member"
-                defaultOpen={!memberAdded && guideStarted}
-                progress={membersProgress}
-              >
-                <div className="space-y-4">
-                  <ul className="list-disc list-inside text-xs">
-                    <li>Invite team members to collaborate with you and securely share secrets.</li>
-                    <li>
-                      Team members need to accept your invite and join the Organisation before they
-                      can be added to specific Apps to get access to Secrets.
-                    </li>
-                    <li>
-                      Team members can be given a role based on the actions and resources they
-                      require.
-                    </li>
-                  </ul>
-
-                  <div className="space-y-2">
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 text-xs',
-                        memberInvited ? 'text-emerald-500' : 'text-neutral-500'
-                      )}
-                    >
-                      {memberInvited ? <FaCheckCircle /> : <FaRegCircle />}
-                      <span>Invite a team member</span>
-                    </div>
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 text-xs',
-                        memberAdded ? 'text-emerald-500' : 'text-neutral-500'
-                      )}
-                    >
-                      {memberAdded ? <FaCheckCircle /> : <FaRegCircle />}
-                      <span>Member joined Organisation</span>
-                    </div>
-                  </div>
-
-                  {!memberAdded && (
-                    <div className="flex gap-3">
-                      <Link href={`/${organisation.name}/access/members`}>
-                        <Button variant="primary">Go to Members</Button>
-                      </Link>
-                      <Link
-                        href="https://docs.phase.dev/console/users#add-users-to-an-organisation"
-                        target="_blank"
-                      >
-                        <Button variant="secondary">View Docs</Button>
-                      </Link>
-                    </div>
-                  )}
-                </div>
-              </TaskPanel>
-
-              <TaskPanel
-                title="Set up an integration"
-                defaultOpen={!syncCreated && guideStarted}
-                progress={integrationProgress}
-              >
-                <div className="space-y-4">
-                  <ul className="list-disc list-inside text-xs">
-                    <li>
-                      Integrations sync your secrets from a specific Environment to third-party
-                      services.
-                    </li>
-                    <li>To get started with Integrations, you need to:</li>
-                  </ul>
-
-                  <div className="space-y-2">
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 text-xs',
-                        syncAuthAdded ? 'text-emerald-500' : 'text-neutral-500'
-                      )}
-                    >
-                      {syncAuthAdded ? <FaCheckCircle /> : <FaRegCircle />}
-                      <span>Add third-party service credentials</span>
-                    </div>
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 text-xs',
-                        sseEnabled ? 'text-emerald-500' : 'text-neutral-500'
-                      )}
-                    >
-                      {sseEnabled ? <FaCheckCircle /> : <FaRegCircle />}
-                      <span>Enable syncing for an App</span>
-                    </div>
-                    <div
-                      className={clsx(
-                        'flex items-center gap-2 text-xs',
-                        syncCreated ? 'text-emerald-500' : 'text-neutral-500'
-                      )}
-                    >
-                      {syncCreated ? <FaCheckCircle /> : <FaRegCircle />}
-                      <span>Set up a Sync</span>
-                    </div>
-                  </div>
-
-                  <div className="flex gap-3">
-                    <Link href={`/${organisation.name}/integrations/syncs`}>
-                      <Button variant="primary">Go to Integrations</Button>
-                    </Link>
-                    <Link
-                      href="https://docs.phase.dev/integrations/platforms/docker"
-                      target="_blank"
-                    >
-                      <Button variant="secondary">View Docs</Button>
-                    </Link>
-                  </div>
-                </div>
-              </TaskPanel>
-            </div>
+            <>
+              You approve the sign-in in your browser, where you can also create the Agent. The
+              tool&apos;s last reply should not contain the value in step 5. If it does, Phase is
+              not reading that session yet.
+            </>
           )}
-        </div>
-        <div className="w-full lg:w-1/3 lg:pl-4 lg:border-l border-neutral-500/40 space-y-4">
-          <div>
-            <h1 className="text-black dark:text-white font-semibold text-base">Resources</h1>
-            <p className="text-neutral-500 text-xs">
-              Here are some more resources to help you get started with Phase.
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-3">
-            {resources.map((resource) => (
-              <Card key={resource.title}>
-                <Link href={resource.href} target="_blank" className="flex flex-row-reverse gap-4">
-                  <div className="flex-auto">
-                    <h3 className="text-xs font-semibold text-zinc-900 dark:text-white">
-                      {resource.title}
-                    </h3>
-                    <p className="mt-1 text-2xs text-zinc-600 dark:text-zinc-400">
-                      {resource.description}
-                    </p>
-                    <div className="mt-3 flex items-center gap-1 text-xs">
-                      <div className="flex items-center text-emerald-500">
-                        {resource.linkText || 'Explore'}
-                      </div>
-                      <FaArrowRight className="text-emerald-500 text-2xs" />
-                    </div>
-                  </div>
-                  <div className="text-2xl">{resource.logo}</div>
-                </Link>
-              </Card>
-            ))}
-          </div>
-        </div>
-      </div>
-    </>
+        </p>
+      </section>
+    </div>
   )
 }
