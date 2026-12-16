@@ -216,6 +216,17 @@ describe('a CLI login link', () => {
       expect(approval()).toBeNull()
     })
 
+    test('each leads to the organisation the user last made a token in', async () => {
+      const other = { ...organisation, id: 'org-2', name: 'globex', memberId: 'member-2' }
+      answer({
+        data: { webAuthSession: session({ status: 'denied' }), webAuthLastOrganisationId: 'org-2' },
+      })
+      await mount([organisation, other])
+      const wayOut = container.querySelector('a')
+      expect(wayOut?.getAttribute('href')).toBe('/globex')
+      expect(wayOut?.textContent).toBe('Go to globex')
+    })
+
     test('none of them goes anywhere', async () => {
       answer({ data: { webAuthSession: null } })
       await mount()

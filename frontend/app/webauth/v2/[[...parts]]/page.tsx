@@ -19,7 +19,7 @@ export default function WebAuthV2(props: { params: Promise<{ parts?: string[] }>
 
   return (
     <div className="flex min-h-screen w-full flex-col px-4">
-      <OnboardingNavbar userMenu={false} />
+      <OnboardingNavbar />
       {link ? <WebAuthRequest link={link} /> : <WebAuthEndState state="invalid" />}
     </div>
   )

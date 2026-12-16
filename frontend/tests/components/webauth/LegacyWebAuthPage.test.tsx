@@ -20,6 +20,7 @@ jest.mock('@/contexts/organisationContext', () => {
 })
 jest.mock('@/contexts/userContext', () => ({
   useSession: () => ({ data: { user: { email: 'ada@example.invalid' } } }),
+  useUser: () => ({ user: null }),
 }))
 jest.mock('@/components/layout/OnboardingNavbar', () => () => null)
 jest.mock('@/components/users/RoleLabel', () => ({ RoleLabel: () => null }))
@@ -66,6 +67,7 @@ describe('the login page of older CLIs', () => {
   let container: HTMLDivElement
   let root: Root
   const createUserToken = jest.fn()
+  const setActiveOrganisation = jest.fn()
 
   beforeEach(() => {
     container = document.createElement('div')
@@ -101,7 +103,7 @@ describe('the login page of older CLIs', () => {
           value={{
             organisations: [organisation as any],
             activeOrganisation: organisation as any,
-            setActiveOrganisation: () => {},
+            setActiveOrganisation,
             loading: false,
           }}
         >
@@ -188,5 +190,35 @@ describe('the login page of older CLIs', () => {
     expect(container.textContent).toContain('CLI Authentication failed')
     expect(commands()).toEqual(['auth --mode token', 'pss_user:v1:token'])
     expect(container.textContent).toContain('paste your Personal Access Token (PAT):')
+  })
+
+  describe('the way out', () => {
+    const wayOut = () => container.querySelector<HTMLAnchorElement>('a[href="/Acme"]')
+
+    test('the complete screen leads to the organisation the login was made in', async () => {
+      await visit('nimish@build-box')
+      await logIn()
+
+      expect(container.textContent).toContain('CLI Authentication complete')
+      expect(setActiveOrganisation).toHaveBeenCalledWith(organisation)
+      expect(wayOut()?.textContent).toBe('Go to Acme')
+    })
+
+    test('so does the failure screen', async () => {
+      ;(axios.post as jest.Mock).mockRejectedValue(new Error('connection refused'))
+      await visit('nimish@build-box')
+      await logIn()
+
+      expect(container.textContent).toContain('CLI Authentication failed')
+      expect(wayOut()).toBeTruthy()
+    })
+
+    test('and the screen of a link that is not valid', async () => {
+      await visit('')
+
+      expect(container.textContent).toContain('This authentication link is invalid.')
+      expect(wayOut()).toBeTruthy()
+      expect(setActiveOrganisation).not.toHaveBeenCalled()
+    })
   })
 })

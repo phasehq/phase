@@ -6,6 +6,7 @@ import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import Spinner from '@/components/common/Spinner'
 import OnboardingNavbar from '@/components/layout/OnboardingNavbar'
+import { OrganisationHomeLink } from '@/components/webauth/OrganisationHomeLink'
 import { RoleLabel } from '@/components/users/RoleLabel'
 import { organisationContext } from '@/contexts/organisationContext'
 import { CreateNewUserToken } from '@/graphql/mutations/users/createUserToken.gql'
@@ -63,7 +64,7 @@ const getWebAuthRequestParams = (hash: string): WebAuthRequestParams => {
 export default function WebAuth(props0: { params: Promise<{ requestCode: string }> }) {
   const params = use(props0.params)
   const router = useRouter()
-  const { organisations } = useContext(organisationContext)
+  const { organisations, setActiveOrganisation } = useContext(organisationContext)
   const [status, setStatus] = useState<
     'validating' | 'in progress' | 'success' | 'error' | 'invalid'
   >('validating')
@@ -117,6 +118,8 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
     } catch (error) {
       throw new Error('Incorrect sudo password')
     }
+    // The end screens lead back to this organisation
+    setActiveOrganisation(organisation)
 
     try {
       const pssUser = await handleCreatePat(
@@ -348,7 +351,7 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
           <div className="mx-auto flex justify-center">
             <FaCheckCircle className="text-emerald-500" size="40" />
           </div>
-          <h1 className="text-black dark:text-white text-4xl font-semibold">
+          <h1 className="text-black dark:text-white text-2xl font-semibold">
             CLI Authentication complete
           </h1>
           <p className="text-neutral-500 text-lg">
@@ -356,16 +359,19 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
             <code className="text-emerald-500">{session?.user?.email}</code>. <br /> You can head
             back to your terminal and close this screen now
           </p>
+          <div className="flex justify-center pt-4">
+            <OrganisationHomeLink />
+          </div>
         </div>
       )}
 
       {status === 'error' && (
-        <div className="mx-auto my-auto w-full max-w-3xl flex flex-col gap-6">
+        <div className="mx-auto my-auto w-full max-w-3xl flex flex-col gap-6 py-24">
           <div className="w-full max-w-md text-center mx-auto">
             <div className="mx-auto flex justify-center">
               <FaExclamationTriangle className="text-amber-500" size="40" />
             </div>
-            <h1 className="text-black dark:text-white text-4xl font-semibold">
+            <h1 className="text-black dark:text-white text-2xl font-semibold">
               CLI Authentication failed
             </h1>
             <p className="text-neutral-500 text-base">
@@ -459,6 +465,10 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
             </div>
           </div>
 
+          <div className="flex justify-center">
+            <OrganisationHomeLink />
+          </div>
+
           <div className="space-y-4 pt-16">
             <div className="text-center">
               <a
@@ -495,12 +505,15 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
             <div className="mx-auto flex justify-center py-2">
               <FaExclamationTriangle className="text-amber-500" size="40" />
             </div>
-            <h1 className="text-black dark:text-white text-4xl font-semibold">
+            <h1 className="text-black dark:text-white text-2xl font-semibold">
               CLI Authentication error
             </h1>
             <p className="text-neutral-500 text-base">
               This authentication link is invalid. Please try again.
             </p>
+            <div className="flex justify-center pt-4">
+              <OrganisationHomeLink />
+            </div>
           </div>
 
           <div className="space-y-2 pt-20 text-center">

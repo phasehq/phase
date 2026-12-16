@@ -7,8 +7,7 @@ import { LogoWordMark } from '../common/LogoWordMark'
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { generatePageTitle } from '@/utils/navigation'
 
-/** `userMenu={false}` leaves the menu out, for a page that says who is signed in itself. */
-const OnboardingNavbar = ({ userMenu = true }: { userMenu?: boolean }) => {
+const OnboardingNavbar = () => {
   const pathname = usePathname()
 
   // The first two path segments name the page, e.g. /lockbox/[boxId]
@@ -29,11 +28,9 @@ const OnboardingNavbar = ({ userMenu = true }: { userMenu?: boolean }) => {
             <LogoWordMark className="w-16 fill-black dark:fill-white" />
           </div>
         </Link>
-        {userMenu && (
-          <div className="flex gap-4 items-center">
-            <UserMenu />
-          </div>
-        )}
+        <div className="flex gap-4 items-center">
+          <UserMenu />
+        </div>
       </nav>
     </header>
   )
