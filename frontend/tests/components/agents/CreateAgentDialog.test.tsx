@@ -5,6 +5,7 @@ import { CreateAgentDialog } from '@/components/agents/AgentDialogs'
 import { CreateAgentOp, MintAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
 import { generateAgentName } from '@/utils/agents/names'
 import { GetOrganisationPlan } from '@/graphql/queries/organisation/getOrganisationPlan.gql'
+import * as appConfig from '@/utils/appConfig'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   CreateAgentOp: Symbol('CreateAgentOp'),
@@ -299,6 +300,79 @@ describe('CreateAgentDialog', () => {
       expect(container.querySelector('form')).not.toBeNull()
       expect(container.querySelector('[data-testid="upsell"]')).toBeNull()
     }
+  })
+
+  test('explains a license with no free seat instead of offering an upgrade', async () => {
+    ;(useQuery as jest.Mock).mockReturnValue({
+      data: {
+        organisationPlan: { maxAgents: null, agentCount: 2, seatLimit: 4, seatsUsed: { total: 4 } },
+      },
+      loading: false,
+    })
+
+    await act(async () => {
+      root.render(<CreateAgentDialog organisationId="org-1" />)
+    })
+
+    expect(container.querySelector('form')).toBeNull()
+    expect(container.querySelector('[data-testid="upsell"]')).toBeNull()
+    expect(container.textContent).toContain('No free seat for an Agent')
+    expect(container.textContent).toContain(
+      'All 4 seats of your license are in use. Each Agent takes a seat, like a member.'
+    )
+  })
+
+  test('where no upgrade is offered, can say why no Agent can be added', async () => {
+    for (const [organisationPlan, reason] of [
+      [{ name: 'Free', maxAgents: 3, agentCount: 3 }, 'The Free plan is limited to 3 Agents.'],
+      [
+        { name: 'Enterprise', maxAgents: null, seatLimit: 4, seatsUsed: { total: 5 } },
+        "All seats of this organisation's license are in use, and each Agent takes one.",
+      ],
+    ] as const) {
+      ;(useQuery as jest.Mock).mockReturnValue({ data: { organisationPlan }, loading: false })
+      await act(async () => {
+        root.render(
+          <CreateAgentDialog key={reason} organisationId="org-1" upsell={false} limitNotice>
+            {(open) => (
+              <button type="button" onClick={open}>
+                Create Agent
+              </button>
+            )}
+          </CreateAgentDialog>
+        )
+      })
+      expect(container.textContent).toBe(reason)
+    }
+  })
+
+  test('says that an Agent takes a seat on Pro and Enterprise', async () => {
+    const cloud = jest.spyOn(appConfig, 'isCloudHosted')
+    for (const [organisationPlan, onCloud, note] of [
+      [{ maxAgents: 3, agentCount: 1 }, true, null],
+      [
+        { maxAgents: null, seatLimit: 10, seatsUsed: { total: 4 } },
+        false,
+        'Each Agent takes a seat, like a member: 4 of 10 seats are in use.',
+      ],
+      [
+        { maxAgents: null, seatLimit: null, seatsUsed: { total: 4 } },
+        true,
+        'Each Agent takes a seat, billed like a member.',
+      ],
+      [{ maxAgents: null, seatLimit: null, seatsUsed: { total: 4 } }, false, null],
+    ] as const) {
+      cloud.mockReturnValue(onCloud)
+      ;(useQuery as jest.Mock).mockReturnValue({ data: { organisationPlan }, loading: false })
+      await act(async () => {
+        root.render(<CreateAgentDialog key={`${note}-${onCloud}`} organisationId="org-1" />)
+      })
+      const form = container.querySelector('form')!
+      expect(form).not.toBeNull()
+      if (note) expect(form.textContent).toContain(note)
+      else expect(form.textContent).not.toContain('takes a seat')
+    }
+    cloud.mockRestore()
   })
 
   test('keeps the setup steps on screen when the new Agent used the last slot', async () => {

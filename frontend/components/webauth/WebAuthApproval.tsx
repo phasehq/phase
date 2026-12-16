@@ -1034,6 +1034,7 @@ export function WebAuthApproval({
                           organisationId={organisation.id}
                           setupSteps={false}
                           upsell={false}
+                          limitNotice
                           initialHarness={reportedHarness}
                           onCreated={chooseNewAgent}
                         >

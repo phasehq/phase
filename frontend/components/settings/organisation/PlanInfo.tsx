@@ -101,6 +101,16 @@ export const PlanInfo = () => {
       )
     : 0
 
+  // Agents take seats on Pro and Enterprise only; Free has its own Agent limit
+  const agentsTakeSeats = activeOrganisation?.plan !== ApiOrganisationPlanChoices.Fr
+
+  const agentSeatQuotaUsage = data?.organisationPlan?.seatsUsed
+    ? calculatePercentage(
+        data.organisationPlan.seatsUsed.agents ?? 0,
+        license()?.seats || data.organisationPlan.maxUsers
+      )
+    : 0
+
   const serviceAccountQuotaUsage = data?.organisationPlan?.seatsUsed
     ? calculatePercentage(
         data.organisationPlan.seatsUsed.serviceAccounts,
@@ -154,7 +164,7 @@ export const PlanInfo = () => {
         <div className="border-b border-neutral-500/20 pb-2">
           <div className="text-lg font-medium py-2 ">Usage</div>
           <div className="text-neutral-500">
-            Details of seat and app quota usage for your organisation plan
+            Details of seat, app and Agent quota usage for your organisation plan
           </div>
         </div>
 
@@ -245,6 +255,34 @@ export const PlanInfo = () => {
                 )}
               </div>
             )}
+
+            {agentsTakeSeats && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="font-medium text-sm text-black dark:text-white">Agents</div>
+                    <Link href={agentsPath(activeOrganisation.name)}>
+                      <Button variant="secondary">
+                        <div className="flex items-center gap-1 text-2xs">
+                          <FaCog /> Manage
+                        </div>
+                      </Button>
+                    </Link>
+                  </div>
+
+                  <div className="text-neutral-500 text-xs">
+                    {`${data.organisationPlan.seatsUsed.agents ?? 0} ${data.organisationPlan.seatsUsed.agents === 1 ? 'seat' : 'seats'} used`}
+                  </div>
+                </div>
+                {seatLimit && (
+                  <ProgressBar
+                    percentage={agentSeatQuotaUsage}
+                    color={progressBarColor(data.organisationPlan.seatsUsed.agents ?? 0, seatLimit)}
+                    size="sm"
+                  />
+                )}
+              </div>
+            )}
           </div>
         </Accordion>
 
@@ -286,6 +324,11 @@ export const PlanInfo = () => {
               )}
               size="md"
             />
+          )}
+          {agentsTakeSeats && (
+            <div className="text-sm text-neutral-500">
+              Each Agent takes a seat, like a member, and is counted under Seats.
+            </div>
           )}
           {data.organisationPlan.maxWorkflowsPerAgent && (
             <div className="text-sm text-neutral-500">{`Up to ${data.organisationPlan.maxWorkflowsPerAgent} Workflows per Agent`}</div>

@@ -125,7 +125,7 @@ describe('DeleteAgentDialog', () => {
     expect(deleteAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         variables: { agentId: 'agent-1' },
-        refetchQueries: ['GetAgents', 'GetAgentMesh'],
+        refetchQueries: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
       })
     )
     expect(toast.success).toHaveBeenCalledWith('Agent deleted')

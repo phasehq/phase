@@ -189,7 +189,7 @@ const UpgradeDialog = (props: {
           <div className="text-zinc-900 dark:text-zinc-100">
             <span className="font-extralight text-7xl">${monthlyPrice.toFixed(2)}</span>
             <div className="text-neutral-500">
-              /mo per account{' '}
+              /mo per seat{' '}
               {billingPeriodPreview === BillingPeriodEnum.Yearly && (
                 <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   (billed yearly)
@@ -218,7 +218,7 @@ const UpgradeDialog = (props: {
             <span>${estimate.unitPrice.toFixed(2)}</span>
           </div>
           <div className="flex justify-between text-zinc-900 dark:text-zinc-100">
-            <span>Number of Accounts:</span>
+            <span>Seats (members and Agents):</span>
             <span>{estimate.seatCount}</span>
           </div>
           <hr className="my-2 border-zinc-300 dark:border-zinc-600" />

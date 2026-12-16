@@ -213,12 +213,21 @@ export const InviteDialog = (props: { organisationId: string }) => {
   const upsell =
     isCloudHosted() &&
     organisation?.plan === ApiOrganisationPlanChoices.Fr &&
-    data?.organisationPlan.seatsUsed.total === data?.organisationPlan.seatLimit
+    data?.organisationPlan.seatsUsed.total != null &&
+    data?.organisationPlan.seatLimit != null &&
+    data.organisationPlan.seatsUsed.total >= data.organisationPlan.seatLimit
 
   const availableSeats = getAvailableSeats(
     data?.organisationPlan.seatLimit,
     data?.organisationPlan.seatsUsed.total
   )
+
+  // Members and, on Pro and Enterprise, Agents share the seats of a license
+  const agentSeats = data?.organisationPlan.seatsUsed.agents ?? 0
+  const noFreeSeat = !upsell && availableSeats <= 0
+  const noFreeSeatMessage = `All ${data?.organisationPlan.seatLimit ?? ''} seats of your license are in use${
+    agentSeats ? `, ${agentSeats} of them by Agents` : ''
+  }. To invite a member, free a seat by removing a member, a pending invite or an Agent, or contact us at info@phase.dev to add seats.`
 
   const [createInvites, { error, loading: mutationLoading }] = useMutation(BulkInviteMembers)
 
@@ -379,6 +388,11 @@ export const InviteDialog = (props: { organisationId: string }) => {
                     {errorMessage}
                   </Alert>
                 )}
+                {noFreeSeat && (
+                  <Alert variant="warning" icon={true} size="sm">
+                    {noFreeSeatMessage}
+                  </Alert>
+                )}
 
                 <p className="text-neutral-500 text-sm">
                   Enter the email address and role for each user. They&apos;ll each get a unique
@@ -499,7 +513,12 @@ export const InviteDialog = (props: { organisationId: string }) => {
                   <Button variant="secondary" type="button" onClick={closeModal}>
                     Cancel
                   </Button>
-                  <Button variant="primary" type="submit" isLoading={mutationLoading}>
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    isLoading={mutationLoading}
+                    disabled={invites.length > availableSeats}
+                  >
                     <FaEnvelope />
                     <span>{`Invite${invites.length > 1 ? ` ${invites.length} users` : ''}`}</span>
                   </Button>

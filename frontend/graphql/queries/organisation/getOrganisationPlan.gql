@@ -9,6 +9,7 @@ query GetOrganisationPlan($organisationId: ID!) {
     seatsUsed {
       users
       serviceAccounts
+      agents
       total
     }
     seatLimit

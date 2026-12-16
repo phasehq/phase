@@ -184,6 +184,7 @@ type OrganisationPlanType {
 type SeatsUsed {
   users: Int
   serviceAccounts: Int
+  agents: Int
   total: Int
 }
 

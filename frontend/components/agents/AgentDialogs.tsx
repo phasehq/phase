@@ -37,7 +37,8 @@ import { generateAgentName } from '@/utils/agents/names'
 import { isAppConnection, TOKEN_HOLDERS_LINE } from '@/utils/agents/appAccess'
 import { ownValue } from '@/utils/agents/ownValue'
 import { SETUP_LOGIN_LIFETIME } from '@/utils/agents/setupPrompt'
-import { getHostname } from '@/utils/appConfig'
+import { getHostname, isCloudHosted } from '@/utils/appConfig'
+import { agentQuotaReached } from '@/utils/organisation'
 import { toastUnhandledError } from '@/utils/errors'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ApiOrganisationPlanChoices } from '@/apollo/graphql'
@@ -302,12 +303,56 @@ function PlanLimitUpsell({
   )
 }
 
+/** In place of a create button when a license has no free seat, and each Agent takes one. */
+function NoAgentSeat({ seatLimit }: { seatLimit?: number | null }) {
+  return (
+    <GenericDialog
+      title="No free seat for an Agent"
+      size="sm"
+      buttonVariant="secondary"
+      buttonContent={
+        <span className="flex items-center gap-2">
+          <FaPlus /> Create Agent
+        </span>
+      }
+    >
+      <div className="space-y-3 pt-4 text-sm text-neutral-500">
+        <p>
+          {`All ${seatLimit ?? ''} seats of your license are in use. Each Agent takes a seat, like a member.`}
+        </p>
+        <p>
+          To add an Agent, free a seat by removing a member, a pending invite or an Agent, or
+          contact us at{' '}
+          <a href="mailto:info@phase.dev" className="text-emerald-500 hover:text-emerald-600">
+            info@phase.dev
+          </a>{' '}
+          to add seats to your license.
+        </p>
+      </div>
+    </GenericDialog>
+  )
+}
+
+/** What a new Agent costs: a seat on Pro and Enterprise, billed or counted against the license. */
+function agentSeatNote(plan?: {
+  maxAgents?: number | null
+  seatLimit?: number | null
+  seatsUsed?: { total?: number | null } | null
+}) {
+  if (!plan || typeof plan.maxAgents === 'number') return null
+  if (typeof plan.seatLimit === 'number')
+    return `Each Agent takes a seat, like a member: ${plan.seatsUsed?.total ?? 0} of ${plan.seatLimit} seats are in use.`
+  if (isCloudHosted()) return 'Each Agent takes a seat, billed like a member.'
+  return null
+}
+
 export function CreateAgentDialog({
   organisationId,
   onCreated,
   setupSteps = true,
   initialHarness = '',
   upsell = true,
+  limitNotice = false,
   children,
 }: {
   organisationId: string
@@ -327,6 +372,8 @@ export function CreateAgentDialog({
    * known.
    */
   upsell?: boolean
+  /** Where no upgrade is offered, says why no Agent can be added in place of the control. */
+  limitNotice?: boolean
   /** Renders the caller's own control that opens the dialog, in place of the button. */
   children?: (open: () => void) => React.ReactNode
 }) {
@@ -335,9 +382,9 @@ export function CreateAgentDialog({
     variables: { organisationId },
     fetchPolicy: 'cache-and-network',
   })
-  const maxAgents = planData?.organisationPlan?.maxAgents
-  const atAgentLimit =
-    typeof maxAgents === 'number' && (planData?.organisationPlan?.agentCount ?? 0) >= maxAgents
+  const quotaReached = agentQuotaReached(planData?.organisationPlan)
+  const atAgentLimit = quotaReached !== null
+  const seatNote = agentSeatNote(planData?.organisationPlan)
   const dialogRef = useRef<DialogHandle>(null)
   const [name, setName] = useState(generateAgentName)
   const [harnessType, setHarnessType] = useState(initialHarness)
@@ -391,7 +438,17 @@ export function CreateAgentDialog({
 
   // The plan is refetched only when the dialog closes, so a created Agent's
   // setup steps stay on screen even when it used the last slot.
+  if (!upsell && !createdAgent && atAgentLimit && limitNotice)
+    return (
+      <p className="text-xs text-neutral-500">
+        {quotaReached === 'seats'
+          ? "All seats of this organisation's license are in use, and each Agent takes one."
+          : `The ${planData?.organisationPlan?.name ?? ''} plan is limited to ${planData?.organisationPlan?.maxAgents} Agents.`}
+      </p>
+    )
   if (!upsell && !createdAgent && (!planData || atAgentLimit)) return null
+  if (quotaReached === 'seats' && !createdAgent)
+    return <NoAgentSeat seatLimit={planData?.organisationPlan?.seatLimit} />
   if (atAgentLimit && !createdAgent)
     return <PlanLimitUpsell plan={organisation?.plan} label="Create Agent" noun="Agents" />
 
@@ -472,6 +529,7 @@ export function CreateAgentDialog({
               <FieldLabel required>Harness</FieldLabel>
               <AgentHarnessPicker value={harnessType} onChange={setHarnessType} />
             </div>
+            {seatNote && <p className="text-xs text-neutral-500">{seatNote}</p>}
             <div className="flex justify-end pt-2">
               <Button
                 type="submit"
@@ -632,7 +690,7 @@ export function DeleteAgentDialog({
       onConfirm={async () => {
         const result = await deleteAgent({
           variables: { agentId },
-          refetchQueries: ['GetAgents', 'GetAgentMesh'],
+          refetchQueries: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
           awaitRefetchQueries: true,
         })
         if (!result.data?.deleteAgent?.ok) throw new Error('The Agent could not be deleted')
