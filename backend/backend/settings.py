@@ -299,6 +299,27 @@ REST_FRAMEWORK = {
     ],
 }
 
+def webauth_max_opens_per_minute(value):
+    """The most CLI login requests the whole instance stores in a minute,
+    across all callers: 1200, unless WEBAUTH_MAX_OPENS_PER_MINUTE is set to
+    another whole number.
+
+    Each request lives 10 minutes in the cache, so this caps the memory that
+    callers without credentials can take up. The per-address limits are fixed
+    in code (api/utils/webauth.py)."""
+    value = (value or "").strip() or "1200"
+    if not value.isdecimal() or int(value) < 1:
+        raise ImproperlyConfigured(
+            f"WEBAUTH_MAX_OPENS_PER_MINUTE={value!r} is not valid. "
+            "Use a whole number, 1 or more."
+        )
+    return int(value)
+
+
+WEBAUTH_MAX_OPENS_PER_MINUTE = webauth_max_opens_per_minute(
+    os.getenv("WEBAUTH_MAX_OPENS_PER_MINUTE")
+)
+
 GRAPHENE = {
     "SCHEMA": "backend.schema.schema",
     "MIDDLEWARE": [

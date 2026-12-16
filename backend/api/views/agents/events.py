@@ -46,6 +46,7 @@ from api.utils.agent_config.access_policy import (
 )
 from api.utils.agents import hash_agent_token_lookup
 from api.utils.rest import _parse_auth_token
+from api.utils.device_proof import DeviceProofRejected, require_device_proof
 from api.views.agents.base import (
     UNSTORABLE_CHARACTERS as _UNSTORABLE_CHARACTERS,
     AgentCaller,
@@ -256,14 +257,17 @@ class _AgentEventAuthentication(AgentAPIAuthentication):
     ended lately gets in with the refusal it had: the events view takes its
     proxy's last upload and refuses anything else with that refusal."""
 
-    def _authenticate_agent(self, auth_token, auth):
+    def _authenticate_agent(self, request, auth_token, auth):
         try:
-            return super()._authenticate_agent(auth_token, auth)
+            return super()._authenticate_agent(request, auth_token, auth)
+        except DeviceProofRejected:
+            # A pinned token without its device's proof is refused here too.
+            raise
         except exceptions.AuthenticationFailed as refusal:
             _, token_value = _parse_auth_token(auth_token)
             token = (
                 AgentToken.objects.select_related(
-                    "workflow__agent__organisation", "created_by__role"
+                    "workflow__agent__organisation", "created_by__role", "device"
                 )
                 .filter(token=hash_agent_token_lookup(token_value))
                 .first()
@@ -278,6 +282,12 @@ class _AgentEventAuthentication(AgentAPIAuthentication):
             )
             if _access_ended_at(caller) is None:
                 raise
+            # A token pinned to a device still needs that device's proof
+            # for its last upload, as for any other request. Only a token
+            # about to be let in is asked: one refused above may have had
+            # its proof checked already, and a proof is good for one check.
+            if token.device_id is not None:
+                require_device_proof(request, token.device, token_value)
             auth.update(
                 {
                     "agent": agent,

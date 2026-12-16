@@ -66,6 +66,7 @@ from backend.graphene.types import (
     SecretType,
     UserTokenType,
 )
+from backend.graphene.mutations.webauth import create_token, session_for_pin
 from datetime import datetime, timezone as dt_timezone
 
 
@@ -944,13 +945,31 @@ class CreateUserTokenMutation(graphene.Mutation):
         token = graphene.String(required=True)
         wrapped_key_share = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     ok = graphene.Boolean()
     user_token = graphene.Field(UserTokenType)
 
     @classmethod
     def mutate(
-        cls, root, info, org_id, name, identity_key, token, wrapped_key_share, expiry
+        cls,
+        root,
+        info,
+        org_id,
+        name,
+        identity_key,
+        token,
+        wrapped_key_share,
+        expiry,
+        pin_session_id=None,
+        pin_session_key=None,
+        offline_access=None,
     ):
         user = info.context.user
         if user_is_org_member(user.userId, org_id):
@@ -958,18 +977,26 @@ class CreateUserTokenMutation(graphene.Mutation):
                 organisation_id=org_id, user_id=user.userId, deleted_at=None
             )
 
+            # Raises when a pin was asked for and cannot be made: no token then.
+            pin_session = session_for_pin(pin_session_id, pin_session_key)
+
             if expiry is not None:
                 expires_at = datetime.fromtimestamp(expiry / 1000, tz=dt_timezone.utc)
             else:
                 expires_at = None
 
-            user_token = UserToken.objects.create(
+            user_token = create_token(
+                UserToken,
+                pin_session,
+                org_member.organisation,
+                org_member,
                 user=org_member,
                 name=name,
                 identity_key=identity_key,
                 token=token,
                 wrapped_key_share=wrapped_key_share,
                 expires_at=expires_at,
+                offline_access=offline_access is not False,
             )
 
             actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org_member.organisation)
@@ -982,7 +1009,13 @@ class CreateUserTokenMutation(graphene.Mutation):
                 actor_type=actor_type,
                 actor_id=actor_id,
                 actor_metadata=actor_metadata,
-                resource_metadata={"name": name},
+                resource_metadata={
+                    "name": name,
+                    "device_id": (
+                        str(user_token.device_id) if user_token.device_id else None
+                    ),
+                    "offline_access": user_token.offline_access,
+                },
                 description=f"Created personal access token '{name}'",
                 ip_address=ip_address,
                 user_agent=user_agent,

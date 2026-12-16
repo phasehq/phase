@@ -41,6 +41,8 @@ type Query {
   environmentKeys(appId: ID, environmentId: ID, memberId: ID, memberType: MemberType): [EnvironmentKeyType]
   environmentTokens(environmentId: ID): [EnvironmentTokenType]
   userTokens(organisationId: ID): [UserTokenType]
+  webAuthSession(sessionId: ID!, linkKey: String!): WebAuthSessionType
+  webAuthLastOrganisationId: ID
   serviceAccounts(orgId: ID, serviceAccountId: ID): [ServiceAccountType]
   serviceAccountHandlers(orgId: ID): [OrganisationMemberType]
   serverPublicKey: String
@@ -431,6 +433,7 @@ type ServiceAccountTokenType {
   id: String!
   serviceAccount: ServiceAccountType!
   name: String!
+  device: DeviceType
   createdBy: OrganisationMemberType
   createdByServiceAccount: ServiceAccountType
   createdAt: DateTime
@@ -439,6 +442,23 @@ type ServiceAccountTokenType {
   expiresAt: DateTime
   lastUsedAt: DateTime
   lastUsed: DateTime
+}
+
+"""
+The device a token is pinned to. Only the key's short fingerprint is
+shown, and everything else is what the Phase CLI said about the machine.
+"""
+type DeviceType {
+  id: ID!
+  name: String!
+  kind: String!
+  model: String!
+  chip: String!
+  os: String!
+  osVersion: String!
+  keyKind: String!
+  createdAt: DateTime
+  fingerprint: String!
 }
 
 type NetworkAccessPolicyType {
@@ -773,6 +793,7 @@ type UserTokenType {
   identityKey: String!
   token: String!
   wrappedKeyShare: String!
+  device: DeviceType
   createdAt: DateTime
   updatedAt: DateTime!
   expiresAt: DateTime
@@ -1235,6 +1256,59 @@ type EnvironmentTokenType {
   wrappedKeyShare: String!
   createdAt: DateTime
   updatedAt: DateTime!
+}
+
+"""
+A CLI login request waiting for approval.
+
+`public_key` is the request's one-time X-Wing key in lowercase hex. The
+link carries only its BLAKE2b-256 hash, the link key, and the page seals
+to this key only after checking it against that hash. The query needs the
+link key, so the request is shown only to someone who holds its link. The
+sealed token is not a field here: it goes to the CLI alone.
+"""
+type WebAuthSessionType {
+  id: ID
+  publicKey: String
+  requestedType: String
+  tokenName: String
+  requestedLifetime: Int
+  ipAddress: String
+  sameAddress: Boolean
+  client: WebAuthSessionClientType
+  status: String
+  createdAt: DateTime
+  expiresAt: DateTime
+  device: WebAuthSessionDeviceType
+}
+
+"""
+What the Phase CLI said about itself and its machine when it opened
+the login request. Shown so people can recognise it; none of it is
+checked.
+"""
+type WebAuthSessionClientType {
+  cliVersion: String
+  os: String
+  osVersion: String
+  arch: String
+  kind: String
+  model: String
+  chip: String
+  modelId: String
+  hostname: String
+  user: String
+  terminal: String
+  aiTool: String
+  ssh: Boolean
+  container: Boolean
+  ci: Boolean
+}
+
+type WebAuthSessionDeviceType {
+  name: String!
+  keyKind: String!
+  fingerprint: String!
 }
 
 type IdentityProviderType {
@@ -1940,6 +2014,7 @@ type AgentTokenType {
   deletedAt: DateTime
   expiresAt: DateTime
   lastUsedAt: DateTime
+  device: DeviceType
 }
 
 type AgentRequestType {
@@ -2289,7 +2364,7 @@ type Mutation {
   updateServiceAccountHandlers(handlers: [ServiceAccountHandlerInput], organisationId: ID): UpdateServiceAccountHandlersMutation
   updateServiceAccount(identityIds: [ID!], name: String, roleId: ID, serviceAccountId: ID): UpdateServiceAccountMutation
   deleteServiceAccount(serviceAccountId: ID): DeleteServiceAccountMutation
-  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
+  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
 
   """
   Create a service account token using server-side key management.
@@ -2298,7 +2373,7 @@ type Mutation {
   and returns the full token string. Requires SSK to be enabled on the SA.
   This allows team members who are not SA handlers to create tokens.
   """
-  createServerSideServiceAccountToken(expiry: BigInt, name: String!, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
+  createServerSideServiceAccountToken(expiry: BigInt, name: String!, offlineAccess: Boolean, pinSessionId: ID, pinSessionKey: String, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
   deleteServiceAccountToken(tokenId: ID): DeleteServiceAccountTokenMutation
   initEnvSync(appId: ID, envKeys: [EnvironmentKeyInput]): InitEnvSync
   deleteEnvSync(syncId: ID): DeleteSync
@@ -2341,7 +2416,24 @@ type Mutation {
   """
   validateGcpWorkloadIdentity(credentials: JSONString!, organisationId: ID!): ValidateGCPWorkloadIdentity
   createGcpSecretManagerSync(credentialId: ID, envId: ID, kmsKeyName: String, location: String, path: String, prefix: String, projectId: String, secretName: String, syncMode: String): CreateGCPSecretManagerSync
-  createUserToken(expiry: BigInt, identityKey: String!, name: String!, orgId: ID!, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
+  createUserToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, orgId: ID!, pinSessionId: ID, pinSessionKey: String, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
+
+  """
+  Hand the sealed token for an approved CLI login to the backend, which
+  passes it to the CLI. The browser seals the token to the request's key
+  before this call, so the backend relays a value it cannot read.
+  
+  `linkKey` is the last part of the link: the hash of the request's key. It
+  must match, so only someone who holds the whole link can approve. Works
+  once per request.
+  """
+  submitWebAuthToken(linkKey: String!, sessionId: ID!, wrappedPayload: String!): SubmitWebAuthTokenMutation
+
+  """
+  Deny a CLI login request. The CLI is told on its next poll. Works once
+  per request, and needs the link key like an approval does.
+  """
+  denyWebAuthSession(linkKey: String!, sessionId: ID!): DenyWebAuthSessionMutation
   deleteUserToken(tokenId: ID!): DeleteUserTokenMutation
   createSecretFolder(envId: ID, name: String, path: String): CreateSecretFolderMutation
 
@@ -2479,7 +2571,7 @@ type Mutation {
   Durations must be 300 to 2592000 seconds, with the default not above the maximum.
   """
   updateAgentSettings(defaultRequestDurationSeconds: Int, maxRequestDurationSeconds: Int, organisationId: ID!): UpdateAgentSettingsMutation
-  mintAgentToken(agentId: ID!, expiresAt: String, name: String!, workflowId: ID!): MintAgentTokenMutation
+  mintAgentToken(agentId: ID!, expiresAt: String, name: String!, pinSessionId: ID, pinSessionKey: String, workflowId: ID!): MintAgentTokenMutation
   revokeAgentToken(tokenId: ID!): RevokeAgentTokenMutation
   resolveAgentRequest(approved: Boolean!, expectedRevision: String!, requestId: ID!, resolutionNote: String): ResolveAgentRequestMutation
 
@@ -3149,6 +3241,27 @@ type CreateGCPSecretManagerSync {
 type CreateUserTokenMutation {
   ok: Boolean
   userToken: UserTokenType
+}
+
+"""
+Hand the sealed token for an approved CLI login to the backend, which
+passes it to the CLI. The browser seals the token to the request's key
+before this call, so the backend relays a value it cannot read.
+
+`linkKey` is the last part of the link: the hash of the request's key. It
+must match, so only someone who holds the whole link can approve. Works
+once per request.
+"""
+type SubmitWebAuthTokenMutation {
+  ok: Boolean
+}
+
+"""
+Deny a CLI login request. The CLI is told on its next poll. Works once
+per request, and needs the link key like an approval does.
+"""
+type DenyWebAuthSessionMutation {
+  ok: Boolean
 }
 
 type DeleteUserTokenMutation {

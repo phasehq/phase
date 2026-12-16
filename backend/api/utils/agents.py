@@ -31,6 +31,7 @@ from api.utils.crypto import (
     split_secret_hex,
     wrap_share_hex,
 )
+from api.utils.webauth import device_for_session
 from api.utils.service_accounts import (
     generate_server_managed_sa_keys,
     unwrap_server_managed_sa_keyring,
@@ -387,10 +388,15 @@ def mint_agent_token(
     name,
     expires_at=None,
     created_by,
+    pin_session=None,
 ):
     """Mint a v1 token carrying a share of the Agent's key exchange private key.
 
     The server enforces the token's Workflow binding; only the digest and wrapped share are stored.
+
+    With `pin_session` (a pending CLI login that offered a device key) the token is pinned to
+    that device: the organisation's record of the device is written in the caller's transaction,
+    with the token or not at all.
     """
 
     # Removing the creator from the Agent locks this row before it retires
@@ -459,6 +465,10 @@ def mint_agent_token(
         expires_at=expires_at,
         created_by=created_by,
     )
+    if pin_session is not None:
+        token.device = device_for_session(
+            pin_session, workflow.agent.organisation, created_by
+        )
     token.full_clean()
     token.save()
 

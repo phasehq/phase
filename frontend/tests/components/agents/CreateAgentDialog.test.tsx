@@ -95,7 +95,6 @@ describe('CreateAgentDialog', () => {
   let root: Root
   let createAgent: jest.Mock
   let mintInitialToken: jest.Mock
-  let resetInitialToken: jest.Mock
   let refetchQueries: jest.Mock
 
   beforeEach(() => {
@@ -114,11 +113,10 @@ describe('CreateAgentDialog', () => {
     mintInitialToken = jest.fn().mockResolvedValue({
       data: { mintAgentToken: { minted: { fullToken: 'pss_agent:test' } } },
     })
-    resetInitialToken = jest.fn()
     ;(useMutation as jest.Mock).mockImplementation((document) => {
       if (document === CreateAgentOp) return [createAgent, { loading: false }]
       if (document === MintAgentTokenOp)
-        return [mintInitialToken, { loading: false, reset: resetInitialToken }]
+        return [mintInitialToken, { loading: false, reset: jest.fn() }]
       throw new Error('Unexpected mutation in CreateAgentDialog test')
     })
     ;(useQuery as jest.Mock).mockReturnValue({ data: undefined, loading: false })
@@ -212,45 +210,28 @@ describe('CreateAgentDialog', () => {
         harnessType: 'claude_code',
       },
     })
-    expect(mintInitialToken).toHaveBeenCalledWith({
-      variables: {
-        agentId: 'agent-1',
-        workflowId: 'workflow-1',
-        name: 'Initial setup',
-        expiresAt: null,
-      },
-      refetchQueries: ['GetAgentDetail'],
-    })
-    expect(container.textContent).toContain(
-      "Agent identity for release-assistant's Default workflow"
-    )
-    expect(container.textContent).not.toContain('and its Default workflow are ready')
-    expect(container.textContent).toContain("Don't share with AI")
+    // The CLI's login is approved in the browser as this Agent: no token is made or shown
+    expect(mintInitialToken).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Set up release-assistant')
     expect(container.textContent).toContain('Initial setup')
-    expect(container.textContent).toContain('This setup token never expires.')
-    expect(container.textContent).toContain('This token is shown only once.')
-    expect(container.textContent).toContain('phase auth --mode token')
-    expect(container.textContent).toContain("Don't paste it into your AI chat")
+    expect(container.textContent).not.toMatch(/pss_agent|Agent token|shown only once|never expires/)
+    expect(container.textContent).not.toContain('phase auth --mode token')
+    expect(container.textContent).toContain('Open it, choose release-assistant and approve.')
     expect(container.textContent).toContain('Install the Phase skill for Claude Code')
-    expect(container.textContent).toContain('phase ai enable --harness claude-code')
+    expect(container.textContent).toContain(
+      "To paste a token instead, generate one from the Agent's Tokens tab."
+    )
+    const codes = Array.from(container.querySelectorAll('code')).map((item) => item.textContent)
+    expect(codes).toEqual([
+      'phase auth --token-type agent --token-lifetime 30d',
+      'phase ai enable --harness claude-code',
+    ])
     expect(
-      container.querySelector<HTMLButtonElement>('button[title="Copy authentication command"]')
-    ).not.toBeNull()
-    const command = Array.from(container.querySelectorAll('code')).find(
-      (element) => element.textContent === 'phase auth --mode token'
-    )!
-    const token = Array.from(container.querySelectorAll('code')).find(
-      (element) => element.textContent === 'pss_agent:test'
-    )!
-    const enable = Array.from(container.querySelectorAll('code')).find(
-      (element) => element.textContent === 'phase ai enable --harness claude-code'
-    )!
-    expect(command.compareDocumentPosition(token) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(token.compareDocumentPosition(enable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      Array.from(container.querySelectorAll('ol > li')).map((item) => item.textContent?.slice(0, 2))
+    ).toEqual(['1.', '2.', '3.'])
 
-    // The inventory refresh waits until the reveal is dismissed: refetching
-    // earlier swaps the page out of its empty state and unmounts the dialog
-    // with the one-time token still unread.
+    // The inventory refresh waits until the steps are dismissed: refetching earlier swaps
+    // the page out of its empty state and unmounts the dialog with them still unread.
     expect(refetchQueries).not.toHaveBeenCalled()
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Close dialog"]')!.click()
@@ -259,8 +240,6 @@ describe('CreateAgentDialog', () => {
     expect(refetchQueries).toHaveBeenCalledWith({
       include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
     })
-    // The revealed token does not stay in the mutation result after dismissal.
-    expect(resetInitialToken).toHaveBeenCalledTimes(1)
     expect(container.querySelector('form')).not.toBeNull()
   })
 
@@ -288,6 +267,24 @@ describe('CreateAgentDialog', () => {
     expect(container.querySelector('[data-testid="upsell"]')?.textContent).toContain('Create Agent')
   })
 
+  test('where no upgrade is offered, the limit shows nothing, nor does an unknown plan', async () => {
+    for (const data of [{ organisationPlan: { maxAgents: 3, agentCount: 3 } }, undefined]) {
+      ;(useQuery as jest.Mock).mockReturnValue({ data, loading: !data })
+      await act(async () => {
+        root.render(
+          <CreateAgentDialog key={String(!!data)} organisationId="org-1" upsell={false}>
+            {(open) => (
+              <button type="button" onClick={open}>
+                New Agent
+              </button>
+            )}
+          </CreateAgentDialog>
+        )
+      })
+      expect(container.innerHTML).toBe('')
+    }
+  })
+
   test('shows the form below the limit and when the plan has none', async () => {
     for (const organisationPlan of [
       { maxAgents: 3, agentCount: 2 },
@@ -304,7 +301,7 @@ describe('CreateAgentDialog', () => {
     }
   })
 
-  test('keeps the one-time token on screen when the new Agent used the last slot', async () => {
+  test('keeps the setup steps on screen when the new Agent used the last slot', async () => {
     ;(useQuery as jest.Mock).mockReturnValue({
       data: { organisationPlan: { maxAgents: 3, agentCount: 2 } },
       loading: false,
@@ -329,16 +326,11 @@ describe('CreateAgentDialog', () => {
       root.render(<CreateAgentDialog organisationId="org-1" />)
     })
 
-    expect(container.textContent).toContain('pss_agent:test')
+    expect(container.textContent).toContain('phase auth --token-type agent --token-lifetime 30d')
     expect(container.querySelector('[data-testid="upsell"]')).toBeNull()
   })
 
-  test('holds the dialog until the setup token is copied', async () => {
-    const writeText = jest.fn().mockResolvedValue(undefined)
-    Object.defineProperty(window.navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    })
+  test('nothing has to be copied before going on to the Agent', async () => {
     await act(async () => {
       root.render(<CreateAgentDialog organisationId="org-1" />)
     })
@@ -351,23 +343,96 @@ describe('CreateAgentDialog', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    const dialog = () => container.querySelector<HTMLElement>('[data-testid="dialog"]')!
-    const continueButton = () =>
+
+    expect(
       Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
         (button) => button.textContent === 'Continue to Agent'
-      )!
+      )!.disabled
+    ).toBe(false)
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="dialog"]')!.dataset.dismissible
+    ).toBe('true')
+  })
 
-    expect(continueButton().disabled).toBe(true)
-    expect(dialog().dataset.dismissible).toBe('false')
-    expect(container.textContent).toContain('Copy the token to continue.')
+  describe('opened from another screen that carries on with the new Agent', () => {
+    const open = jest.fn()
+    const renderInline = async (onCreated: jest.Mock, initialHarness = 'claude_code') => {
+      await act(async () => {
+        root.render(
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              open('outer form submitted')
+            }}
+          >
+            <CreateAgentDialog
+              organisationId="org-1"
+              setupSteps={false}
+              initialHarness={initialHarness}
+              onCreated={onCreated}
+            >
+              {(openDialog) => (
+                <button type="button" data-testid="own-control" onClick={openDialog}>
+                  New Agent
+                </button>
+              )}
+            </CreateAgentDialog>
+          </form>
+        )
+      })
+    }
 
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('button[title="Copy Agent token"]')!.click()
-    )
+    beforeEach(() => open.mockClear())
 
-    expect(writeText).toHaveBeenCalledWith('pss_agent:test')
-    expect(continueButton().disabled).toBe(false)
-    expect(dialog().dataset.dismissible).toBe('true')
+    test("shows the caller's own control and no button of its own", async () => {
+      await renderInline(jest.fn())
+      expect(container.querySelector('[data-testid="own-control"]')).not.toBeNull()
+      expect(
+        Array.from(container.querySelectorAll('button')).some(
+          (button) => button.textContent === 'Create Agent'
+        )
+      ).toBe(false)
+    })
+
+    test('opens on the harness it was given', async () => {
+      await renderInline(jest.fn(), 'codex')
+      expect(container.querySelector('[aria-label="Codex harness"]')).not.toBeNull()
+    })
+
+    test('creates, refreshes the lists, then hands over the Agent and its Workflow', async () => {
+      const onCreated = jest.fn()
+      const order: string[] = []
+      refetchQueries.mockImplementation(async () => {
+        order.push('refetched')
+      })
+      onCreated.mockImplementation(() => order.push('handed over'))
+      await renderInline(onCreated)
+
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('form form button[type="submit"]')!.click()
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(createAgent).toHaveBeenCalledWith({
+        variables: {
+          organisationId: 'org-1',
+          name: 'amber-cobalt-forest',
+          defaultWorkflowName: 'Default',
+          harnessType: 'claude_code',
+        },
+      })
+      expect(refetchQueries).toHaveBeenCalledWith({
+        include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
+      })
+      expect(onCreated).toHaveBeenCalledWith('agent-1', 'workflow-1')
+      expect(order).toEqual(['refetched', 'handed over'])
+      // No setup steps, and the form it was opened from is not submitted
+      expect(container.textContent).not.toContain('phase auth')
+      expect(open).not.toHaveBeenCalled()
+      expect(mintInitialToken).not.toHaveBeenCalled()
+    })
   })
 
   test('copies the auth command with this instance as PHASE_HOST', async () => {
@@ -390,23 +455,17 @@ describe('CreateAgentDialog', () => {
     })
 
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('button[title="Copy authentication command"]')!
-        .click()
+      container.querySelector<HTMLButtonElement>('button[title="Copy sign-in command"]')!.click()
     )
 
     // The command shown stays short; the copied one also names the host.
     expect(
       Array.from(container.querySelectorAll('code')).some(
-        (element) => element.textContent === 'phase auth --mode token'
+        (element) => element.textContent === 'phase auth --token-type agent --token-lifetime 30d'
       )
     ).toBe(true)
-    expect(writeText).toHaveBeenCalledWith('PHASE_HOST=http://localhost phase auth --mode token')
-    // Copying the command is not copying the token
-    expect(
-      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
-        (button) => button.textContent === 'Continue to Agent'
-      )!.disabled
-    ).toBe(true)
+    expect(writeText).toHaveBeenCalledWith(
+      'PHASE_HOST=http://localhost phase auth --token-type agent --token-lifetime 30d'
+    )
   })
 })

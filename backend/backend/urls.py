@@ -55,6 +55,11 @@ from api.views.auth_password import (
     invite_lookup,
 )
 from api.views.auth_mfa import mfa_options, mfa_verify
+from api.views.webauth import (
+    WebAuthCompleteView,
+    WebAuthOpenView,
+    WebAuthPollView,
+)
 from api.views.identities.aws.iam import aws_iam_auth
 from api.views.identities.azure.entra import azure_entra_auth
 
@@ -98,6 +103,12 @@ urlpatterns = [
     path("secrets/tokens/", SecretsTokensView.as_view()),
     # Lockbox
     path("lockbox/<box_id>", LockboxView.as_view()),
+    # Relayed CLI login. Anonymous: the CLI has no credentials yet. The id is
+    # matched as a plain string and checked in the view, so a malformed one
+    # gets the same 404 as an unknown one.
+    path("webauth/v2/", WebAuthOpenView.as_view()),
+    path("webauth/v2/<str:session_id>/", WebAuthPollView.as_view()),
+    path("webauth/v2/<str:session_id>/complete/", WebAuthCompleteView.as_view()),
 ]
 
 # Public API routes — defined without a prefix so the same list mounts in two places.

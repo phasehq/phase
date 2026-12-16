@@ -81,8 +81,22 @@ mutation DeleteAgentWorkflowOp($workflowId: ID!) {
   }
 }
 
-mutation MintAgentTokenOp($agentId: ID!, $workflowId: ID!, $name: String!, $expiresAt: String) {
-  mintAgentToken(agentId: $agentId, workflowId: $workflowId, name: $name, expiresAt: $expiresAt) {
+mutation MintAgentTokenOp(
+  $agentId: ID!
+  $workflowId: ID!
+  $name: String!
+  $expiresAt: String
+  $pinSessionId: ID
+  $pinSessionKey: String
+) {
+  mintAgentToken(
+    agentId: $agentId
+    workflowId: $workflowId
+    name: $name
+    expiresAt: $expiresAt
+    pinSessionId: $pinSessionId
+    pinSessionKey: $pinSessionKey
+  ) {
     minted {
       fullToken
       token {

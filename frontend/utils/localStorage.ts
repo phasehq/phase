@@ -247,3 +247,59 @@ export const getActivePasswordUser = (): string | null => {
 export const clearActivePasswordUser = (): void => {
   localStorage.removeItem('phaseActivePasswordUser')
 }
+
+// The expiry a member last chose themselves when approving a CLI login, so the approval page
+// can open on it next time. Its own entry: a list of { memberId, lifetime }, where lifetime is
+// in seconds and 0 means never. Only the approval page reads or writes it, and it shares
+// nothing with the entries above.
+
+interface WebAuthExpiryEntry {
+  memberId: string
+  lifetime: number
+}
+
+const isWebAuthExpiryEntry = (entry: unknown): entry is WebAuthExpiryEntry => {
+  if (!entry || typeof entry !== 'object') return false
+  const { memberId, lifetime } = entry as Partial<WebAuthExpiryEntry>
+  return (
+    typeof memberId === 'string' &&
+    memberId !== '' &&
+    typeof lifetime === 'number' &&
+    Number.isInteger(lifetime) &&
+    (lifetime === 0 || (lifetime >= 60 && lifetime <= 315360000))
+  )
+}
+
+/**
+ * The saved expiry for this organisation member, in seconds (0 for never). Null when there is
+ * none, or when what is stored is malformed or out of range.
+ */
+export const getWebAuthExpiry = (memberId: string): number | null => {
+  try {
+    const entries: unknown = JSON.parse(localStorage.getItem('phaseWebAuthExpiry') ?? '[]')
+    if (!Array.isArray(entries)) return null
+    const entry = entries.find((item) => isWebAuthExpiryEntry(item) && item.memberId === memberId)
+    return entry ? entry.lifetime : null
+  } catch {
+    return null
+  }
+}
+
+/** Save the expiry this organisation member chose. A value out of range is not saved. */
+export const setWebAuthExpiry = (memberId: string, lifetime: number): void => {
+  if (!isWebAuthExpiryEntry({ memberId, lifetime })) return
+  try {
+    let entries: unknown = []
+    try {
+      entries = JSON.parse(localStorage.getItem('phaseWebAuthExpiry') ?? '[]')
+    } catch {
+      // Whatever was there could not be read, so it is replaced
+    }
+    const kept = (Array.isArray(entries) ? entries : []).filter(
+      (item): item is WebAuthExpiryEntry => isWebAuthExpiryEntry(item) && item.memberId !== memberId
+    )
+    localStorage.setItem('phaseWebAuthExpiry', JSON.stringify([...kept, { memberId, lifetime }]))
+  } catch {
+    // Storage is unavailable or full: the page opens on the default next time
+  }
+}

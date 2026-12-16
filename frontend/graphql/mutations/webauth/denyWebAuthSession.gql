@@ -1,0 +1,5 @@
+mutation DenyWebAuthSessionOp($sessionId: ID!, $linkKey: String!) {
+  denyWebAuthSession(sessionId: $sessionId, linkKey: $linkKey) {
+    ok
+  }
+}

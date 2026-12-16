@@ -50,7 +50,7 @@ def test_retired_credentials_rejected_before_data_access(authorization, path, me
         HTTP_SECRET_ID="foreign-secret",
     )
     with patch.object(ServiceToken, "objects") as legacy, patch(
-        "api.auth.token_is_expired_or_deleted"
+        "api.auth.get_live_token"
     ) as expiry, patch("api.auth._resolve_caller_org") as caller:
         match = resolve(path)
         response = match.func(request, **match.kwargs)
@@ -83,15 +83,22 @@ def test_supported_tokens_still_authenticate_with_real_parser(principal, creator
     token = Mock(
         id="token-1", user=member, service_account=account,
         created_by=member if creator_present else None,
-        deleted_at=None, expires_at=None,
+        deleted_at=None, expires_at=None, device_id=None,
     )
     env = Mock(id="env-1", app=Mock(id="app-1", organisation=org))
     request = APIRequestFactory().get(
         "/v1/secrets/", HTTP_AUTHORIZATION=f"Bearer {principal} current-token",
         HTTP_ENVIRONMENT=env.id,
     )
+    # The first lookup loads the token together with its device.
+    with_device = Mock()
+    with_device.get.return_value = token
     with patch.object(UserToken.objects, "get", return_value=token), patch.object(
         ServiceAccountToken.objects, "get", return_value=token
+    ), patch.object(
+        UserToken.objects, "select_related", return_value=with_device
+    ), patch.object(
+        ServiceAccountToken.objects, "select_related", return_value=with_device
     ), patch.object(ServiceAccountToken.objects, "filter") as token_rows, patch.object(
         Environment.objects, "select_related"
     ) as environments, patch(

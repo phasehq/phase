@@ -1,241 +1,74 @@
-import { Disclosure, Transition } from '@headlessui/react'
 import clsx from 'clsx'
-import { ReactNode, useEffect, useState } from 'react'
-import {
-  FaCheckCircle,
-  FaChevronRight,
-  FaMinusCircle,
-  FaPlusCircle,
-  FaRegCircle,
-  FaRegDotCircle,
-} from 'react-icons/fa'
-import { GetDashboard } from '@/graphql/queries/getDashboard.gql'
+import { useEffect, useMemo, useState } from 'react'
+import { FaCheckCircle, FaMinusCircle, FaPlusCircle, FaRegCircle } from 'react-icons/fa'
 import { GetAgents } from '@/graphql/queries/agents/getAgents.gql'
 import { useQuery } from '@apollo/client'
-import { AppType, OrganisationType } from '@/apollo/graphql'
+import { OrganisationType } from '@/apollo/graphql'
 import Link from 'next/link'
 import { Button } from '../common/Button'
-import { CliInstallCommands } from './CliInstallCommands'
-import Spinner from '../common/Spinner'
-import { CliCommand } from './CliCommand'
-import { HarnessRunTabs } from './HarnessRunTabs'
+import CopyButton from '../common/CopyButton'
+import { MarkdownSource } from './MarkdownSource'
+import { agentCardSurface } from '@/components/agents/AgentUI'
 import { userHasPermission } from '@/utils/access/permissions'
-
-/** Not started, partly done (amber) or done (green). */
-const ProgressIcon = (props: { progress: string }) =>
-  props.progress === '100%' ? (
-    <FaCheckCircle className="text-emerald-500" />
-  ) : props.progress === '0%' ? (
-    <FaRegCircle className="text-neutral-500" />
-  ) : (
-    <FaRegDotCircle className="text-amber-500" />
-  )
-
-/* Deliberately minimal paint — two solid rects, no radius/clip/shadow/
-   transform on the bar itself (the card root's overflow-hidden rounds it).
-   Fancier variants (scaleX fill, rounded inset ring) mis-rasterized in
-   Firefox as a partially thinner bar. */
-const ProgressBar = (props: { progress: string }) => (
-  <div className="h-0.5 w-full bg-neutral-300 dark:bg-neutral-600">
-    <div
-      className={clsx(
-        'h-full transition-all ease',
-        props.progress === '100%' ? 'bg-emerald-500' : 'bg-amber-500'
-      )}
-      style={{ width: props.progress }}
-    ></div>
-  </div>
-)
-
-const TaskPanel = (props: {
-  title: string
-  progress: string
-  defaultOpen: boolean
-  children: ReactNode
-}) => {
-  const { title, progress, defaultOpen, children } = props
-
-  return (
-    <Disclosure
-      as="div"
-      defaultOpen={defaultOpen}
-      // real border, not ring-inset: an inset box-shadow spanning the card is the
-      // classic WebRender tile-seam trigger on thin edges (visually identical)
-      className="border border-neutral-500/40 rounded-md overflow-hidden flex flex-col divide-y divide-neutral-500/30 w-full text-xs"
-    >
-      {({ open }) => (
-        <>
-          <Disclosure.Button>
-            <div>
-              <div
-                className={clsx(
-                  'p-3 flex justify-between items-center gap-6 transition ease w-full',
-                  open
-                    ? 'bg-zinc-200 dark:bg-zinc-800 rounded-t-md'
-                    : 'bg-zinc-300 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded-md'
-                )}
-              >
-                <div className="flex items-center gap-2">
-                  <ProgressIcon progress={progress} />
-                  <h2 className="text-xs font-semibold text-black dark:text-white">{title}</h2>
-                </div>
-                <FaChevronRight
-                  className={clsx(
-                    'transform transition ease text-neutral-500',
-                    open ? 'rotate-90' : 'rotate-0'
-                  )}
-                />
-              </div>
-              <ProgressBar progress={progress} />
-            </div>
-          </Disclosure.Button>
-
-          <Transition
-            enter="transition duration-100 ease-out"
-            enterFrom="transform scale-95 opacity-0"
-            enterTo="transform scale-100 opacity-100"
-            leave="transition duration-75 ease-out"
-            leaveFrom="transform scale-100 opacity-100"
-            leaveTo="transform scale-95 opacity-0"
-          >
-            <Disclosure.Panel>
-              <div className="p-3">{children}</div>
-            </Disclosure.Panel>
-          </Transition>
-        </>
-      )}
-    </Disclosure>
-  )
-}
-
-/** One thing a step asks for, ticked once it is done. */
-const ChecklistItem = (props: { done: boolean; children: ReactNode }) => (
-  <div
-    className={clsx(
-      'flex items-center gap-2 text-xs',
-      props.done ? 'text-emerald-500' : 'text-neutral-500'
-    )}
-  >
-    {props.done ? <FaCheckCircle aria-hidden="true" /> : <FaRegCircle aria-hidden="true" />}
-    <span className="sr-only">{props.done ? 'Done: ' : 'To do: '}</span>
-    <span>{props.children}</span>
-  </div>
-)
+import { getHostname, isCloudHosted } from '@/utils/appConfig'
+import { phaseSetupPrompt } from '@/utils/agents/setupPrompt'
 
 type GuideAgent = { lastSeenAt?: string | null }
 
+/** Grey until an AI tool has run through Phase, then green. */
+const SetUpIcon = (props: { done: boolean }) =>
+  props.done ? (
+    <FaCheckCircle className="shrink-0 text-emerald-500" aria-hidden="true" />
+  ) : (
+    <FaRegCircle className="shrink-0 text-neutral-500" aria-hidden="true" />
+  )
+
+/**
+ * Getting started on Home: one prompt for the person's AI tool, which installs the Phase CLI,
+ * signs it in as an Agent and turns Phase on for itself. The person's part is to approve the
+ * sign-in in the browser. Apps, members and integrations are no longer steps here.
+ */
 export const GetStarted = (props: { organisation: OrganisationType }) => {
   const { organisation } = props
 
-  // Permissions
-  const userCanReadApps = userHasPermission(organisation?.role?.permissions, 'Apps', 'read')
-  const userCanReadMembers = userHasPermission(organisation?.role?.permissions, 'Members', 'read')
-  const userCanReadCredentials = userHasPermission(
-    organisation?.role?.permissions,
-    'IntegrationCredentials',
-    'read'
-  )
-  const userCanReadSyncs = userHasPermission(
-    organisation?.role?.permissions,
-    'Integrations',
-    'read',
-    true
-  )
-  const userCanReadAgents = userHasPermission(organisation?.role?.permissions, 'Agents', 'read')
+  // The prompt signs in as an Agent, so it is shown to those who may make an Agent token: the
+  // same rule as the page that approves the sign-in.
+  const permissions = organisation?.role?.permissions
+  const canSetUpAgent =
+    userHasPermission(permissions, 'Agents', 'read') &&
+    userHasPermission(permissions, 'AgentTokens', 'create')
 
-  const hasPermissionsForGuide =
-    userCanReadApps && userCanReadMembers && userCanReadCredentials && userCanReadSyncs
-  // Agents tell whether Phase AI has run.
-  const canSeeAgents = hasPermissionsForGuide && userCanReadAgents
-
-  const { data, loading: dashboardLoading } = useQuery(GetDashboard, {
-    variables: { organisationId: organisation.id },
-    skip: !hasPermissionsForGuide,
-  })
   // The same query as the sidebar's Agents list, so it is usually already cached.
-  const { data: agentsData, loading: agentsLoading } = useQuery(GetAgents, {
+  const { data: agentsData } = useQuery(GetAgents, {
     variables: { organisationId: organisation.id },
-    skip: !canSeeAgents,
+    skip: !canSetUpAgent,
   })
-  const loading = dashboardLoading || agentsLoading
-
-  const [showGuide, setShowGuide] = useState(true)
-
-  useEffect(() => {
-    const hideGuide = localStorage.getItem('hideGettingStartedGuide')
-    if (hideGuide === 'true') {
-      setShowGuide(false)
-    }
-  }, [])
-
-  const clearLocalStorageKey = () => {
-    localStorage.removeItem('hideGettingStartedGuide')
-  }
-
-  const handleShowGuide = () => {
-    setShowGuide(true)
-    clearLocalStorageKey()
-  }
-  // Don't count the example app setup during on-boarding
-  const userApps = data?.apps.filter((app: AppType) => app.name !== 'example-app')
-  const appCreated = userApps?.length > 0
-
-  const cliSetup = data?.userTokens.length > 0
-
   const agents: GuideAgent[] = (agentsData?.agents ?? []).filter(Boolean)
   // An Agent is first seen when a Phase proxy running for it calls Phase.
   const phaseAiOn = agents.some((agent) => Boolean(agent.lastSeenAt))
-  // The CLI step is done once the CLI is signed in and, where Agents can be seen, Phase AI has run.
-  const cliChecks = [cliSetup, ...(canSeeAgents ? [phaseAiOn] : [])]
-  const cliDone = cliChecks.every(Boolean)
-  const cliProgress = `${Math.round((cliChecks.filter(Boolean).length / cliChecks.length) * 100)}%`
 
-  const memberInvited = data?.organisationInvites.length > 0
-  const memberAdded = data?.organisationMembers.length > 1
-  const membersProgress = memberAdded ? '100%' : memberInvited ? '50%' : '0%'
+  // A self-hosted Console names itself, so the CLI signs in to it and not to Phase Cloud.
+  const prompt = useMemo(() => phaseSetupPrompt(isCloudHosted() ? '' : getHostname() || ''), [])
 
-  const syncAuthAdded = data?.savedCredentials.length > 0
-  const sseEnabled: boolean = data?.apps.some((app: AppType) => app.sseEnabled)
-  const syncCreated = data?.syncs.length > 0
-  const integrationProgress = syncCreated
-    ? '100%'
-    : sseEnabled
-      ? '66%'
-      : syncAuthAdded
-        ? '33%'
-        : '0%'
-
-  const guideStarted: boolean =
-    appCreated ||
-    cliSetup ||
-    agents.length > 0 ||
-    phaseAiOn ||
-    memberInvited ||
-    memberAdded ||
-    syncAuthAdded ||
-    sseEnabled ||
-    syncCreated
-
-  // One entry per step shown, true once that step is complete.
-  const stepsComplete = [cliDone, appCreated, memberAdded, syncCreated]
-  const stepsDone = stepsComplete.filter(Boolean).length
-  const guideProgress = `${Math.round((stepsDone / stepsComplete.length) * 100)}%`
-
-  // Hidden until shown again: the choice is kept in this browser under the same key as before.
-  const HideGuideButton = () => {
-    const handleHideGuide = () => {
-      localStorage.setItem('hideGettingStartedGuide', 'true')
-      setShowGuide(false)
-    }
-
-    return (
-      <Button variant="secondary" onClick={handleHideGuide}>
-        <FaMinusCircle /> Hide guide
-      </Button>
-    )
+  // Hidden until shown again: the choice is kept in this browser.
+  const [showGuide, setShowGuide] = useState(true)
+  useEffect(() => {
+    if (localStorage.getItem('hideGettingStartedGuide') === 'true') setShowGuide(false)
+  }, [])
+  const hideGuide = () => {
+    localStorage.setItem('hideGettingStartedGuide', 'true')
+    setShowGuide(false)
+  }
+  const unhideGuide = () => {
+    localStorage.removeItem('hideGettingStartedGuide')
+    setShowGuide(true)
   }
 
-  if (!hasPermissionsForGuide) {
+  if (!canSetUpAgent) {
+    // A role that cannot set up an Agent is linked to the sections it can read instead.
+    const userCanReadApps = userHasPermission(permissions, 'Apps', 'read')
+    const userCanReadMembers = userHasPermission(permissions, 'Members', 'read')
+    const userCanReadSyncs = userHasPermission(permissions, 'Integrations', 'read', true)
     if (!userCanReadApps && !userCanReadMembers && !userCanReadSyncs) return <></>
     return (
       <div className="flex flex-wrap gap-3">
@@ -258,32 +91,30 @@ export const GetStarted = (props: { organisation: OrganisationType }) => {
     )
   }
 
-  // A hidden guide folds into one line, like a closed step, with the progress of them all.
+  // A hidden guide folds into one line.
   if (!showGuide)
     return (
       <section
         aria-label="Getting started"
-        className="border border-neutral-500/40 rounded-md overflow-hidden w-full text-xs"
+        className={clsx(
+          agentCardSurface(),
+          'flex items-center justify-between gap-4 px-4 py-2.5 text-xs'
+        )}
       >
-        <div className="p-3 flex items-center justify-between gap-4 bg-zinc-300 dark:bg-zinc-900">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <ProgressIcon progress={loading ? '0%' : guideProgress} />
-            <h2 className="text-xs font-semibold text-black dark:text-white">Getting started</h2>
-            {!loading && (
-              <span className="text-neutral-500">
-                <span aria-hidden="true">· </span>
-                {stepsDone} of {stepsComplete.length} steps done
-              </span>
-            )}
-          </div>
-          {/* Never squeezed: a squeezed button cuts its label off. */}
-          <span className="shrink-0">
-            <Button onClick={handleShowGuide} variant="secondary">
-              <FaPlusCircle /> Show guide
-            </Button>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <SetUpIcon done={phaseAiOn} />
+          <h2 className="text-xs font-semibold text-black dark:text-white">Getting started</h2>
+          <span className="text-neutral-500">
+            <span aria-hidden="true">· </span>
+            {phaseAiOn ? 'Phase is set up' : 'Not set up yet'}
           </span>
         </div>
-        <ProgressBar progress={loading ? '0%' : guideProgress} />
+        {/* Never squeezed: a squeezed button cuts its label off. */}
+        <span className="shrink-0">
+          <Button onClick={unhideGuide} variant="secondary">
+            <FaPlusCircle /> Show guide
+          </Button>
+        </span>
       </section>
     )
 
@@ -291,172 +122,63 @@ export const GetStarted = (props: { organisation: OrganisationType }) => {
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-black dark:text-white font-semibold text-base">Getting started</h1>
-          <p className="text-neutral-500 text-xs">
-            Start by installing the Phase CLI and turning on Phase AI, so your AI tools can use your
-            services without holding the keys. Then create an App for your secrets, add your team
-            members to start collaborating, and set up syncing with third-party services.
+          <h1 className="text-base font-semibold text-black dark:text-white">Getting started</h1>
+          <p className="text-xs text-neutral-500">
+            Paste this prompt into your AI tool: Claude Code, Codex or OpenCode. It installs the
+            Phase CLI, signs in and turns Phase on, so the tool can use your services without
+            holding the keys.
           </p>
         </div>
         {/* Never squeezed: a squeezed button cuts its label off. */}
         <span className="shrink-0">
-          <HideGuideButton />
+          <Button variant="secondary" onClick={hideGuide}>
+            <FaMinusCircle /> Hide guide
+          </Button>
         </span>
       </div>
 
-      {loading ? (
-        <div className="p-20 flex items-center justify-center">
-          <Spinner size="lg" />
+      <section
+        aria-label="Prompt to set up Phase"
+        className={clsx(agentCardSurface(), 'max-w-4xl overflow-hidden')}
+      >
+        <div className="flex items-center justify-between gap-4 border-b border-neutral-500/20 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            <SetUpIcon done={phaseAiOn} />
+            <h2 className="truncate font-semibold text-black dark:text-white">
+              Prompt for your AI tool
+            </h2>
+            <span className="sr-only">{phaseAiOn ? 'Done' : 'To do'}</span>
+          </div>
+          {/* Never squeezed: a squeezed button cuts its label off. */}
+          <span className="shrink-0">
+            <CopyButton value={prompt} buttonVariant="primary" title="Copy the prompt" />
+          </span>
         </div>
-      ) : (
-        <div className="space-y-4">
-          <TaskPanel
-            title="Install and set up the CLI"
-            defaultOpen={!cliDone}
-            progress={cliProgress}
-          >
-            <div className="space-y-4">
-              <div className="text-xs">
-                The Phase CLI brings Phase to your machine. With Phase AI turned on, your AI tools
-                reach your services through Phase, without holding the keys.
-              </div>
 
-              {/* Show as plain text step before completion */}
-              {!cliSetup && (
-                <>
-                  <div>
-                    <div className="my-4 text-xs">1. Install the Phase CLI</div>
-                    <CliInstallCommands />
-                  </div>
-                  <div className="space-y-3 text-xs">
-                    <div>2. Authenticate</div>
-                    <div>
-                      <CliCommand command="auth" />
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {/* Show as a completed step after completion */}
-              {cliSetup && (
-                <div className="my-4 space-y-2">
-                  <ChecklistItem done>Install the Phase CLI</ChecklistItem>
-                  <ChecklistItem done>Authenticate</ChecklistItem>
-                </div>
-              )}
-
-              <div className="space-y-3 text-xs">
-                <div>3. Turn on Phase AI for your AI tool</div>
-                <HarnessRunTabs />
-              </div>
-
-              <div className="flex gap-3">
-                <Link href="https://docs.phase.dev/cli/install" target="_blank">
-                  <Button variant="secondary">View Docs</Button>
-                </Link>
-              </div>
-            </div>
-          </TaskPanel>
-
-          <TaskPanel
-            title="Create an App"
-            defaultOpen={!appCreated && guideStarted}
-            progress={appCreated ? '100%' : '0%'}
-          >
-            <div className="space-y-4">
-              <div className="text-xs">
-                Apps are where you can store, manage and sync secrets across{' '}
-                <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Development</code>{' '}
-                <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Staging</code> and{' '}
-                <code className="bg-neutral-500/40 rounded-full py-0.5 px-2">Production</code>{' '}
-                environments.
-              </div>
-              <ChecklistItem done={appCreated}>Create a new App</ChecklistItem>
-              {!appCreated && (
-                <div className="flex gap-3">
-                  <Link href={`/${organisation.name}/apps`}>
-                    <Button variant="primary">Go to Apps</Button>
-                  </Link>
-                  <Link href="https://docs.phase.dev/console/apps" target="_blank">
-                    <Button variant="secondary">View Docs</Button>
-                  </Link>
-                </div>
-              )}
-            </div>
-          </TaskPanel>
-
-          <TaskPanel
-            title="Add an Organisation member"
-            defaultOpen={!memberAdded && guideStarted}
-            progress={membersProgress}
-          >
-            <div className="space-y-4">
-              <ul className="list-disc list-inside text-xs">
-                <li>Invite team members to collaborate with you and securely share secrets.</li>
-                <li>
-                  Team members need to accept your invite and join the Organisation before they can
-                  be added to specific Apps to get access to Secrets.
-                </li>
-                <li>
-                  Team members can be given a role based on the actions and resources they require.
-                </li>
-              </ul>
-
-              <div className="space-y-2">
-                <ChecklistItem done={memberInvited}>Invite a team member</ChecklistItem>
-                <ChecklistItem done={memberAdded}>Member joined Organisation</ChecklistItem>
-              </div>
-
-              {!memberAdded && (
-                <div className="flex gap-3">
-                  <Link href={`/${organisation.name}/access/members`}>
-                    <Button variant="primary">Go to Members</Button>
-                  </Link>
-                  <Link
-                    href="https://docs.phase.dev/console/users#add-users-to-an-organisation"
-                    target="_blank"
-                  >
-                    <Button variant="secondary">View Docs</Button>
-                  </Link>
-                </div>
-              )}
-            </div>
-          </TaskPanel>
-
-          <TaskPanel
-            title="Set up an integration"
-            defaultOpen={!syncCreated && guideStarted}
-            progress={integrationProgress}
-          >
-            <div className="space-y-4">
-              <ul className="list-disc list-inside text-xs">
-                <li>
-                  Integrations sync your secrets from a specific Environment to third-party
-                  services.
-                </li>
-                <li>To get started with Integrations, you need to:</li>
-              </ul>
-
-              <div className="space-y-2">
-                <ChecklistItem done={syncAuthAdded}>
-                  Add third-party service credentials
-                </ChecklistItem>
-                <ChecklistItem done={sseEnabled}>Enable syncing for an App</ChecklistItem>
-                <ChecklistItem done={syncCreated}>Set up a Sync</ChecklistItem>
-              </div>
-
-              <div className="flex gap-3">
-                <Link href={`/${organisation.name}/integrations`}>
-                  <Button variant="primary">Go to Integrations</Button>
-                </Link>
-                <Link href="https://docs.phase.dev/integrations/platforms/docker" target="_blank">
-                  <Button variant="secondary">View Docs</Button>
-                </Link>
-              </div>
-            </div>
-          </TaskPanel>
+        <div className="px-4 py-3">
+          <MarkdownSource source={prompt} />
         </div>
-      )}
+
+        <p className="border-t border-neutral-500/20 px-4 py-2.5 text-xs text-neutral-500">
+          {phaseAiOn ? (
+            <>
+              An AI tool has run through Phase.{' '}
+              <Link
+                href={`/${organisation.name}/agents`}
+                className="text-emerald-700 hover:underline dark:text-emerald-400"
+              >
+                View your Agents
+              </Link>
+            </>
+          ) : (
+            <>
+              You approve the sign-in in your browser, where you can also create the Agent. The
+              tool&apos;s last reply should not contain the value in step 5. If it does, Phase is
+              not reading that session yet.
+            </>
+          )}
+        </p>
+      </section>
     </div>
   )
 }

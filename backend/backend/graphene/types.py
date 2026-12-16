@@ -5,6 +5,7 @@ from api.utils.syncing.auth import (
 )
 from api.utils.organisation_deletion import deletion_scheduled_for
 from api.utils import resource_deletion
+from api.utils.device_proof import device_fingerprint
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
@@ -21,6 +22,7 @@ from api.models import (
     ActivatedPhaseLicense,
     AuditEvent,
     CustomUser,
+    Device,
     DynamicSecret,
     Environment,
     EnvironmentKey,
@@ -358,8 +360,10 @@ class OrganisationMemberType(DjangoObjectType):
         if not can_view_tokens and self.user != info.context.user:
             return []
 
-        return UserToken.objects.filter(user=self, deleted_at=None).order_by(
-            "-created_at"
+        return (
+            UserToken.objects.filter(user=self, deleted_at=None)
+            .select_related("device")
+            .order_by("-created_at")
         )
 
     def resolve_network_policies(self, info):
@@ -395,9 +399,36 @@ class ServiceAccountHandlerType(DjangoObjectType):
         fields = "__all__"
 
 
+class DeviceType(DjangoObjectType):
+    """The device a token is pinned to. Only the key's short fingerprint is
+    shown, and everything else is what the Phase CLI said about the machine."""
+
+    id = graphene.ID(required=True)
+    fingerprint = graphene.String(required=True)
+    created_at = graphene.DateTime()
+
+    class Meta:
+        model = Device
+        fields = (
+            "id",
+            "name",
+            "kind",
+            "model",
+            "chip",
+            "os",
+            "os_version",
+            "key_kind",
+            "created_at",
+        )
+
+    def resolve_fingerprint(self, info):
+        return device_fingerprint(self.public_key)
+
+
 class ServiceAccountTokenType(DjangoObjectType):
 
     last_used = graphene.DateTime()
+    device = graphene.Field(DeviceType)
 
     class Meta:
         model = ServiceAccountToken
@@ -412,7 +443,31 @@ class ServiceAccountTokenType(DjangoObjectType):
             "deleted_at",
             "expires_at",
             "last_used_at",
+            "device",
         )
+
+    def resolve_device(self, info):
+        if self.device_id is None:
+            return None
+        # Also reached through secret logs and history, which do not check token access.
+        allowed = getattr(info.context, "_sa_token_read_access", None)
+        if allowed is None:
+            allowed = {}
+            setattr(info.context, "_sa_token_read_access", allowed)
+        if self.service_account_id not in allowed:
+            from api.utils.access.permissions import _check_sa_permission
+
+            try:
+                _check_sa_permission(
+                    info.context.user,
+                    self.service_account,
+                    "read",
+                    "ServiceAccountTokens",
+                )
+                allowed[self.service_account_id] = True
+            except GraphQLError:
+                allowed[self.service_account_id] = False
+        return self.device if allowed[self.service_account_id] else None
 
     def resolve_last_used(self, info):
         # Direct bump from auth is authoritative — every authenticated
@@ -1531,7 +1586,9 @@ class ServiceAccountType(DjangoObjectType):
             )
         except GraphQLError:
             return []
-        return ServiceAccountToken.objects.filter(service_account=self, deleted_at=None)
+        return ServiceAccountToken.objects.filter(
+            service_account=self, deleted_at=None
+        ).select_related("device")
 
     def resolve_app_memberships(self, info):
         # Fetch all apps that this service account is related to
@@ -1683,6 +1740,7 @@ class ProviderCredentialsType(DjangoObjectType):
 
 class UserTokenType(DjangoObjectType):
     created_by = graphene.Field(lambda: OrganisationMemberType)
+    device = graphene.Field(DeviceType)
 
     class Meta:
         model = UserToken
@@ -1696,6 +1754,7 @@ class UserTokenType(DjangoObjectType):
             "updated_at",
             "expires_at",
             "created_by",
+            "device",
         )
 
     def resolve_created_by(self, info):

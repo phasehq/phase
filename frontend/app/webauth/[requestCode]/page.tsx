@@ -1,16 +1,19 @@
 'use client'
 
 import { OrganisationType } from '@/apollo/graphql'
+import { Alert } from '@/components/common/Alert'
 import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import Spinner from '@/components/common/Spinner'
 import OnboardingNavbar from '@/components/layout/OnboardingNavbar'
+import { OrganisationHomeLink } from '@/components/webauth/OrganisationHomeLink'
 import { RoleLabel } from '@/components/users/RoleLabel'
 import { organisationContext } from '@/contexts/organisationContext'
 import { CreateNewUserToken } from '@/graphql/mutations/users/createUserToken.gql'
 import { CliCommand } from '@/components/dashboard/CliCommand'
 import { copyToClipBoard } from '@/utils/clipboard'
 import { isCloudHosted, getHostname } from '@/utils/appConfig'
+import { capTokenName } from '@/utils/tokens'
 import {
   OrganisationKeyring,
   getUserKxPublicKey,
@@ -53,14 +56,15 @@ const getWebAuthRequestParams = (hash: string): WebAuthRequestParams => {
   return {
     port: Number(params[0]),
     publicKey: params[1],
-    requestedTokenName: params[2],
+    // Everything after the second hyphen, so a hyphenated name stays whole, cut to what fits
+    requestedTokenName: capTokenName(params.slice(2).join('-')),
   }
 }
 
 export default function WebAuth(props0: { params: Promise<{ requestCode: string }> }) {
   const params = use(props0.params)
   const router = useRouter()
-  const { organisations } = useContext(organisationContext)
+  const { organisations, setActiveOrganisation } = useContext(organisationContext)
   const [status, setStatus] = useState<
     'validating' | 'in progress' | 'success' | 'error' | 'invalid'
   >('validating')
@@ -72,31 +76,30 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
 
   const { data: session } = useSession()
 
-  const handleCreatePat = (name: string, organisationId: string, keyring: OrganisationKeyring) => {
-    return new Promise<string>(async (resolve, reject) => {
-      if (keyring) {
-        const userKxKeys = {
-          publicKey: await getUserKxPublicKey(keyring.publicKey),
-          privateKey: await getUserKxPrivateKey(keyring.privateKey),
-        }
+  const handleCreatePat = async (
+    name: string,
+    organisationId: string,
+    keyring: OrganisationKeyring
+  ): Promise<string> => {
+    if (!keyring) throw new Error('Keyring is locked')
+    const userKxKeys = {
+      publicKey: await getUserKxPublicKey(keyring.publicKey),
+      privateKey: await getUserKxPrivateKey(keyring.privateKey),
+    }
 
-        const { pssUser, mutationPayload } = await generateUserToken(
-          organisationId,
-          userKxKeys,
-          name,
-          null
-        )
+    const { pssUser, mutationPayload } = await generateUserToken(
+      organisationId,
+      userKxKeys,
+      name,
+      null
+    )
 
-        const { data } = await createUserToken({
-          variables: mutationPayload,
-        })
-
-        if (data) resolve(pssUser)
-        else reject(new Error('Failed to create user token'))
-      } else {
-        reject(new Error('Keyring is locked'))
-      }
+    const { data } = await createUserToken({
+      variables: mutationPayload,
     })
+
+    if (!data?.createUserToken?.ok) throw new Error('Failed to create user token')
+    return pssUser
   }
 
   const validateKeyring = async (password: string, organisation: OrganisationType) => {
@@ -115,6 +118,8 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
     } catch (error) {
       throw new Error('Incorrect sudo password')
     }
+    // The end screens lead back to this organisation
+    setActiveOrganisation(organisation)
 
     try {
       const pssUser = await handleCreatePat(
@@ -302,6 +307,22 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
 
       {status == 'in progress' && (
         <div className="mx-auto my-auto space-y-8">
+          <div className="max-w-2xl">
+            <Alert variant="info" icon size="sm">
+              <span>
+                This login comes from an older Phase CLI. It still works for now.{' '}
+                <a
+                  href="https://docs.phase.dev/cli/install"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  Upgrade the CLI
+                </a>{' '}
+                for the new login.
+              </span>
+            </Alert>
+          </div>
           <div className="text-center">
             <div className="mx-auto flex justify-center py-2">
               <SiGnometerminal className="text-black/80 dark:text-white/80" size="40" />
@@ -330,7 +351,7 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
           <div className="mx-auto flex justify-center">
             <FaCheckCircle className="text-emerald-500" size="40" />
           </div>
-          <h1 className="text-black dark:text-white text-4xl font-semibold">
+          <h1 className="text-black dark:text-white text-2xl font-semibold">
             CLI Authentication complete
           </h1>
           <p className="text-neutral-500 text-lg">
@@ -338,16 +359,19 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
             <code className="text-emerald-500">{session?.user?.email}</code>. <br /> You can head
             back to your terminal and close this screen now
           </p>
+          <div className="flex justify-center pt-4">
+            <OrganisationHomeLink />
+          </div>
         </div>
       )}
 
       {status === 'error' && (
-        <div className="mx-auto my-auto w-full max-w-3xl flex flex-col gap-6">
+        <div className="mx-auto my-auto w-full max-w-3xl flex flex-col gap-6 py-24">
           <div className="w-full max-w-md text-center mx-auto">
             <div className="mx-auto flex justify-center">
               <FaExclamationTriangle className="text-amber-500" size="40" />
             </div>
-            <h1 className="text-black dark:text-white text-4xl font-semibold">
+            <h1 className="text-black dark:text-white text-2xl font-semibold">
               CLI Authentication failed
             </h1>
             <p className="text-neutral-500 text-base">
@@ -428,13 +452,21 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
                   3
                 </span>
                 <p className="text-black dark:text-white">
-                  When prompted, paste your Personal Access Token (PAT):
+                  {userToken
+                    ? 'When prompted, paste your Personal Access Token (PAT):'
+                    : 'When prompted, paste a Personal Access Token (PAT). Create one in Access → Authentication.'}
                 </p>
               </div>
-              <div className="ph-no-capture">
-                <CliCommand command={userToken} prefix="" wrap={true} />
-              </div>
+              {userToken && (
+                <div className="ph-no-capture">
+                  <CliCommand command={userToken} prefix="" wrap={true} />
+                </div>
+              )}
             </div>
+          </div>
+
+          <div className="flex justify-center">
+            <OrganisationHomeLink />
           </div>
 
           <div className="space-y-4 pt-16">
@@ -473,12 +505,15 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
             <div className="mx-auto flex justify-center py-2">
               <FaExclamationTriangle className="text-amber-500" size="40" />
             </div>
-            <h1 className="text-black dark:text-white text-4xl font-semibold">
+            <h1 className="text-black dark:text-white text-2xl font-semibold">
               CLI Authentication error
             </h1>
             <p className="text-neutral-500 text-base">
               This authentication link is invalid. Please try again.
             </p>
+            <div className="flex justify-center pt-4">
+              <OrganisationHomeLink />
+            </div>
           </div>
 
           <div className="space-y-2 pt-20 text-center">

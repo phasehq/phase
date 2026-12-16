@@ -47,6 +47,7 @@ from api.utils.agent_config.access_policy import (
 )
 from api.utils.request_actions import ActionError, action_handler
 from backend.graphene.types import (
+    DeviceType,
     OrganisationMemberType,
     ProviderCredentialsType,
 )
@@ -125,6 +126,9 @@ def _connection_view(connection, info):
 
 
 class AgentTokenType(DjangoObjectType):
+    # The device the token is pinned to, as the other token lists show it
+    device = graphene.Field(DeviceType)
+
     class Meta:
         model = AgentToken
         fields = (
