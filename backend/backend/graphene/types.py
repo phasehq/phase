@@ -14,7 +14,7 @@ from api.utils.access.permissions import (
 )
 from ee.integrations.secrets.dynamic.graphene.queries import resolve_dynamic_secrets
 from ee.integrations.secrets.dynamic.graphene.types import DynamicSecretType
-from backend.quotas import PLAN_CONFIG
+from backend.quotas import PLAN_CONFIG, get_org_seats_used
 import graphene
 from graphene import ObjectType, NonNull
 from graphene_django import DjangoObjectType
@@ -67,6 +67,7 @@ from itertools import chain
 class SeatsUsed(ObjectType):
     users = graphene.Int()
     service_accounts = graphene.Int()
+    agents = graphene.Int()
     total = graphene.Int()
 
 
@@ -229,23 +230,7 @@ class OrganisationType(DjangoObjectType):
         # Copy: the counts below are per organisation, and PLAN_CONFIG is shared.
         plan = dict(PLAN_CONFIG[self.plan])
 
-        plan["seats_used"] = {
-            "users": (
-                OrganisationMember.objects.filter(
-                    organisation=self, deleted_at=None
-                ).count()
-                + OrganisationMemberInvite.objects.filter(
-                    organisation=self, valid=True, expires_at__gte=timezone.now()
-                ).count()
-            ),
-            "service_accounts": ServiceAccount.objects.filter(
-                organisation=self, deleted_at=None
-            ).count(),
-        }
-
-        plan["seats_used"]["total"] = (
-            plan["seats_used"]["users"] + plan["seats_used"]["service_accounts"]
-        )
+        plan["seats_used"] = get_org_seats_used(self)
 
         plan["app_count"] = App.objects.filter(
             organisation=self, deleted_at=None

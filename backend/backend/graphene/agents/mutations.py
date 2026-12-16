@@ -89,6 +89,7 @@ from api.utils.agents import (
     mint_agent_token,
     retire_unusable_agent_tokens,
     retire_unused_setup_connection,
+    update_agent_seats,
 )
 from api.utils.agent_request_reviewers import (
     ReviewerError,
@@ -483,6 +484,7 @@ class DeleteAgentMutation(graphene.Mutation):
         with transaction.atomic():
             agent = _lock_active_agent(agent.id)
             agent.delete()
+            update_agent_seats(agent.organisation)
         _audit(
             info,
             agent.organisation,

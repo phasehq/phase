@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -45,6 +46,35 @@ class InvalidAgentKeyring(ValueError):
 
 class AgentPlanLimitReached(ValueError):
     """The organisation's plan does not allow another Agent or Workflow."""
+
+
+def agent_limit_message(organisation):
+    """Why the organisation cannot add an Agent: its plan's Agent limit, or no free seat."""
+
+    plan = PLAN_CONFIG[organisation.plan]
+    if plan["max_agents"] is not None:
+        return f"The {plan['name']} plan is limited to {plan['max_agents']} Agents."
+    return (
+        "There is no free seat for another Agent: on the "
+        f"{plan['name']} plan each Agent takes a seat, like a member."
+    )
+
+
+def update_agent_seats(organisation):
+    """Bill an Agent added or removed, as a member is, once the change is saved.
+
+    On Free, Agents take no seat, so nothing is billed.
+    """
+
+    if (
+        settings.APP_HOST != "cloud"
+        or organisation.plan == Organisation.FREE_PLAN
+        or not organisation.stripe_subscription_id
+    ):
+        return
+    from ee.billing.stripe import update_stripe_subscription_seats
+
+    transaction.on_commit(lambda: update_stripe_subscription_seats(organisation))
 
 
 class AgentTokenNotAllowed(ValueError):
@@ -344,10 +374,7 @@ def create_agent_with_default_workflow(
     # Locked so two Agents created at once are counted one after the other.
     organisation = Organisation.objects.select_for_update().get(pk=organisation.pk)
     if not can_add_agent(organisation):
-        plan = PLAN_CONFIG[organisation.plan]
-        raise AgentPlanLimitReached(
-            f"The {plan['name']} plan is limited to {plan['max_agents']} Agents."
-        )
+        raise AgentPlanLimitReached(agent_limit_message(organisation))
     identity_key, server_wrapped_keyring, server_wrapped_recovery = (
         generate_server_managed_sa_keys()
     )
@@ -377,6 +404,7 @@ def create_agent_with_default_workflow(
         name=default_workflow_name,
         created_by=created_by,
     )
+    update_agent_seats(organisation)
     return agent, workflow
 
 

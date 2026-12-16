@@ -16,6 +16,7 @@ from api.models import (
     AgentWorkflowGrant,
     AgentWorkflowMembership,
     AuditEvent,
+    Organisation,
     ProviderCredentials,
 )
 from api.utils.agent_config import get_config_registry
@@ -1170,6 +1171,9 @@ query Reviews($organisationId: ID!) {
 def test_the_review_of_an_update_names_the_workflows_it_reaches_as_the_viewer_may_see_them(
     space,
 ):
+    # Four Agents: more than Free allows
+    space.organisation.plan = Organisation.PRO_PLAN
+    space.organisation.save(update_fields=["plan"])
     connection = _granted_connection(space)
     _, other_workflow = create_agent_with_default_workflow(
         organisation=space.organisation,

@@ -15,7 +15,7 @@ PLAN_CONFIG = {
         "max_users": 5 if CLOUD_HOSTED else None,
         "max_apps": 3 if CLOUD_HOSTED else None,
         "max_envs_per_app": 3,
-        "max_agents": 3 if CLOUD_HOSTED else None,
+        "max_agents": 3,
         "max_workflows_per_agent": 3,
     },
     "PR": {
@@ -55,13 +55,53 @@ def can_add_app(organisation):
     return current_app_count < plan_limits["max_apps"]
 
 
-def can_add_account(organisation, count=1, account_type="user"):
-    """Check if a new human or service account can be added to the organisation."""
+def get_org_seats_used(organisation):
+    """Seats in use, by kind, and their total.
+
+    Members and pending invites always take a seat. Service accounts do on
+    pricing version 1 and on Free. Agents do on Pro and Enterprise, where they
+    are billed like members.
+    """
 
     Organisation = apps.get_model("api", "Organisation")
     OrganisationMember = apps.get_model("api", "OrganisationMember")
     OrganisationMemberInvite = apps.get_model("api", "OrganisationMemberInvite")
     ServiceAccount = apps.get_model("api", "ServiceAccount")
+
+    from ee.billing.utils import get_org_agent_seats
+
+    users = (
+        OrganisationMember.objects.filter(
+            organisation=organisation, deleted_at=None
+        ).count()
+        + OrganisationMemberInvite.objects.filter(
+            organisation=organisation, valid=True, expires_at__gte=timezone.now()
+        ).count()
+    )
+    service_accounts = ServiceAccount.objects.filter(
+        organisation=organisation, deleted_at=None
+    ).count()
+    agents = get_org_agent_seats(organisation)
+
+    total = users + agents
+    if (
+        organisation.pricing_version == Organisation.PRICING_V1
+        or organisation.plan == Organisation.FREE_PLAN
+    ):
+        total += service_accounts
+
+    return {
+        "users": users,
+        "service_accounts": service_accounts,
+        "agents": agents,
+        "total": total,
+    }
+
+
+def can_add_account(organisation, count=1, account_type="user"):
+    """Check if a new human or service account can be added to the organisation."""
+
+    Organisation = apps.get_model("api", "Organisation")
 
     if not CLOUD_HOSTED and organisation.plan == Organisation.FREE_PLAN:
         return True
@@ -77,36 +117,13 @@ def can_add_account(organisation, count=1, account_type="user"):
 
     from ee.billing.utils import get_org_seat_limit
 
-    # Calculate the current count of users
-    current_human_user_count = (
-        OrganisationMember.objects.filter(
-            organisation=organisation, deleted_at=None
-        ).count()
-        + OrganisationMemberInvite.objects.filter(
-            organisation=organisation, valid=True, expires_at__gte=timezone.now()
-        ).count()
-    )
-
-    current_service_account_count = 0
-    # Include service accounts in the count only if strictly required based on plan/version
-    if (
-        organisation.pricing_version == Organisation.PRICING_V1
-        or organisation.plan == Organisation.FREE_PLAN
-    ):
-        current_service_account_count = ServiceAccount.objects.filter(
-            organisation=organisation, deleted_at=None
-        ).count()
-
-    total_account_count = current_human_user_count + current_service_account_count
-
     seats = get_org_seat_limit(organisation)
 
     # If there's no limit, allow unlimited additions
     if seats is None:
         return True
 
-    # Check if the total account count is below the limit
-    return total_account_count + count <= seats
+    return get_org_seats_used(organisation)["total"] + count <= seats
 
 
 def can_add_environment(app):
@@ -142,23 +159,31 @@ def can_add_environments(organisation, count):
     return count <= max_envs
 
 
-def can_add_agent(organisation):
+def can_add_agent(organisation, count=1):
     """Check if a new Agent can be added to the organisation.
 
-    A license does not lift Agent limits on its own; it only sets the plan.
+    Free allows a fixed number of Agents. On Pro and Enterprise each Agent takes
+    a seat, so it must fit in the seats of a license, where one sets a limit.
     """
 
     Agent = apps.get_model("api", "Agent")
 
     max_agents = PLAN_CONFIG[organisation.plan]["max_agents"]
-    if max_agents is None:
+    if max_agents is not None:
+        return (
+            Agent.objects.filter(
+                organisation=organisation, deleted_at__isnull=True
+            ).count()
+            + count
+            <= max_agents
+        )
+
+    from ee.billing.utils import get_org_seat_limit
+
+    seats = get_org_seat_limit(organisation)
+    if seats is None:
         return True
-    return (
-        Agent.objects.filter(
-            organisation=organisation, deleted_at__isnull=True
-        ).count()
-        < max_agents
-    )
+    return get_org_seats_used(organisation)["total"] + count <= seats
 
 
 def can_add_agent_workflow(agent):

@@ -474,9 +474,17 @@ class OrganisationMember(models.Model):
         self.save(update_fields=["deleted_at", "updated_at"])
 
 
+def _lock_organisation_seats(organisation):
+    """Lock the organisation row, as Agent creation does, so that members, service
+    accounts and Agents are counted against shared seats one after the other."""
+    Organisation.objects.select_for_update().get(pk=organisation.pk)
+
+
 class ServiceAccountManager(models.Manager):
+    @transaction.atomic
     def create(self, *args, **kwargs):
         organisation = kwargs.get("organisation")
+        _lock_organisation_seats(organisation)
         if not can_add_account(organisation, account_type="service_account"):
             raise ValueError("Cannot add more accounts to this organisation's plan.")
         return super().create(*args, **kwargs)
@@ -553,8 +561,10 @@ class ServiceAccountHandler(models.Model):
 
 
 class OrganisationMemberInviteManager(models.Manager):
+    @transaction.atomic
     def create(self, *args, **kwargs):
         organisation = kwargs.get("organisation")
+        _lock_organisation_seats(organisation)
         if not can_add_account(organisation):
             raise ValueError("Cannot add more users to this organisation's plan.")
         return super().create(*args, **kwargs)

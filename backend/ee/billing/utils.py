@@ -69,7 +69,26 @@ def calculate_graduated_price(seats, plan_type, billing_period):
     return total_price
 
 
-def get_org_billable_seats(organisation, pricing_version=None):
+def get_org_agent_seats(organisation, plan=None):
+    """The Agents that take a seat: all of them on Pro and Enterprise, none on Free."""
+    from api.models import Agent, Organisation
+
+    if (plan or organisation.plan) == Organisation.FREE_PLAN:
+        return 0
+    return Agent.objects.filter(organisation=organisation, deleted_at=None).count()
+
+
+def plan_for(plan_type):
+    """The plan an organisation is on once it pays for this Stripe plan type."""
+    from api.models import Organisation
+    from ee.billing.graphene.types import PlanTypeEnum
+
+    if plan_type == PlanTypeEnum.ENTERPRISE:
+        return Organisation.ENTERPRISE_PLAN
+    return Organisation.PRO_PLAN
+
+
+def get_org_billable_seats(organisation, pricing_version=None, plan=None):
     """
     Get the total number of billable seats for an organisation.
     Invites are NOT included in this count.
@@ -84,4 +103,4 @@ def get_org_billable_seats(organisation, pricing_version=None):
     if version == Organisation.PRICING_V1:
         base_users += organisation.service_accounts.filter(deleted_at=None).count()
 
-    return base_users
+    return base_users + get_org_agent_seats(organisation, plan)
