@@ -6,7 +6,7 @@ import { toast } from 'react-toastify'
 import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { WebAuthApproval } from '@/components/webauth/WebAuthApproval'
 import { KeyringContext } from '@/contexts/keyringContext'
-import { setMemberDeviceKey } from '@/utils/localStorage'
+import { setDeviceKey, setMemberDeviceKey } from '@/utils/localStorage'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   OrganisationKeyring,
@@ -14,7 +14,7 @@ import {
   encryptAsymmetric,
   getUserKxPublicKey,
 } from '@/utils/crypto'
-import { WebAuthSealedField } from '@/utils/webAuthV2'
+import { WebAuthSealedField, verificationCode } from '@/utils/webAuthV2'
 import { LoginKeyPair, newLoginKeyPair, openSealedForLogin } from '../../helpers/webAuthXWing'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
@@ -459,9 +459,10 @@ describe('the CLI login approval form', () => {
     test('the verification code, with nothing to tick', async () => {
       await mount()
       await act(settle)
+      // Made from the request id too, as the CLI makes it
       expect(
         container.querySelector('[data-testid="webauth-verification-code"]')!.textContent
-      ).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
+      ).toBe(await verificationCode({ sessionId: SESSION_ID, linkKey: cli.linkKey }))
       expect(text()).not.toContain('Check it matches your terminal.')
       expect(button('Approve').disabled).toBe(false)
     })
@@ -535,7 +536,7 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
-    test('the account and a way to sign out, for a personal access token', async () => {
+    test('the account, for a personal access token', async () => {
       await mount()
       const account = container.querySelector('[data-testid="webauth-account"]')!
       expect(account.textContent).toBe('nimish@example.com')
@@ -544,9 +545,8 @@ describe('the CLI login approval form', () => {
       // Nothing about who is signed in is left under the card
       expect(container.querySelector('[data-testid="webauth-signed-in"]')).toBeNull()
       expect(text()).not.toContain('Signed in as')
-      await click(button('Sign out'))
-      expect(onSignedOut).toHaveBeenCalledTimes(1)
-      expect(mutations.DenyWebAuthSessionOp).not.toHaveBeenCalled()
+      // Signing out is in the user menu of the top bar
+      expect(button('Sign out')).toBeUndefined()
     })
 
     test('the ways to sign in are listed Agent, service account, personal access token', async () => {
@@ -563,7 +563,13 @@ describe('the CLI login approval form', () => {
     test("the key's kind is in the pin box, not beside the device's name", async () => {
       await mount()
       const pin = container.querySelector('[data-testid="webauth-pin"]')!
-      expect(pin.textContent).toContain('Secure Enclave key')
+      expect(pin.textContent).toContain('Secure Enclave key (reported by the CLI)')
+      // The CLI's claim, so not shown in the colour of something checked
+      const badge = Array.from(pin.querySelectorAll('span'))
+        .filter((span) => span.textContent === 'Secure Enclave key (reported by the CLI)')
+        .pop()!
+      expect(badge.className).toContain('rounded-full')
+      expect(badge.className).not.toMatch(/emerald|green/)
       expect(
         container.querySelector('section[aria-label="Device"] h2')!.parentElement!.textContent
       ).toBe("Nimish's MacBook Pro")
@@ -601,6 +607,11 @@ describe('the CLI login approval form', () => {
       expect(name.value).toBe('nimish@Nimishs-MacBook-Pro')
       expect(name.maxLength).toBe(64)
       expect(name.disabled).toBe(false)
+    })
+
+    test('a long name is cut to 64 characters without splitting an emoji', async () => {
+      await mount({ session: pendingSession({ tokenName: 'a' + '\u{1F680}'.repeat(33) }) })
+      expect(byId<HTMLInputElement>('webauth-token-name')!.value).toBe('a' + '\u{1F680}'.repeat(31))
     })
 
     test('a name is needed to approve', async () => {
@@ -914,6 +925,12 @@ describe('the CLI login approval form', () => {
         expect(setActiveOrganisation).toHaveBeenCalledWith(owned)
       })
 
+      test('one where the account keys are set up, over one they own without them', async () => {
+        await mount({ organisations: [acme, { ...owned, keyring: '' }] })
+        expect(setActiveOrganisation).toHaveBeenCalledTimes(1)
+        expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
+      })
+
       test('an organisation that is already active is left alone', async () => {
         await mount({ organisations: [acme, owned], active: acme, lastOrganisationId: 'org-2' })
         expect(setActiveOrganisation).not.toHaveBeenCalled()
@@ -1023,6 +1040,86 @@ describe('the CLI login approval form', () => {
       // Nothing of the form is offered meanwhile
       expect(button('Approve')).toBeUndefined()
       expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+    })
+
+    describe('with another to choose, one where the account keys are not set up', () => {
+      const bare = organisation({ id: 'org-2', name: 'globex', memberId: 'member-2', keyring: '' })
+      const notice = () => container.querySelector('[data-testid="webauth-no-account-keys"]')
+
+      test('says so on the page, and does not leave it', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        expect(mockPush).not.toHaveBeenCalled()
+        expect(picker()!.value).toBe('org-2')
+        expect(offered()).toEqual([
+          { text: 'acme', disabled: false },
+          { text: 'globex', disabled: false },
+        ])
+        expect(notice()!.textContent).toContain('Your account keys in globex are not set up yet.')
+        expect(notice()!.textContent).toContain('Or choose another organisation.')
+        await setValue(picker()!, 'org-1')
+        expect(setActiveOrganisation).toHaveBeenCalledWith(acme)
+      })
+
+      test('cannot be approved with, and asks for no password', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        expect(radio('Personal access token')).toBeUndefined()
+        expect(byId('webauth-token-name')).toBeNull()
+        expect(pinBox()).toBeNull()
+        expect(button('Approve').disabled).toBe(true)
+        // Enter in the form does not get round the button
+        await act(async () => {
+          container
+            .querySelector('form')!
+            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          await settle()
+        })
+        expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+        for (const mutation of Object.values(mutations)) expect(mutation).not.toHaveBeenCalled()
+        // The request can still be denied
+        expect(button('Deny').disabled).toBe(false)
+      })
+
+      test.each([
+        ['for its member', () => setMemberDeviceKey('member-2', 'aa'.repeat(32))],
+        [
+          'for a password user',
+          () => {
+            mockUser.current.userId = 'user-1'
+            setDeviceKey('user-1', 'aa'.repeat(32))
+          },
+        ],
+      ])('mounts no unlock dialog, even with a key this browser kept %s', async (_, keep) => {
+        keep()
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        const unlock = () => container.querySelector('[data-testid="unlock-keyring"]')
+        expect(unlock()).toBeNull()
+        await act(async () => {
+          container
+            .querySelector('form')!
+            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          await settle()
+        })
+        expect(unlock()).toBeNull()
+      })
+
+      test('has its keys set up from a button, then comes back to the link', async () => {
+        await mount({ organisations: [acme, bare], active: bare, keyring: null })
+        await click(button('Set up account keys'))
+        expect(mockPush).toHaveBeenCalledTimes(1)
+        const path = mockPush.mock.calls[0][0] as string
+        expect(path.startsWith('/globex/account-init?callbackUrl=')).toBe(true)
+        expect(new URL(path, 'http://localhost').searchParams.get('callbackUrl')).toBe(
+          `/webauth/v2/${SESSION_ID}/${cli.linkKey}`
+        )
+      })
+
+      test('is left at once when the other cannot be signed in to', async () => {
+        const locked = organisation({ requireSso: true })
+        await mount({ organisations: [locked, bare], active: bare, keyring: null })
+        expect(mockPush).toHaveBeenCalledTimes(1)
+        expect((mockPush.mock.calls[0][0] as string).startsWith('/globex/account-init?')).toBe(true)
+        expect(button('Approve')).toBeUndefined()
+      })
     })
   })
 

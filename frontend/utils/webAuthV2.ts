@@ -53,18 +53,27 @@ export const loginPathFor = (returnTo: string) =>
 export const accountInitPathFor = (team: string, returnTo: string) =>
   `/${team}/account-init?callbackUrl=${encodeURIComponent(returnTo)}`
 
+/** Starts what the verification code is made from. */
+const VERIFICATION_CODE_PURPOSE = 'phase-webauth-code-v2\n'
+
 /**
- * The code the user compares with their terminal: BLAKE2b-256 of the 32 link key bytes, first 4
- * bytes, upper-case hex, shown as `XXXX-XXXX`. The CLI derives the same code from the same
- * link key.
+ * The code the user compares with their terminal: BLAKE2b-256 of `phase-webauth-code-v2\n`, the
+ * request id and the 32 link key bytes; the first 4 bytes, upper-case hex, shown as `XXXX-XXXX`.
+ * The CLI derives the same code from the same request. The backend picks the id when the
+ * request opens, so no key can be chosen ahead of time to give another login's code.
  *
  * libsodium, not `crypto.subtle`: the latter is missing on a self-hosted Console served over
  * plain HTTP.
  */
-export const verificationCode = async (linkKeyHex: string): Promise<string> => {
-  if (!LINK_KEY.test(linkKeyHex)) throw new Error('Not a link key')
+export const verificationCode = async (link: WebAuthLink): Promise<string> => {
+  if (!REQUEST_ID.test(link.sessionId)) throw new Error('Not a request id')
+  if (!LINK_KEY.test(link.linkKey)) throw new Error('Not a link key')
   await _sodium.ready
-  const digest = _sodium.crypto_generichash(32, _sodium.from_hex(linkKeyHex), null)
+  const prefix = _sodium.from_string(VERIFICATION_CODE_PURPOSE + link.sessionId)
+  const input = new Uint8Array(prefix.length + 32)
+  input.set(prefix)
+  input.set(_sodium.from_hex(link.linkKey), prefix.length)
+  const digest = _sodium.crypto_generichash(32, input, null)
   const code = _sodium.to_hex(digest.slice(0, 4)).toUpperCase()
   return `${code.slice(0, 4)}-${code.slice(4)}`
 }
@@ -277,22 +286,25 @@ export const organisationSignInBlock = (
 /**
  * The organisation the page opens on when none is active: the one the user last made a token
  * in (`savedId`, which the backend reads from their tokens), else the first they own, else the
- * first they can sign in to. Null when there is none they can sign in to.
+ * first they can sign in to. One where their account keys are set up comes before one where
+ * they are not. Null when there is none they can sign in to.
  */
 export const defaultWebAuthOrganisation = <
-  T extends OrganisationLike & { role?: { name?: string | null } | null },
+  T extends OrganisationLike & {
+    role?: { name?: string | null } | null
+    keyring?: string | null
+  },
 >(
   organisations: readonly T[],
   user: SignedInUserLike | undefined,
   savedId: string | null
 ): T | null => {
   const usable = organisations.filter((item) => organisationSignInBlock(item, user) === null)
-  return (
-    usable.find((item) => item.id === savedId) ??
-    usable.find((item) => item.role?.name?.toLowerCase() === 'owner') ??
-    usable[0] ??
-    null
-  )
+  const pick = (choices: readonly T[]) =>
+    choices.find((item) => item.id === savedId) ??
+    choices.find((item) => item.role?.name?.toLowerCase() === 'owner') ??
+    choices[0]
+  return pick(usable.filter((item) => !!item.keyring)) ?? pick(usable) ?? null
 }
 
 // ---------------------------------------------------------------------------

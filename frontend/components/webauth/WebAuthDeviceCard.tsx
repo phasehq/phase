@@ -6,6 +6,7 @@ import type { IconType } from 'react-icons'
 import { WebAuthSessionType } from '@/apollo/graphql'
 import { AgentBadge } from '@/components/agents/AgentUI'
 import {
+  WebAuthLink,
   verificationCode,
   webAuthDeviceFacts,
   webAuthDeviceFlags,
@@ -14,15 +15,16 @@ import {
 } from '@/utils/webAuthV2'
 
 /**
- * The code derived from the link key, for the user to compare with their terminal. One
- * of the device's facts, and no larger than it needs to be read.
+ * The code derived from the link, for the user to compare with their terminal. One of the
+ * device's facts, and no larger than it needs to be read.
  */
-function VerificationCode({ linkKey }: { linkKey: string }) {
+function VerificationCode({ link }: { link: WebAuthLink }) {
   const [code, setCode] = useState('')
+  const { sessionId, linkKey } = link
 
   useEffect(() => {
     let current = true
-    verificationCode(linkKey)
+    verificationCode({ sessionId, linkKey })
       .then((value) => {
         if (current) setCode(value)
       })
@@ -30,7 +32,7 @@ function VerificationCode({ linkKey }: { linkKey: string }) {
     return () => {
       current = false
     }
-  }, [linkKey])
+  }, [sessionId, linkKey])
 
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
@@ -60,12 +62,12 @@ const KIND_ICONS: Record<string, IconType> = {
  */
 export function WebAuthDevice({
   session,
-  linkKey,
+  link,
   children,
 }: {
   session: WebAuthSessionType
-  /** The link key, which the verification code is made from. */
-  linkKey: string
+  /** The link, which the verification code is made from. */
+  link: WebAuthLink
   children?: ReactNode
 }) {
   const Icon = KIND_ICONS[session.client?.kind ?? ''] ?? FaTerminal
@@ -103,7 +105,7 @@ export function WebAuthDevice({
         )}
       </div>
 
-      <VerificationCode linkKey={linkKey} />
+      <VerificationCode link={link} />
 
       {children}
     </section>

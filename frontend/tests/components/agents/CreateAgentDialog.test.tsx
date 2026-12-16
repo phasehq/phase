@@ -223,7 +223,7 @@ describe('CreateAgentDialog', () => {
     )
     const codes = Array.from(container.querySelectorAll('code')).map((item) => item.textContent)
     expect(codes).toEqual([
-      'phase auth --token-type agent',
+      'phase auth --token-type agent --token-lifetime 30d',
       'phase ai enable --harness claude-code',
     ])
     expect(
@@ -326,7 +326,7 @@ describe('CreateAgentDialog', () => {
       root.render(<CreateAgentDialog organisationId="org-1" />)
     })
 
-    expect(container.textContent).toContain('phase auth --token-type agent')
+    expect(container.textContent).toContain('phase auth --token-type agent --token-lifetime 30d')
     expect(container.querySelector('[data-testid="upsell"]')).toBeNull()
   })
 
@@ -461,11 +461,11 @@ describe('CreateAgentDialog', () => {
     // The command shown stays short; the copied one also names the host.
     expect(
       Array.from(container.querySelectorAll('code')).some(
-        (element) => element.textContent === 'phase auth --token-type agent'
+        (element) => element.textContent === 'phase auth --token-type agent --token-lifetime 30d'
       )
     ).toBe(true)
     expect(writeText).toHaveBeenCalledWith(
-      'PHASE_HOST=http://localhost phase auth --token-type agent'
+      'PHASE_HOST=http://localhost phase auth --token-type agent --token-lifetime 30d'
     )
   })
 })

@@ -36,6 +36,7 @@ import {
 import { generateAgentName } from '@/utils/agents/names'
 import { isAppConnection, TOKEN_HOLDERS_LINE } from '@/utils/agents/appAccess'
 import { ownValue } from '@/utils/agents/ownValue'
+import { SETUP_LOGIN_LIFETIME } from '@/utils/agents/setupPrompt'
 import { getHostname } from '@/utils/appConfig'
 import { toastUnhandledError } from '@/utils/errors'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -68,7 +69,7 @@ const showError = (error: unknown) =>
 
 const AUTH_COMMAND = 'phase auth --mode token'
 // Opens a login to approve in the browser, with Agent already chosen there
-const AGENT_SIGN_IN_COMMAND = 'phase auth --token-type agent'
+const AGENT_SIGN_IN_COMMAND = `phase auth --token-type agent --token-lifetime ${SETUP_LOGIN_LIFETIME}`
 
 // The copied command names this instance, so the CLI skips asking for it.
 const forThisInstance = (command: string) => {

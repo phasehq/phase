@@ -479,6 +479,8 @@ def test_creating_a_pinned_token_is_audited_like_any_other(browser, account, key
     assert event.description == (
         "Created personal access token 'nimish@Nimishs-MacBook-Pro'"
     )
+    assert event.resource_metadata["device_id"] == str(Device.objects.get().id)
+    assert event.resource_metadata["offline_access"] is True
 
 
 def test_the_expiry_chosen_on_the_page_is_kept_on_a_pinned_token(browser, account, key):
@@ -546,12 +548,11 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
     renamed = open_body(
         key,
         session_key=OTHER_SESSION_KEY,
+        device_fields={"name": "Studio", "keyKind": "software"},
         client=client_body(
             kind="desktop", model="Mac Studio", chip="Apple M4 Ultra", osVersion="28.0"
         ),
     )
-    renamed["device"]["name"] = "Studio"
-    renamed["device"]["keyKind"] = "software"
     fields = webauth.validate_open_request(renamed)
     session, _ = webauth.open_session(fields, "203.0.113.7")
     body = _graphql(
@@ -578,8 +579,7 @@ def test_what_the_cli_says_about_the_machine_is_refreshed_on_each_use(
 
 
 def test_missing_details_are_stored_as_empty_text(browser, account, key):
-    body = open_body(key)
-    body["client"] = {}
+    body = open_body(key, client={})
     fields = webauth.validate_open_request(body)
     session, _ = webauth.open_session(fields, None)
 
@@ -1119,3 +1119,138 @@ def test_a_service_account_token_keeps_the_offline_access_asked_for(
         id=body["data"]["createServerSideServiceAccountToken"]["token"]["id"]
     )
     assert token.offline_access is stored
+
+
+# ---------------------------------------------------------------------------
+# Audit events for created tokens
+# ---------------------------------------------------------------------------
+
+AUDITED_USER_TOKEN = """
+mutation Create(
+  $orgId: ID!, $name: String!, $identityKey: String!, $token: String!,
+  $wrappedKeyShare: String!, $expiry: BigInt, $pinSessionId: ID,
+  $pinSessionKey: String, $offlineAccess: Boolean
+) {
+  createUserToken(
+    orgId: $orgId, name: $name, identityKey: $identityKey, token: $token,
+    wrappedKeyShare: $wrappedKeyShare, expiry: $expiry, pinSessionId: $pinSessionId,
+    pinSessionKey: $pinSessionKey, offlineAccess: $offlineAccess
+  ) { userToken { id } }
+}
+"""
+
+AUDITED_SERVICE_ACCOUNT_TOKEN = """
+mutation Create(
+  $serviceAccountId: ID, $name: String!, $identityKey: String!, $token: String!,
+  $wrappedKeyShare: String!, $signature: String!, $expiry: BigInt,
+  $pinSessionId: ID, $pinSessionKey: String, $offlineAccess: Boolean
+) {
+  createServiceAccountToken(
+    serviceAccountId: $serviceAccountId, name: $name, identityKey: $identityKey,
+    token: $token, wrappedKeyShare: $wrappedKeyShare, signature: $signature,
+    expiry: $expiry, pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey,
+    offlineAccess: $offlineAccess
+  ) { token { id } }
+}
+"""
+
+AUDITED_SERVER_SIDE_TOKEN = """
+mutation Create(
+  $serviceAccountId: ID!, $name: String!, $expiry: BigInt, $pinSessionId: ID,
+  $pinSessionKey: String, $offlineAccess: Boolean
+) {
+  createServerSideServiceAccountToken(
+    serviceAccountId: $serviceAccountId, name: $name, expiry: $expiry,
+    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey,
+    offlineAccess: $offlineAccess
+  ) { tokenString token { id } }
+}
+"""
+
+
+def _create_audited_token(kind, browser, account, offline_access, pin):
+    """Returns (token id, the secret parts of the token)."""
+    if kind == "pat":
+        variables = _user_token_variables(account, **pin)
+        body = _graphql(
+            browser, AUDITED_USER_TOKEN, {**variables, "offlineAccess": offline_access}
+        )
+        assert "errors" not in body, body
+        return body["data"]["createUserToken"]["userToken"]["id"], [variables["token"]]
+    if kind == "sa":
+        variables = _service_account_token_variables(account, **pin)
+        body = _graphql(
+            browser,
+            AUDITED_SERVICE_ACCOUNT_TOKEN,
+            {**variables, "offlineAccess": offline_access},
+        )
+        assert "errors" not in body, body
+        return body["data"]["createServiceAccountToken"]["token"]["id"], [
+            variables["token"]
+        ]
+    variables = _server_side_variables(account, **pin)
+    body = _graphql(
+        browser,
+        AUDITED_SERVER_SIDE_TOKEN,
+        {**variables, "offlineAccess": offline_access},
+    )
+    assert "errors" not in body, body
+    created = body["data"]["createServerSideServiceAccountToken"]
+    _, _, value, _, share, wrap_key = created["tokenString"].split(":")
+    return created["token"]["id"], [value, share, wrap_key]
+
+
+@pytest.mark.parametrize("kind", ["pat", "sa", "server_side_sa"])
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("offline_access", [None, False])
+def test_each_created_token_writes_one_audit_event_with_its_device(
+    browser, account, key, kind, pinned, offline_access
+):
+    requested_type = "personal" if kind == "pat" else "service_account"
+    pin = _pin(_open(key, requestedType=requested_type)[0]) if pinned else {}
+
+    token_id, secrets_ = _create_audited_token(
+        kind, browser, account, offline_access, pin
+    )
+
+    resource_type = "pat" if kind == "pat" else "sa_token"
+    event = AuditEvent.objects.get(resource_type=resource_type)
+    assert event.event_type == "C"
+    assert event.resource_id == token_id
+    device_id = str(Device.objects.get().id) if pinned else None
+    assert event.resource_metadata["device_id"] == device_id
+    assert event.resource_metadata["offline_access"] is (offline_access is not False)
+    recorded = json.dumps(
+        [
+            event.resource_metadata,
+            event.old_values,
+            event.new_values,
+            event.description,
+            event.actor_metadata,
+        ]
+    )
+    for secret in secrets_:
+        assert secret not in recorded
+
+
+def test_a_server_side_service_account_token_is_audited_like_one_made_in_the_browser(
+    browser, account
+):
+    variables = _server_side_variables(account)
+
+    body = _graphql(browser, AUDITED_SERVER_SIDE_TOKEN, variables)
+
+    assert "errors" not in body, body
+    token_id = body["data"]["createServerSideServiceAccountToken"]["token"]["id"]
+    event = AuditEvent.objects.get()
+    assert event.resource_type == "sa_token"
+    assert event.resource_id == token_id
+    assert event.description == (
+        "Created service account token 'ci' for 'server-side bot'"
+    )
+    metadata = event.resource_metadata
+    assert metadata["name"] == "ci"
+    assert metadata["service_account"] == "server-side bot"
+    assert metadata["service_account_id"] == variables["serviceAccountId"]
+    assert event.new_values == {"name": "ci", "expires_at": None}
+    assert event.actor_id == str(account.member.id)

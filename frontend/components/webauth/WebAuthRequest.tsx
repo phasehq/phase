@@ -112,14 +112,16 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
     }
   }, [refetch, toSignIn])
 
+  const lastOrganisationId = data?.webAuthLastOrganisationId ?? null
+
   // The user's own answer stays on screen, whatever the request turns into afterwards
   if (outcome) return <WebAuthDone outcome={outcome} />
-  if (ended) return <WebAuthEndState state={ended} />
+  if (ended) return <WebAuthEndState state={ended} lastOrganisationId={lastOrganisationId} />
   if (signedOut || (error && isSignedOutError(error))) return <Loading />
   if (!organisations || organisations.length === 0) return <Loading />
   // The link key is not this request's: the backend shows the request to no one else
   if (error && webAuthErrorCode(error) === WEBAUTH_ERROR_CODES.linkInvalid)
-    return <WebAuthEndState state="invalid" />
+    return <WebAuthEndState state="invalid" lastOrganisationId={lastOrganisationId} />
   if (!data) {
     return error ? (
       <WebAuthEndState state="failed" retry={() => void refetch().catch(() => {})} />
@@ -130,15 +132,21 @@ export function WebAuthRequest({ link }: { link: WebAuthLink }) {
 
   const state = webAuthRequestState(data.webAuthSession)
   if (state !== 'pending' || !data.webAuthSession)
-    return <WebAuthEndState state={state === 'pending' ? 'expired' : state} />
+    return (
+      <WebAuthEndState
+        state={state === 'pending' ? 'expired' : state}
+        lastOrganisationId={lastOrganisationId}
+      />
+    )
   if (keyIsTheLinks === null) return <Loading />
-  if (!keyIsTheLinks) return <WebAuthEndState state="invalid" />
+  if (!keyIsTheLinks)
+    return <WebAuthEndState state="invalid" lastOrganisationId={lastOrganisationId} />
 
   return (
     <WebAuthApproval
       link={link}
       session={data.webAuthSession}
-      lastOrganisationId={data.webAuthLastOrganisationId ?? null}
+      lastOrganisationId={lastOrganisationId}
       organisations={organisations}
       recheck={recheck}
       onEnded={setEnded}

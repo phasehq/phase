@@ -8,10 +8,11 @@ import {
 
 /**
  * The vector the Console, the backend and the CLI all test against: the key pair in libsodium's
- * own X-Wing test (seed 00 01 02 ... 1f), with the link key and the code for it.
+ * own X-Wing test (seed 00 01 02 ... 1f), with the link key and the code for it in the request
+ * VECTOR_SESSION_ID.
  */
 export const VECTOR_LINK_KEY = '3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b20c35319dfd540157'
-export const VECTOR_VERIFICATION_CODE = '20F9-A7C3'
+export const VECTOR_VERIFICATION_CODE = 'CC9E-259D'
 
 export const VECTOR_SESSION_ID = 'Zk3vN0qXh2s8Jc4LwP1tQg'
 /** The Console the CLI sealed SEALED_BY_THE_CLI for. */

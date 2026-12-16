@@ -40,6 +40,10 @@ export const compareExpiryOptions = (a: ExpiryOptionT, b: ExpiryOptionT) => {
 // A token made by a CLI login can be pinned to the device the CLI runs on: the backend then
 // accepts it only with a proof signed by that device's key.
 
+/** `value` cut to `max` UTF-16 units, without the first half of a pair the cut would split. */
+export const capTokenName = (value: string, max = 64): string =>
+  value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+
 export interface TokenDeviceT {
   name: string
   model?: string | null
@@ -52,8 +56,9 @@ export interface TokenDeviceT {
 
 const trimmed = (value: string | null | undefined) => (value ?? '').trim()
 
+// The CLI says which kind of key it holds; nothing proves the key is in hardware.
 export const deviceKeyKindLabel = (keyKind: string | null | undefined): string =>
-  keyKind === 'secure_enclave' ? 'Secure Enclave key' : 'Software key'
+  keyKind === 'secure_enclave' ? 'Secure Enclave key (reported by the CLI)' : 'Software key'
 
 /** What is known of a machine, most general first: model, chip, then system and version. */
 export const deviceSystemLine = (device: {

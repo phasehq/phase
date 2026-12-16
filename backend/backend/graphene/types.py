@@ -446,6 +446,29 @@ class ServiceAccountTokenType(DjangoObjectType):
             "device",
         )
 
+    def resolve_device(self, info):
+        if self.device_id is None:
+            return None
+        # Also reached through secret logs and history, which do not check token access.
+        allowed = getattr(info.context, "_sa_token_read_access", None)
+        if allowed is None:
+            allowed = {}
+            setattr(info.context, "_sa_token_read_access", allowed)
+        if self.service_account_id not in allowed:
+            from api.utils.access.permissions import _check_sa_permission
+
+            try:
+                _check_sa_permission(
+                    info.context.user,
+                    self.service_account,
+                    "read",
+                    "ServiceAccountTokens",
+                )
+                allowed[self.service_account_id] = True
+            except GraphQLError:
+                allowed[self.service_account_id] = False
+        return self.device if allowed[self.service_account_id] else None
+
     def resolve_last_used(self, info):
         # Direct bump from auth is authoritative — every authenticated
         # request writes last_used_at. Short-circuit on that to avoid

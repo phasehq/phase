@@ -2,13 +2,18 @@ import React, { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import WebAuthV2 from '@/app/webauth/v2/[[...parts]]/page'
 
-const mockNavbar = jest.fn()
-jest.mock('@/components/layout/OnboardingNavbar', () => ({
+jest.mock('@/contexts/organisationContext', () => ({
+  organisationContext: jest.requireActual<typeof React>('react').createContext({
+    activeOrganisation: null,
+    organisations: null,
+    setActiveOrganisation: () => {},
+    loading: false,
+  }),
+}))
+// The real top bar, with the user menu standing in for itself
+jest.mock('@/components/UserMenu', () => ({
   __esModule: true,
-  default: (props: any) => {
-    mockNavbar(props)
-    return <nav />
-  },
+  default: () => <div data-testid="user-menu" />,
 }))
 // The only part of the page that talks to the backend
 const mockRequest = jest.fn()
@@ -52,9 +57,9 @@ describe('/webauth/v2', () => {
     })
   }
 
-  test('the top bar has no user menu: the card says who is signed in', async () => {
+  test('the top bar has the user menu', async () => {
     await open([SESSION_ID, KEY])
-    expect(mockNavbar).toHaveBeenCalledWith({ userMenu: false })
+    expect(container.querySelector('[data-testid="navbar"] [data-testid="user-menu"]')).toBeTruthy()
   })
 
   test('a request id and a link key open the request', async () => {

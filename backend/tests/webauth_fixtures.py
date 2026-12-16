@@ -13,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 # The vector the backend, the Console and the CLI all test against: the public
 # key of the key pair in libsodium's own X-Wing test (seed 00 01 02 ... 1f),
-# with the link key, the code and the binding message's hash that libsodium
-# works out for it.
+# with the link key, the code in request VECTOR_SESSION_ID and the binding
+# message's hash for it. The binding is for the VECTOR_BINDING_* values below.
 VECTOR_SESSION_KEY = (
     "6f54098a0a0e641146614b6960ba60d8603d62f447f9ab499b47bd6906cc40b0"
     "61d8634a3e88906f284958e7441ca6c725cbb97095b7671a462b6681c9e6580b"
@@ -56,10 +56,14 @@ VECTOR_SESSION_KEY = (
     "44e9d7d146647281fbba7b3c56cafd5833b7a930ec4206e7c3a6d7764fe81d7a"
 )
 VECTOR_LINK_KEY = "3153bedde9d5e8406a7874c46d5f58f1706fcf133b8975b20c35319dfd540157"
-VECTOR_VERIFICATION_CODE = "20F9-A7C3"
+VECTOR_SESSION_ID = "Zk3vN0qXh2s8Jc4LwP1tQg"
+VECTOR_VERIFICATION_CODE = "CC9E-259D"
+VECTOR_BINDING_ISSUED_AT = 1765800000
+VECTOR_BINDING_DEVICE_NAME = "Nimish\u2019s MacBook Pro"
 VECTOR_BINDING_MESSAGE_SHA256 = (
-    "612a80f36c632603cd8e6894a0ab4321617582434b74f082b221de682e8358ed"
+    "22f9d620eaa7bfa57c1a8630d59bf79303f3fece86b732f3871e0ebd177d921b"
 )
+BINDING_CLIENT_FIELDS = ("kind", "os", "osVersion", "model", "chip")
 
 # A login request's one-time key has the shape of an X-Wing public key, and
 # its link carries the key's BLAKE2b-256 hash.
@@ -127,19 +131,36 @@ class DeviceKey:
     def sign_der(self, message):
         return self._key.sign(message, ec.ECDSA(hashes.SHA256()))
 
-    def binding_signature(self, session_key=SESSION_KEY):
-        """What the CLI sends as `device.signature` when it opens a request."""
-        message = ("phase-webauth-device-v1\n" + session_key).encode("utf-8")
+    def sign_binding(self, session_key, device, client):
+        """The `device.signature` for a device object and the client object
+        sent with it."""
+        message = binding_message(
+            session_key,
+            device.get("issuedAt"),
+            device.get("keyKind"),
+            client,
+            device.get("name"),
+        )
         return b64url(self.sign_raw(message))
 
-    def device_body(self, session_key=SESSION_KEY, **overrides):
+    def binding_signature(self, session_key=SESSION_KEY):
+        """What the CLI sends as `device.signature` with the default body."""
+        return self.device_body(session_key)["signature"]
+
+    def device_body(self, session_key=SESSION_KEY, client=None, **overrides):
+        """What the CLI sends as `device`, signed after the overrides, with
+        `client` (the default client when None) as the client it is sent with."""
         body = {
             "name": "Nimish's MacBook Pro",
             "keyKind": "secure_enclave",
             "publicKey": self.public_hex,
-            "signature": self.binding_signature(session_key),
+            "issuedAt": int(time.time()),
         }
         body.update(overrides)
+        if "signature" not in overrides:
+            body["signature"] = self.sign_binding(
+                session_key, body, client_body() if client is None else client
+            )
         return body
 
     def proof(
@@ -178,6 +199,26 @@ class DeviceKey:
         return f"{signing_input}.{b64url(signature)}"
 
 
+def binding_message(session_key, issued_at, key_kind, client, name):
+    """What a device key signs when the CLI opens a request, built the way the
+    CLI builds it: these lines joined with "\n". An absent client field is
+    empty text."""
+
+    def text(value):
+        return value if isinstance(value, str) else "" if value is None else str(value)
+
+    client = client if isinstance(client, dict) else {}
+    lines = [
+        "phase-webauth-device-v2",
+        session_key,
+        text(issued_at),
+        text(key_kind),
+        *(text(client.get(field)) for field in BINDING_CLIENT_FIELDS),
+        text(name),
+    ]
+    return "\n".join(lines).encode("utf-8", "surrogatepass")
+
+
 def client_body(**overrides):
     body = {
         "cliVersion": "2.5.0",
@@ -200,8 +241,11 @@ def client_body(**overrides):
     return body
 
 
-def open_body(device_key=None, session_key=SESSION_KEY, **overrides):
-    """The body of `POST webauth/v2/`, as the CLI sends it."""
+def open_body(
+    device_key=None, session_key=SESSION_KEY, device_fields=None, **overrides
+):
+    """The body of `POST webauth/v2/`, as the CLI sends it. The device, with
+    `device_fields` over its defaults, is signed for the body's own client."""
     body = {
         "publicKey": session_key,
         "requestedType": "personal",
@@ -209,9 +253,11 @@ def open_body(device_key=None, session_key=SESSION_KEY, **overrides):
         "requestedLifetime": 2592000,
         "client": client_body(),
     }
-    if device_key is not None:
-        body["device"] = device_key.device_body(session_key)
     body.update(overrides)
+    if device_key is not None and "device" not in overrides:
+        body["device"] = device_key.device_body(
+            session_key, client=body.get("client") or {}, **(device_fields or {})
+        )
     return body
 
 
