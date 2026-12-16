@@ -12,7 +12,8 @@ from django.db.migrations.loader import MigrationLoader
 from api.models import ServiceAccount, ServiceAccountToken, UserToken
 from tests.webauth_fixtures import make_member
 
-migration = importlib.import_module("api.migrations.0157_offline_access_db_default")
+MIGRATION = "0156_device_pins_and_offline_access"
+migration = importlib.import_module(f"api.migrations.{MIGRATION}")
 
 
 @pytest.mark.parametrize("model", [UserToken, ServiceAccountToken])
@@ -23,13 +24,17 @@ def test_offline_access_defaults_to_true_in_the_database(model):
     assert field.db_default is True
 
 
-def test_the_migration_adds_the_database_default_and_does_nothing_else():
-    operations = migration.Migration.operations
+def test_the_migration_adds_offline_access_with_a_database_default():
+    operations = [
+        op
+        for op in migration.Migration.operations
+        if getattr(op, "name", None) == "offline_access"
+    ]
 
-    assert [type(operation) for operation in operations] == [migrations.AlterField] * 2
-    assert sorted((op.model_name, op.name) for op in operations) == [
-        ("serviceaccounttoken", "offline_access"),
-        ("usertoken", "offline_access"),
+    assert [type(operation) for operation in operations] == [migrations.AddField] * 2
+    assert sorted(op.model_name for op in operations) == [
+        "serviceaccounttoken",
+        "usertoken",
     ]
     for operation in operations:
         assert operation.field.default is True
@@ -37,19 +42,19 @@ def test_the_migration_adds_the_database_default_and_does_nothing_else():
 
 
 @pytest.mark.django_db
-def test_the_migration_only_sets_a_column_default():
-    # A catalog-only change: no table rewrite, no row visited.
+def test_the_columns_keep_their_database_default():
+    # A constant default needs no table rewrite, and it is never dropped afterwards.
     loader = MigrationLoader(connection)
-    node = loader.graph.nodes[("api", "0157_offline_access_db_default")]
+    node = loader.graph.nodes[("api", MIGRATION)]
     statements = [
         line
         for line in loader.collect_sql([(node, False)])
-        if line.strip() and not line.startswith("--")
+        if '"offline_access"' in line and not line.startswith("--")
     ]
 
     assert statements == [
-        'ALTER TABLE "api_serviceaccounttoken" ALTER COLUMN "offline_access" SET DEFAULT true;',
-        'ALTER TABLE "api_usertoken" ALTER COLUMN "offline_access" SET DEFAULT true;',
+        'ALTER TABLE "api_serviceaccounttoken" ADD COLUMN "offline_access" boolean DEFAULT true NOT NULL;',
+        'ALTER TABLE "api_usertoken" ADD COLUMN "offline_access" boolean DEFAULT true NOT NULL;',
     ]
 
 
