@@ -536,7 +536,7 @@ describe('the CLI login approval form', () => {
       expect(text()).not.toContain('asking to sign in')
     })
 
-    test('the account and a way to sign out, for a personal access token', async () => {
+    test('the account, for a personal access token', async () => {
       await mount()
       const account = container.querySelector('[data-testid="webauth-account"]')!
       expect(account.textContent).toBe('nimish@example.com')
@@ -545,9 +545,8 @@ describe('the CLI login approval form', () => {
       // Nothing about who is signed in is left under the card
       expect(container.querySelector('[data-testid="webauth-signed-in"]')).toBeNull()
       expect(text()).not.toContain('Signed in as')
-      await click(button('Sign out'))
-      expect(onSignedOut).toHaveBeenCalledTimes(1)
-      expect(mutations.DenyWebAuthSessionOp).not.toHaveBeenCalled()
+      // Signing out is in the user menu of the top bar
+      expect(button('Sign out')).toBeUndefined()
     })
 
     test('the ways to sign in are listed Agent, service account, personal access token', async () => {

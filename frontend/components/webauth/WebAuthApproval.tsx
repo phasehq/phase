@@ -939,20 +939,7 @@ export function WebAuthApproval({
               <div className="min-h-[4.5rem]" data-testid="webauth-kind-row">
                 {kind === 'personal' && (
                   <div>
-                    <FieldLabel
-                      action={
-                        <button
-                          type="button"
-                          className={VIEW_LINK}
-                          disabled={working !== null}
-                          onClick={onSignedOut}
-                        >
-                          Sign out
-                        </button>
-                      }
-                    >
-                      Account
-                    </FieldLabel>
+                    <FieldLabel>Account</FieldLabel>
                     <div
                       data-testid="webauth-account"
                       className="flex h-10 min-w-0 items-center gap-2 rounded-md bg-zinc-100 px-3 text-sm text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800 dark:text-zinc-100"
