@@ -17,6 +17,8 @@ query GetAgents($organisationId: ID!) {
     }
     canManageMembers
     viewerWorkflowIds
+    serverSideKeyManagementEnabled
+    wrappedKeyring
     workflows {
       id
       name

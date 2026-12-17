@@ -437,6 +437,8 @@ function AgentCard({
           {agent.canMintToken && agent.workflows.length > 0 && (
             <MintAgentTokenDialog
               agentId={agent.id}
+              wrappedKeyring={agent.wrappedKeyring}
+              serverSideKeyManagementEnabled={agent.serverSideKeyManagementEnabled}
               workflows={agent.workflows}
               harnessType={agent.harnessType}
               triggerVariant="ghost"

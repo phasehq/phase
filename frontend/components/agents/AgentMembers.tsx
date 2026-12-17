@@ -1,6 +1,6 @@
 'use client'
 
-import { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { FormEvent, Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useApolloClient, useMutation, useQuery } from '@apollo/client'
 import { Popover } from '@headlessui/react'
 import clsx from 'clsx'
@@ -30,7 +30,9 @@ import {
   agentCardSurface,
   agentRowActions,
 } from '@/components/agents/AgentUI'
+import { KeyringContext } from '@/contexts/keyringContext'
 import { userHasGlobalAccess } from '@/utils/access/permissions'
+import { unwrapAgentKeyring, wrapAgentKeyring, type AgentKeyCustody } from '@/utils/crypto/agents'
 import { toastUnhandledError } from '@/utils/errors'
 
 type NamedWorkflow = { id: string; name: string }
@@ -40,6 +42,7 @@ type Member = {
   email?: string | null
   fullName?: string | null
   avatarUrl?: string | null
+  identityKey?: string | null
   role?: {
     id: string
     name?: string | null
@@ -296,6 +299,8 @@ type Assignment = { member: Member; workflowIds: string[] }
 function AddAgentMemberDialog({
   organisationId,
   agentId,
+  wrappedKeyring,
+  serverSideKeyManagementEnabled,
   workflows,
   memberships,
 }: {
@@ -303,9 +308,12 @@ function AddAgentMemberDialog({
   agentId: string
   workflows: NamedWorkflow[]
   memberships: Membership[]
-}) {
+} & AgentKeyCustody) {
   const dialogRef = useRef<DialogHandle>(null)
   const client = useApolloClient()
+  const { keyring } = useContext(KeyringContext)
+  const needsCopy = !serverSideKeyManagementEnabled
+  const noKey = needsCopy && !wrappedKeyring
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [saving, setSaving] = useState(false)
   const { data, loading: loadingMembers } = useQuery(GetOrganisationMembers, {
@@ -316,12 +324,13 @@ function AddAgentMemberDialog({
     () => new Set(memberships.map((membership) => membership.member.id)),
     [memberships]
   )
-  const eligibleMembers: Member[] = (data?.organisationMembers || []).filter(
+  const candidates: Member[] = (data?.organisationMembers || []).filter(
     (member: Member | null): member is Member =>
       !!member &&
       !existingIds.has(member.id) &&
       !userHasGlobalAccess(member.role?.permissions || '')
   )
+  const eligibleMembers = candidates.filter((member) => !needsCopy || !!member.identityKey)
   const pickedIds = new Set(assignments.map((assignment) => assignment.member.id))
   const unpicked = eligibleMembers.filter((member) => !pickedIds.has(member.id))
   const incomplete = assignments.some((assignment) => assignment.workflowIds.length === 0)
@@ -339,9 +348,21 @@ function AddAgentMemberDialog({
     setSaving(true)
     const assigned = new Set<string>()
     try {
+      if (wrappedKeyring && !keyring) throw new Error('Unlock your keyring to continue.')
+      const agentKeyring =
+        wrappedKeyring && keyring ? await unwrapAgentKeyring(wrappedKeyring, keyring) : null
       // One at a time, so a failure leaves only the unassigned rows to retry.
       for (const { member, workflowIds } of assignments) {
-        await assignMember({ variables: { agentId, memberId: member.id, workflowIds } })
+        await assignMember({
+          variables: {
+            agentId,
+            memberId: member.id,
+            workflowIds,
+            ...(agentKeyring && member.identityKey
+              ? { wrappedKeyring: await wrapAgentKeyring(agentKeyring, member.identityKey) }
+              : {}),
+          },
+        })
         assigned.add(member.id)
       }
       toast.success(
@@ -379,6 +400,14 @@ function AddAgentMemberDialog({
           Select members, then the Workflows each one can use. Tokens and runtime access are
           restricted to these Workflows.
         </p>
+
+        {noKey && (
+          <Alert variant="warning" icon size="sm">
+            <span className="text-xs">
+              You do not hold this Agent&apos;s key, so you cannot assign members to it.
+            </span>
+          </Alert>
+        )}
 
         {assignments.length > 0 && (
           <div className="space-y-2">
@@ -428,8 +457,8 @@ function AddAgentMemberDialog({
 
         <MemberPicker
           members={unpicked}
-          disabled={loadingMembers || unpicked.length === 0}
-          openOnMount={!assignments.length && unpicked.length > 0}
+          disabled={loadingMembers || unpicked.length === 0 || noKey}
+          openOnMount={!assignments.length && unpicked.length > 0 && !noKey}
           label={assignments.length ? 'Add another member' : 'Select a member'}
           onSelect={(member) =>
             setAssignments((current) => [
@@ -439,6 +468,11 @@ function AddAgentMemberDialog({
             ])
           }
         />
+        {eligibleMembers.length < candidates.length && (
+          <p className="text-xs text-neutral-500">
+            Members who have not set up their account keys cannot be assigned to this Agent.
+          </p>
+        )}
 
         <div className="flex items-center justify-between gap-4">
           <Button
@@ -453,7 +487,7 @@ function AddAgentMemberDialog({
             type="submit"
             icon={FaPlus}
             isLoading={saving}
-            disabled={!assignments.length || incomplete}
+            disabled={!assignments.length || incomplete || noKey}
           >
             {assignments.length > 1 ? `Assign ${assignments.length} members` : 'Assign member'}
           </Button>
@@ -566,6 +600,8 @@ export function useAgentGlobalAccessMembers(organisationId: string | undefined, 
 export function AgentMembers({
   organisationId,
   agentId,
+  wrappedKeyring,
+  serverSideKeyManagementEnabled,
   workflows,
   canReadMembers,
   canManageMembers,
@@ -575,7 +611,7 @@ export function AgentMembers({
   workflows: NamedWorkflow[]
   canReadMembers: boolean
   canManageMembers: boolean
-}) {
+} & AgentKeyCustody) {
   const { data, loading, error, refetch } = useQuery(GetAgentMemberships, {
     variables: { organisationId, agentId },
     skip: !canReadMembers,
@@ -617,6 +653,8 @@ export function AgentMembers({
           <AddAgentMemberDialog
             organisationId={organisationId}
             agentId={agentId}
+            wrappedKeyring={wrappedKeyring}
+            serverSideKeyManagementEnabled={serverSideKeyManagementEnabled}
             workflows={workflows}
             memberships={memberships}
           />

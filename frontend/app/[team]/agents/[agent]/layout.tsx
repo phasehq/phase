@@ -170,6 +170,8 @@ export default function AgentLayout(props: {
   const mintToken = canMintToken ? (
     <MintAgentTokenDialog
       agentId={agent.id}
+      wrappedKeyring={agent.wrappedKeyring}
+      serverSideKeyManagementEnabled={agent.serverSideKeyManagementEnabled}
       workflows={workflows.map(({ id, name }) => ({ id, name }))}
       harnessType={agent.harnessType}
       triggerVariant="primary"

@@ -167,6 +167,7 @@ export default function AgentWorkflowsPage() {
                       {canUpdateWorkflow && canReadAssets && (
                         <GrantWorkflowDialog
                           workflowId={workflow.id}
+                          agent={agent}
                           connections={grantableConnections(grants)}
                         />
                       )}
@@ -347,6 +348,7 @@ export default function AgentWorkflowsPage() {
                   {canReadAssets && (
                     <ExpiredConnections
                       workflowId={workflow.id}
+                      agent={agent}
                       expired={expiredConnections}
                       grantable={grantableConnections(grants)}
                       canGrant={canUpdateWorkflow}

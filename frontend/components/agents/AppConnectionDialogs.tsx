@@ -1,7 +1,7 @@
 'use client'
 
 import { FormEvent, ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
-import { useApolloClient, useMutation, useQuery } from '@apollo/client'
+import { type ApolloError, useApolloClient, useMutation, useQuery } from '@apollo/client'
 import { FaCheck, FaEdit, FaPlus } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 import GenericDialog from '@/components/common/GenericDialog'
@@ -19,12 +19,13 @@ import {
 } from '@/graphql/mutations/agents/manageAgentAssets.gql'
 import { HTTP_LIMITS } from '@/utils/agents/httpDefinition'
 import {
-  SSE_REQUIRED_LINE,
   defaultAppConnectionName,
+  endToEndApp,
   type AppRef,
   type EnvironmentRef,
   TOKEN_HOLDERS_LINE,
 } from '@/utils/agents/appAccess'
+import { useAgentEnvironmentKeys } from '@/hooks/useAgentKeys'
 
 const REFETCH = ['GetAgentAssets', 'GetAgentDetail', 'GetAgentMesh']
 
@@ -38,7 +39,6 @@ const readApps = (value: unknown): AppChoice[] =>
               {
                 id: app.id,
                 name: app.name,
-                sseEnabled: app.sseEnabled === true,
                 environments: (app.environments || []).filter(Boolean),
               },
             ]
@@ -73,7 +73,6 @@ export function CreateAppConnectionForm({
   const [create, { loading }] = useMutation(CreateAgentAppConnectionOp)
   const apps = readApps(data?.apps)
   const app = apps.find((candidate) => candidate.id === appId)
-  const anyEncrypted = apps.some((candidate) => candidate.sseEnabled)
   const problem = !app
     ? 'Choose an app.'
     : environmentsProblem(environmentIds) || (!name.trim() ? 'Enter a name.' : '')
@@ -118,25 +117,9 @@ export function CreateAppConnectionForm({
           value={appId}
           onChange={chooseApp}
           placeholder={appsLoading && !data ? 'Loading apps' : 'Select an app'}
-          options={apps.map((candidate) => ({
-            value: candidate.id,
-            label: candidate.sseEnabled ? (
-              candidate.name
-            ) : (
-              <span title={SSE_REQUIRED_LINE}>{candidate.name} · No server-side encryption</span>
-            ),
-            disabled: !candidate.sseEnabled,
-          }))}
+          options={apps.map((candidate) => ({ value: candidate.id, label: candidate.name }))}
           required
         />
-        {apps.some((candidate) => !candidate.sseEnabled) && (
-          <p className="text-xs text-neutral-500">{SSE_REQUIRED_LINE}</p>
-        )}
-        {!appsLoading && apps.length > 0 && !anyEncrypted && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            None of your apps has server-side encryption yet.
-          </p>
-        )}
         {!appsLoading && data && apps.length === 0 && (
           <p className="text-xs text-neutral-500">You do not have access to any apps.</p>
         )}
@@ -217,7 +200,11 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
   const [refused, setRefused] = useState(false)
   // The Apps are read once the dialog has been opened, not for every row on the page.
   const [opened, setOpened] = useState(false)
-  const [save, { loading }] = useMutation(UpdateAgentAppConnectionOp)
+  // The dialog shows a refusal itself
+  const [save, { loading }] = useMutation(UpdateAgentAppConnectionOp, {
+    context: { suppressGlobalErrorToast: true },
+  })
+  const { wrapConnectionEnvironmentKeys, wrapping } = useAgentEnvironmentKeys()
   // Every environment of the app, not only the ones covered now.
   const { data } = useQuery(GetApps, {
     variables: { organisationId: organisation?.id, appId: connection.app?.id },
@@ -254,6 +241,18 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
     setFailure('')
     if (problem || !changed) return
     try {
+      const added = environmentIds.filter(
+        (environmentId) => !opening.environmentIds.includes(environmentId)
+      )
+      const agentEnvironmentKeys =
+        added.length && organisation && connection.app && endToEndApp(connection.app)
+          ? await wrapConnectionEnvironmentKeys(
+              organisation.id,
+              connection.id,
+              connection.app.id,
+              added
+            )
+          : []
       await save({
         variables: {
           connectionId: connection.id,
@@ -261,6 +260,7 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
           ...(!sameEnvironments
             ? { environmentIds, expectedEnvironmentIds: opening.environmentIds }
             : {}),
+          ...(agentEnvironmentKeys.length ? { agentEnvironmentKeys } : {}),
         },
         refetchQueries: REFETCH,
         awaitRefetchQueries: true,
@@ -268,7 +268,16 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
       toast.success('Connection updated')
       dialogRef.current?.closeModal()
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : 'Could not save the Connection')
+      const keysMissing = (error as ApolloError)?.graphQLErrors?.some(
+        (refusal) => refusal.extensions?.code === 'environment_keys_required'
+      )
+      setFailure(
+        keysMissing
+          ? 'An Agent you are not assigned to uses this Connection, so an Owner or Admin has to add this environment.'
+          : error instanceof Error
+            ? error.message
+            : 'Could not save the Connection'
+      )
       if (!sameEnvironments) {
         setRefused(true)
         client.refetchQueries({ include: REFETCH }).catch(() => undefined)
@@ -344,7 +353,7 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
           <Button
             type="submit"
             icon={FaCheck}
-            isLoading={loading}
+            isLoading={loading || wrapping}
             disabled={!changed || !!problem}
             title={problem || (changed ? undefined : 'Nothing has changed.')}
           >

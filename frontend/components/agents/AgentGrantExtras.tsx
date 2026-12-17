@@ -37,6 +37,9 @@ import {
   describeClasses,
   formatAccessTime,
   isAppConnection,
+  type AppAccessAgent,
+  type AppRef,
+  type EnvironmentRef,
 } from '@/utils/agents/appAccess'
 
 /**
@@ -299,14 +302,22 @@ export const readExpiredConnections = (value: unknown): ExpiredConnection[] =>
 /** A quiet, collapsed note of grants that ended on their own, each with a way to grant it again. */
 export function ExpiredConnections({
   workflowId,
+  agent,
   expired,
   grantable,
   canGrant,
 }: {
   workflowId: string
+  agent: AppAccessAgent
   expired: ExpiredConnection[]
   /** Connections that can be granted now: active and not already granted. */
-  grantable: Array<{ id: string; name: string; serviceType: string }>
+  grantable: Array<{
+    id: string
+    name: string
+    serviceType: string
+    app: AppRef | null
+    environments: EnvironmentRef[]
+  }>
   canGrant: boolean
 }) {
   const id = useId()
@@ -342,6 +353,7 @@ export function ExpiredConnections({
                 {canGrant && connection && (
                   <GrantWorkflowDialog
                     workflowId={workflowId}
+                    agent={agent}
                     connections={[connection]}
                     initialConnectionId={connection.id}
                     triggerLabel="Grant again"

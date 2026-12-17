@@ -13,6 +13,8 @@ export type MeshAgentInput = {
   status: string
   lastSeenAt?: string | null
   canMintToken: boolean
+  wrappedKeyring?: string | null
+  serverSideKeyManagementEnabled?: boolean | null
 }
 
 export type MeshAuthenticationInput = {

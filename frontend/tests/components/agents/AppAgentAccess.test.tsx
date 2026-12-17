@@ -12,7 +12,6 @@ import {
   readAppAccess,
 } from '@/utils/agents/appAccess'
 
-jest.mock('@/graphql/queries/getApps.gql', () => ({ GetApps: Symbol('GetApps') }))
 jest.mock('@/graphql/queries/apps/getAppAgentAccess.gql', () => ({
   GetAppAgentAccess: Symbol('GetAppAgentAccess'),
 }))
@@ -82,12 +81,8 @@ afterEach(async () => {
 })
 
 describe('the Agents tab of an app', () => {
-  const render = async (rows: unknown[], sseEnabled = true) => {
-    ;(useQuery as jest.Mock).mockImplementation((document) =>
-      document === GetAppAgentAccess
-        ? { data: { appAgentAccess: rows }, loading: false }
-        : { data: { apps: [{ id: 'app-1', sseEnabled }] }, loading: false }
-    )
+  const render = async (rows: unknown[]) => {
+    ;(useQuery as jest.Mock).mockReturnValue({ data: { appAgentAccess: rows }, loading: false })
     await act(async () => {
       root.render(
         <Suspense fallback={null}>
@@ -103,11 +98,12 @@ describe('the Agents tab of an app', () => {
     )
 
   test('a failed read says so instead of showing no Agents', async () => {
-    ;(useQuery as jest.Mock).mockImplementation((document) =>
-      document === GetAppAgentAccess
-        ? { data: undefined, loading: false, error: new Error('Network error'), refetch: jest.fn() }
-        : { data: { apps: [{ id: 'app-1', sseEnabled: true }] }, loading: false }
-    )
+    ;(useQuery as jest.Mock).mockReturnValue({
+      data: undefined,
+      loading: false,
+      error: new Error('Network error'),
+      refetch: jest.fn(),
+    })
     await act(async () => {
       root.render(
         <Suspense fallback={null}>
@@ -179,11 +175,12 @@ describe('the Agents tab of an app', () => {
     expect(container.textContent).toContain('Grant a Workflow an App secrets Connection')
   })
 
-  test('an app without server-side encryption says Agent access needs it', async () => {
-    await render([], false)
-    expect(container.textContent).toContain(
-      "Agent access needs server-side encryption. Enable it in the app's settings."
-    )
+  test('reads only the Agent access: an app needs no server-side encryption for it', async () => {
+    await render([])
+    expect(
+      (useQuery as jest.Mock).mock.calls.every(([document]) => document === GetAppAgentAccess)
+    ).toBe(true)
+    expect(container.textContent).not.toMatch(/server-side encryption/i)
   })
 
   test('without permission it says access is restricted', async () => {

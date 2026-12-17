@@ -19,11 +19,19 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
   MintAgentTokenDialog: ({
     workflows,
     harnessType,
+    wrappedKeyring,
+    serverSideKeyManagementEnabled,
   }: {
     workflows: Array<{ id: string }>
     harnessType?: string
+    wrappedKeyring?: string | null
+    serverSideKeyManagementEnabled?: boolean | null
   }) => (
-    <button type="button">
+    <button
+      type="button"
+      data-key={wrappedKeyring}
+      data-server-keys={String(serverSideKeyManagementEnabled)}
+    >
       stub-mint-token:{workflows[0]?.id}:{harnessType}
     </button>
   ),
@@ -49,6 +57,8 @@ const model = buildMeshModel({
       status: 'ACTIVE',
       lastSeenAt: null,
       canMintToken: true,
+      wrappedKeyring: 'ph:v1:my-copy',
+      serverSideKeyManagementEnabled: false,
     },
   ],
   workflows: [
@@ -855,5 +865,15 @@ describe('AgentMesh', () => {
     expect(container.textContent).not.toContain('stub-create-agent')
     expect(container.textContent).not.toContain('stub-create-connection')
     expect(container.textContent).toContain('stub-mint-token:workflow-1:CODEX')
+  })
+
+  test("a card's token dialog is given the member's copy of the Agent's key", async () => {
+    await renderMesh()
+
+    const mint = Array.from(container.querySelectorAll('button')).find((element) =>
+      element.textContent?.startsWith('stub-mint-token')
+    )!
+    expect(mint.dataset.key).toBe('ph:v1:my-copy')
+    expect(mint.dataset.serverKeys).toBe('false')
   })
 })

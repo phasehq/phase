@@ -2,7 +2,13 @@
 
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
 import { Fragment, useContext, useEffect, useState } from 'react'
-import { OrganisationMemberType, AppType, EnvironmentType, RoleType } from '@/apollo/graphql'
+import {
+  AgentType,
+  OrganisationMemberType,
+  AppType,
+  EnvironmentType,
+  RoleType,
+} from '@/apollo/graphql'
 import { organisationContext } from '@/contexts/organisationContext'
 import { Listbox, Transition } from '@headlessui/react'
 import { FaChevronDown } from 'react-icons/fa'
@@ -21,6 +27,7 @@ import { KeyringContext } from '@/contexts/keyringContext'
 import { unwrapEnvSecretsForUser, wrapEnvSecretsForAccount } from '@/utils/crypto'
 import { userHasPermission } from '@/utils/access/permissions'
 import { updateServiceAccountHandlers } from '@/utils/crypto/service-accounts'
+import { unwrapAgentKeyring, wrapAgentKeyring } from '@/utils/crypto/agents'
 import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
 import GetApps from '@/graphql/queries/getApps.gql'
 import { GetAppEnvironments } from '@/graphql/queries/secrets/getAppEnvironments.gql'
@@ -28,6 +35,8 @@ import { GetEnvironmentKey } from '@/graphql/queries/secrets/getEnvironmentKey.g
 import UpdateMemberRole from '@/graphql/mutations/organisation/updateOrgMemberRole.gql'
 import AddMemberToApp from '@/graphql/mutations/apps/addAppMember.gql'
 import { GetRoles } from '@/graphql/queries/organisation/getRoles.gql'
+import { GetAgents } from '@/graphql/queries/agents/getAgents.gql'
+import { UpdateAgentHandlersOp } from '@/graphql/mutations/agents/manageAgents.gql'
 
 export const RoleSelector = (props: {
   member: OrganisationMemberType
@@ -62,6 +71,8 @@ export const RoleSelector = (props: {
   const [getEnvKey] = useLazyQuery(GetEnvironmentKey)
   const [updateRole] = useMutation(UpdateMemberRole)
   const [addMemberToApp] = useMutation(AddMemberToApp)
+  const [getAgents] = useLazyQuery(GetAgents)
+  const [updateAgentHandlers] = useMutation(UpdateAgentHandlersOp)
 
   // Use member.role directly if it exists, otherwise initialize useState
   const [role, setRole] = useState<RoleType | undefined | null>(member.role)
@@ -180,6 +191,30 @@ export const RoleSelector = (props: {
     }
   }
 
+  const shareAgentKeys = async () => {
+    const { data, error } = await getAgents({
+      variables: { organisationId },
+      fetchPolicy: 'network-only',
+    })
+    if (error) throw error
+    const held: AgentType[] = (data?.agents ?? []).filter(
+      (agent: AgentType | null) => agent?.wrappedKeyring
+    )
+    const copies = await Promise.allSettled(
+      held.map(async (agent) => ({
+        agentId: agent.id,
+        memberId: member.id,
+        wrappedKeyring: await wrapAgentKeyring(
+          await unwrapAgentKeyring(agent.wrappedKeyring!, keyring!),
+          member.identityKey!
+        ),
+      }))
+    )
+    const handlers = copies.flatMap((copy) => (copy.status === 'fulfilled' ? [copy.value] : []))
+    if (handlers.length > 0) await updateAgentHandlers({ variables: { organisationId, handlers } })
+    if (handlers.length < held.length) throw new Error('An Agent key could not be shared')
+  }
+
   const handleUpdateRole = async (newRole: RoleType) => {
     if (!role) return // Should not happen if rendered
 
@@ -237,6 +272,21 @@ export const RoleSelector = (props: {
       // Update Service Account handlers if the new role grants access
       if (newRoleHasServiceAccountAccess) {
         await updateServiceAccountHandlers(organisationId, keyring!)
+      }
+      if (newRoleHasGlobalAccess) {
+        // The role is updated by now
+        try {
+          await shareAgentKeys()
+        } catch {
+          toast.update(toastId, {
+            render:
+              'The role was updated, but the Agent keys could not be shared. Choose the role again to retry.',
+            type: 'warning',
+            isLoading: false,
+            autoClose: 5000,
+          })
+          return
+        }
       }
       toast.update(toastId, {
         render: 'Updated role!',

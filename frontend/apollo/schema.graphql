@@ -1872,6 +1872,7 @@ type AgentType {
   status: ApiAgentStatusChoices!
   lastSeenAt: DateTime
   detectCredentialFormats: Boolean!
+  identityKey: String!
   createdBy: OrganisationMemberType
   createdAt: DateTime!
   updatedAt: DateTime!
@@ -1882,6 +1883,8 @@ type AgentType {
   viewerWorkflowIds: [ID!]!
   tokenCount: Int!
   workflowCount: Int!
+  serverSideKeyManagementEnabled: Boolean!
+  wrappedKeyring: String
 }
 
 """An enumeration."""
@@ -2488,10 +2491,12 @@ type Mutation {
   deleteLogStream(streamId: ID!): DeleteLogStreamMutation
   testLogStreamConnection(credentialId: ID!, gzip: Boolean, organisationId: ID!, provider: String!, service: String, tags: String): TestLogStreamConnectionMutation
   retryLogStreamDelivery(deliveryEventId: ID!): RetryLogStreamDeliveryMutation
-  createAgent(defaultWorkflowName: String, harnessType: String!, name: String!, organisationId: ID!): CreateAgentMutation
+  createAgent(defaultWorkflowName: String, handlers: [AgentHandlerInput!]!, harnessType: String!, identityKey: String!, name: String!, organisationId: ID!, serverWrappedKeyring: String): CreateAgentMutation
   updateAgent(agentId: ID!, detectCredentialFormats: Boolean, harnessType: String, name: String, status: String): UpdateAgentMutation
   deleteAgent(agentId: ID!): DeleteAgentMutation
-  assignAgentMember(agentId: ID!, memberId: ID!, workflowIds: [ID!]!): AssignAgentMemberMutation
+  assignAgentMember(agentId: ID!, memberId: ID!, workflowIds: [ID!]!, wrappedKeyring: String): AssignAgentMemberMutation
+  updateAgentHandlers(handlers: [AgentHandlerInput!]!, organisationId: ID!): UpdateAgentHandlersMutation
+  enableAgentServerSideKeyManagement(agentId: ID!, serverWrappedKeyring: String!): EnableAgentServerSideKeyManagementMutation
 
   """
   Set the Workflows a member is assigned to.
@@ -2526,7 +2531,7 @@ type Mutation {
   
   Each granted Workflow is held to the new environments from its next call.
   """
-  updateAgentAppConnection(connectionId: ID!, environmentIds: [ID!], expectedEnvironmentIds: [ID!], name: String): UpdateAgentAppConnectionMutation
+  updateAgentAppConnection(agentEnvironmentKeys: [AgentEnvironmentKeyInput!], connectionId: ID!, environmentIds: [ID!], expectedEnvironmentIds: [ID!], name: String): UpdateAgentAppConnectionMutation
 
   """
   Rename a custom Connection, change its definition, replace its secret, or any of these.
@@ -2545,7 +2550,7 @@ type Mutation {
   With ``grantId`` it only changes that grant, and refuses once it is no longer
   the one in force. With ``createOnly`` it refuses if a grant is in force.
   """
-  grantAgentWorkflow(connectionId: ID!, createOnly: Boolean, expiresAt: String, grantId: ID, workflowId: ID!): GrantAgentWorkflowMutation
+  grantAgentWorkflow(connectionId: ID!, createOnly: Boolean, environmentKeys: [AgentEnvironmentKeyInput!], expiresAt: String, grantId: ID, workflowId: ID!): GrantAgentWorkflowMutation
   revokeAgentWorkflowGrant(grantId: ID!): RevokeAgentWorkflowGrantMutation
 
   """
@@ -2573,6 +2578,7 @@ type Mutation {
   """
   updateAgentSettings(defaultRequestDurationSeconds: Int, maxRequestDurationSeconds: Int, organisationId: ID!): UpdateAgentSettingsMutation
   mintAgentToken(agentId: ID!, expiresAt: String, name: String!, pinSessionId: ID, pinSessionKey: String, workflowId: ID!): MintAgentTokenMutation
+  createAgentToken(agentId: ID!, expiresAt: String, identityKey: String!, name: String!, pinSessionId: ID, pinSessionKey: String, signature: String!, tokenDigest: String!, workflowId: ID!, wrappedKeyShare: String!): CreateAgentTokenMutation
   revokeAgentToken(tokenId: ID!): RevokeAgentTokenMutation
   resolveAgentRequest(approved: Boolean!, expectedRevision: String!, requestId: ID!, resolutionNote: String): ResolveAgentRequestMutation
 
@@ -3481,6 +3487,12 @@ type CreateAgentMutation {
   defaultWorkflow: AgentWorkflowType!
 }
 
+input AgentHandlerInput {
+  agentId: ID
+  memberId: ID!
+  wrappedKeyring: String!
+}
+
 type UpdateAgentMutation {
   agent: AgentType!
 }
@@ -3491,6 +3503,14 @@ type DeleteAgentMutation {
 
 type AssignAgentMemberMutation {
   membership: AgentMembershipType!
+}
+
+type UpdateAgentHandlersMutation {
+  ok: Boolean!
+}
+
+type EnableAgentServerSideKeyManagementMutation {
+  agent: AgentType!
 }
 
 """
@@ -3552,6 +3572,14 @@ Each granted Workflow is held to the new environments from its next call.
 """
 type UpdateAgentAppConnectionMutation {
   connection: AgentConnectionType!
+}
+
+input AgentEnvironmentKeyInput {
+  agentId: ID
+  environmentId: ID!
+  identityKey: String!
+  wrappedSeed: String!
+  wrappedSalt: String!
 }
 
 """
@@ -3632,6 +3660,10 @@ type MintAgentTokenMutation {
 type MintedAgentTokenType {
   token: AgentTokenType!
   fullToken: String!
+}
+
+type CreateAgentTokenMutation {
+  token: AgentTokenType!
 }
 
 type RevokeAgentTokenMutation {

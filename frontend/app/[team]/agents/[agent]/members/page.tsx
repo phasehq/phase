@@ -16,6 +16,8 @@ export default function AgentMembersPage() {
     <AgentMembers
       organisationId={organisationId}
       agentId={agent.id}
+      wrappedKeyring={agent.wrappedKeyring}
+      serverSideKeyManagementEnabled={agent.serverSideKeyManagementEnabled}
       workflows={workflows.map(({ id, name }) => ({ id, name }))}
       canReadMembers={canReadMembers}
       canManageMembers={agent.canManageMembers}

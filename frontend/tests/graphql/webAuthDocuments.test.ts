@@ -130,6 +130,26 @@ describe('pinning a new token to the device behind a request', () => {
     expect(mint).toMatch(/pinSessionKey: \$pinSessionKey/)
     expect(mint).not.toMatch(/offlineAccess/)
   })
+
+  test('an Agent token made in the browser takes the pin, and sends its digest but never the token', () => {
+    const mutations = read('mutations', 'agents', 'manageAgents.gql')
+    const create = flat(
+      mutations.slice(
+        mutations.indexOf('mutation CreateAgentTokenOp'),
+        mutations.indexOf('mutation RevokeAgentTokenOp')
+      )
+    )
+    expect(create).toMatch(/\$pinSessionId: ID(?!!)/)
+    expect(create).toMatch(/\$pinSessionKey: String(?!!)/)
+    expect(create).toContain('pinSessionId: $pinSessionId')
+    expect(create).toContain('pinSessionKey: $pinSessionKey')
+    expect(create).not.toMatch(/offlineAccess/)
+    for (const sent of ['tokenDigest', 'identityKey', 'wrappedKeyShare', 'signature'])
+      expect(create).toContain(`$${sent}: String!`)
+    expect(create).not.toMatch(/\$token\b|fullToken|wrapKey/)
+    // The id of the token it made, so a failed login can remove it
+    expect(selection(create, 'token')).toEqual(['id'])
+  })
 })
 
 describe('the token lists', () => {

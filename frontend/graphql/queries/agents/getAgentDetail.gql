@@ -20,6 +20,9 @@ query GetAgentDetail($organisationId: ID!, $agentId: ID!, $includeRequests: Bool
     }
     canManageMembers
     workflowCount
+    identityKey
+    serverSideKeyManagementEnabled
+    wrappedKeyring
     tokens {
       id
       name
