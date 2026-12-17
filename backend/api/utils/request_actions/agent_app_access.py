@@ -34,7 +34,6 @@ from api.utils.agent_app_access import (
     connection_name,
     released_classes,
     require_member_can_release,
-    require_sse,
     resolve_app,
     resolve_environments,
     reusable_connection,
@@ -55,6 +54,7 @@ from .agent_connections import (
     _MAX_DISPLAY_NAME_LENGTH,
     _WITHHELD_OVERRIDE,
     _connection_errors,
+    _environment_keys,
     _granted_access,
     _may_read_connections,
     _members,
@@ -225,12 +225,10 @@ class AppAccess(ActionHandler):
         if not isinstance(action["access"], str) or action["access"] not in ACCESS_LEVELS:
             raise ActionError("action.access must be read or read_write.")
         try:
-            app = require_sse(
-                resolve_app(
-                    request.organisation_id,
-                    app_id=action.get("appId"),
-                    app_name=action.get("appName"),
-                )
+            app = resolve_app(
+                request.organisation_id,
+                app_id=action.get("appId"),
+                app_name=action.get("appName"),
             )
             environments = resolve_environments(
                 app,
@@ -438,6 +436,7 @@ class AppAccess(ActionHandler):
     def apply(self, request, action, member, inputs):
         _require(member, "read")
         seconds, expires_at, inputs = _granted_access(request, inputs)
+        environment_keys = _environment_keys(inputs)
         unknown = sorted(set(inputs) - {"writeDurationSeconds"})
         if unknown:
             raise ActionError(f"inputs.{unknown[0]} is not accepted for this action.")
@@ -508,6 +507,7 @@ class AppAccess(ActionHandler):
                 member,
                 expires_at=expires_at,
                 extend=True,
+                environment_keys=environment_keys,
             )
         applied = {
             **action,

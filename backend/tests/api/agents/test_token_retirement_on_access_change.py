@@ -30,6 +30,8 @@ from backend.graphene.agents.mutations import (
 from backend.graphene.mutations.access import UpdateCustomRoleMutation
 from backend.graphene.mutations.organisation import UpdateOrganisationMemberRole
 
+from .agent_keys import new_agent_keys
+
 
 AGENT_PERMISSIONS = {
     "permissions": {"Agents": ["create", "read", "update"]},
@@ -169,6 +171,7 @@ def setup(db):
         organisation_id=organisation.id,
         name="Retirement Agent",
         harness_type=Agent.CODEX,
+        **new_agent_keys(owner),
     )
     return SimpleNamespace(
         organisation=organisation,

@@ -2232,11 +2232,11 @@ class Agent(models.Model):
     detect_credential_formats = models.BooleanField(default=False)
     # Ed25519 public key. The Agent is the cryptographic principal: every
     # Workflow's tokens carry shares of this one key, so Workflow isolation is
-    # enforced by the server, not by keys. The keyring is server-managed, as for
-    # service accounts with server-side key management.
+    # enforced by the server, not by keys. The server holds the keyring only
+    # with server-side key management; members hold theirs in AgentHandler.
     identity_key = models.CharField(max_length=256)
-    server_wrapped_keyring = models.TextField(null=True)
-    server_wrapped_recovery = models.TextField(null=True)
+    server_wrapped_keyring = models.TextField(null=True, blank=True)
+    server_wrapped_recovery = models.TextField(null=True, blank=True)
     created_by = models.ForeignKey(
         OrganisationMember,
         on_delete=models.SET_NULL,
@@ -2275,6 +2275,8 @@ class Agent(models.Model):
         end_connection_access(
             AgentWorkflowGrant.objects.filter(workflow__agent=self), ended_at=now
         )
+        self.handlers.all().delete()
+        self.environment_keys.all().delete()
         self.deleted_at = now
         self.status = self.DISABLED
         self.server_wrapped_keyring = None
@@ -2424,7 +2426,10 @@ class AgentMembership(models.Model):
 
     @transaction.atomic
     def delete(self, *args, **kwargs):
-        from api.utils.agents import retire_member_agent_authentication
+        from api.utils.agents import (
+            drop_unreachable_agent_handlers,
+            retire_member_agent_authentication,
+        )
 
         now = timezone.now()
         self.workflow_memberships.filter(deleted_at__isnull=True).update(
@@ -2438,6 +2443,7 @@ class AgentMembership(models.Model):
             agent_id=self.agent_id,
             retired_at=now,
         )
+        drop_unreachable_agent_handlers(self.member_id, self.agent_id)
 
     class Meta:
         constraints = [
@@ -2541,6 +2547,26 @@ class AgentWorkflowMembership(models.Model):
                 fields=["agent_membership", "deleted_at"],
                 name="workflow_member_active_idx",
             ),
+        ]
+
+
+class AgentHandler(models.Model):
+    """One member's copy of an Agent's keyring, sealed to that member's key."""
+
+    id = models.TextField(default=uuid4, primary_key=True, editable=False)
+    agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="handlers")
+    member = models.ForeignKey(
+        OrganisationMember, on_delete=models.CASCADE, related_name="agent_handlers"
+    )
+    wrapped_keyring = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "member"], name="unique_agent_handler"
+            )
         ]
 
 
@@ -2824,6 +2850,33 @@ class AgentConnectionKeyCopy(models.Model):
                 condition=models.Q(member__isnull=False),
                 name="unique_agent_connection_member_key_copy",
             ),
+        ]
+
+
+class AgentEnvironmentKey(models.Model):
+    """An environment's seed and salt, sealed to an Agent's key."""
+
+    id = models.TextField(default=uuid4, primary_key=True, editable=False)
+    agent = models.ForeignKey(
+        Agent, on_delete=models.CASCADE, related_name="environment_keys"
+    )
+    environment = models.ForeignKey(
+        Environment, on_delete=models.CASCADE, related_name="agent_keys"
+    )
+    identity_key = models.CharField(max_length=256)
+    wrapped_seed = models.CharField(max_length=256)
+    wrapped_salt = models.CharField(max_length=256)
+    created_by = models.ForeignKey(
+        OrganisationMember, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "environment"], name="unique_agent_environment_key"
+            )
         ]
 
 

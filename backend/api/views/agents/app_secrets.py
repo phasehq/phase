@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.auth import SecretsAPIAuthentication
-from api.models import AgentEvent, App, Environment, Secret
+from api.models import AgentEnvironmentKey, AgentEvent, App, Environment, Secret
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.agent_app_access import (
@@ -63,6 +63,7 @@ _DYNAMIC_PARAMETERS = ("dynamic", "include_dynamic", "lease", "lease_ttl")
 _REFERENCE_BODY = re.compile(r"\$\{([^{}]+)\}")
 # Every later read of the environment looks each reference up.
 MAX_REFERENCES_PER_VALUE = 100
+_SECRET_TYPES = tuple(name for name, _ in Secret.SECRET_TYPE_CHOICES)
 
 
 class AgentSecretsRefusal(Exception):
@@ -263,6 +264,13 @@ def refuse_agent_config_of_a_secret(request, secrets, read_types, locked_types):
             _refuse_config_of_a_secret(request._agent_secrets_call)
 
 
+def _has_unknown_type(request):
+    return any(
+        "type" in secret and secret["type"] not in _SECRET_TYPES
+        for secret in _body_secrets(request)
+    )
+
+
 def _holds_too_many_references(request):
     return any(
         len(set(_REFERENCE_BODY.findall(secret["value"]))) > MAX_REFERENCES_PER_VALUE
@@ -320,10 +328,33 @@ def _refers_outside_readable(request, workflow, environment):
     return False
 
 
-def authorize_agent_secrets_call(request):
-    """Decide a call to the public secrets API made with an Agent token.
+def _require_environment_key(agent, environment, call):
+    label = _environment_label(environment)
+    if environment.app.sse_enabled:
+        message = (
+            f"The secrets of {label} are server-side encrypted, so they are read "
+            "and written through the public secrets API."
+        )
+    elif AgentEnvironmentKey.objects.filter(
+        agent=agent, environment=environment
+    ).exists():
+        return
+    else:
+        message = (
+            f"This Agent has no copy of the key for the secrets of {label}. A "
+            "member can give it one by granting this access again in the Console."
+        )
+    call["refused"] = True
+    raise AgentSecretsRefusal(
+        status.HTTP_409_CONFLICT, "agent_environment_key_missing", message
+    )
+
+
+def authorize_agent_secrets_call(request, *, end_to_end=False):
+    """Decide a call to a secrets API made with an Agent token.
 
     Allowed only under an active grant covering the environment, whose policy lets the class through.
+    ``end_to_end`` is the API that serves ciphertext.
     """
 
     auth = request.auth
@@ -336,7 +367,10 @@ def authorize_agent_secrets_call(request):
             "method_not_allowed",
             f"{request.method} is not supported here.",
         )
-    if any(name in request.GET for name in _DYNAMIC_PARAMETERS):
+    if any(
+        name in request.GET or (end_to_end and name in request.headers)
+        for name in _DYNAMIC_PARAMETERS
+    ):
         refuse_agent_dynamic_secrets(request)
     if (
         request.GET.get("secret_id")
@@ -371,7 +405,7 @@ def authorize_agent_secrets_call(request):
             "exists in this organisation.",
         )
     call["environment"] = environment
-    if not environment.app.sse_enabled:
+    if not end_to_end and not environment.app.sse_enabled:
         raise AgentSecretsRefusal(
             status.HTTP_409_CONFLICT, "sse_required", SSE_REQUIRED_MESSAGE
         )
@@ -416,6 +450,8 @@ def authorize_agent_secrets_call(request):
             connectionName=connection.name,
             **{"class": access_class},
         )
+    if end_to_end:
+        _require_environment_key(auth["agent"], environment, call)
     if access_class in ("create", "update") and _body_has_override(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
@@ -423,9 +459,21 @@ def authorize_agent_secrets_call(request):
             "agent_override_unsupported",
             "Personal overrides belong to members; an Agent cannot set one.",
         )
+    if (
+        end_to_end
+        and access_class in ("create", "update")
+        and _has_unknown_type(request)
+    ):
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_secret_type",
+            f"A secret's type must be exactly one of: {', '.join(_SECRET_TYPES)}.",
+        )
     if access_class == "update" and _makes_config_of_a_secret(request, environment):
         _refuse_config_of_a_secret(call)
-    if access_class in ("create", "update") and _holds_too_many_references(request):
+    reads_values = not end_to_end and access_class in ("create", "update")
+    if reads_values and _holds_too_many_references(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
             status.HTTP_400_BAD_REQUEST,
@@ -433,7 +481,7 @@ def authorize_agent_secrets_call(request):
             f"A value can hold at most {MAX_REFERENCES_PER_VALUE} different "
             "secret references.",
         )
-    if access_class in ("create", "update") and _refers_outside_readable(
+    if reads_values and _refers_outside_readable(
         request, auth["workflow"], environment
     ):
         call["refused"] = True
@@ -539,7 +587,10 @@ class AgentAppAccessView(AgentSecretsMixin, APIView):
         return Response(
             {
                 "schema_version": SCHEMA_VERSION,
-                "apps": app_access_entries(workflow, now),
+                "agent_key": {
+                    "wrapped_key_share": request.auth["agent_token"].wrapped_key_share
+                },
+                "apps": app_access_entries(workflow, now, keys=True),
                 "expired": expired_app_access(workflow, now),
             }
         )

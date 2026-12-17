@@ -53,6 +53,7 @@ from .agent_connections import (
     _app_asset,
     _connection_name,
     _connection_errors,
+    _environment_keys,
     _environments_added,
     _grant_changed,
     _granted,
@@ -512,6 +513,9 @@ class RenewAccess(ActionHandler):
     def apply(self, request, action, member, inputs):
         _require(member, "read")
         seconds, expires_at, inputs = _granted_access(request, inputs)
+        environment_keys = (
+            _environment_keys(inputs) if is_app_service(request.service_type) else None
+        )
         _inputs(inputs)
         try:
             connection = lock_grantable_connection(
@@ -554,6 +558,7 @@ class RenewAccess(ActionHandler):
                 member,
                 expires_at=expires_at,
                 extend=True,
+                environment_keys=environment_keys,
             )
         _refresh_after_commit(request.workflow_id)
         request.grant = grant

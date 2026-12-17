@@ -1,4 +1,5 @@
-"""Agent tokens retired while other members change access at the same time.
+"""Agent tokens retired, and key copies given or relied on, while other
+members change access at the same time.
 
 Each side runs in its own thread and database connection, and is held by a stub
 at the point where the other side has to wait for it.
@@ -14,11 +15,17 @@ from django.db import connections
 from django.test import RequestFactory
 from graphql import GraphQLError
 
+import api.utils.agent_app_access as agent_app_access
 import api.utils.agent_runtime as agent_runtime
+import backend.graphene.agents.mutations as agent_mutations
 from api.models import (
     Agent,
+    AgentEnvironmentKey,
+    AgentHandler,
+    AgentMembership,
     AgentToken,
     AgentWorkflow,
+    AgentWorkflowGrant,
     CustomUser,
     Organisation,
     OrganisationMember,
@@ -27,9 +34,22 @@ from api.models import (
 from backend.graphene.agents.mutations import (
     CreateAgentMutation,
     CreateAgentWorkflowMutation,
+    DeleteAgentMutation,
+    GrantAgentWorkflowMutation,
     MintAgentTokenMutation,
+    RemoveAgentMemberMutation,
+    RevokeAgentWorkflowGrantMutation,
+    UpdateAgentHandlersMutation,
 )
 from backend.graphene.mutations.organisation import UpdateOrganisationMemberRole
+
+from .agent_keys import (
+    e2e_app,
+    environment_key,
+    give_environment_key,
+    new_agent_keys,
+)
+from .app_secrets import app_connection
 
 
 AGENT_PERMISSIONS = {
@@ -145,6 +165,7 @@ def space(transactional_db):
         organisation_id=organisation.id,
         name="Concurrent Agent",
         harness_type=Agent.CODEX,
+        **new_agent_keys(owner),
     )
     second = CreateAgentWorkflowMutation.mutate(
         None, _info(owner), agent_id=created.agent.id, name="Second"
@@ -204,3 +225,162 @@ def test_a_demotion_and_a_member_removal_at_once_both_complete(space, monkeypatc
             id__in=[workflow.id for workflow in space.workflows]
         )
     )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_demotion_and_an_agent_deletion_at_once_both_complete(space, monkeypatch):
+    """Both remove the demoted Admin's copy of the Agent's key, and both lock
+    the Agent's Workflows first."""
+
+    agent = space.workflows[0].agent
+    AgentHandler.objects.create(
+        agent=agent, member=space.admin, wrapped_keyring="ph:v1:" + "ab" * 32 + ":copy"
+    )
+    _mint(space.admin, space.workflows[0], name="laptop")
+    holding, release = threading.Event(), threading.Event()
+    real_move = agent_runtime.move_config_generation
+
+    def held_after_the_first_lock(workflow_ids):
+        real_move(workflow_ids)
+        if threading.current_thread() is deletion and not holding.is_set():
+            holding.set()
+            release.wait(15)
+
+    monkeypatch.setattr(
+        agent_runtime, "move_config_generation", held_after_the_first_lock
+    )
+    deletion = _Side(
+        lambda: DeleteAgentMutation.mutate(None, _info(space.owner), agent_id=agent.id)
+    )
+    demotion = _Side(_demote(space.owner, space.admin, space.developer_role))
+
+    deletion.start()
+    assert holding.wait(15), deletion.outcome
+    demotion.start()
+    waited = _waits_on_a_lock(demotion)
+    release.set()
+    deletion.join(30)
+    demotion.join(30)
+
+    assert waited, demotion.outcome
+    assert deletion.outcome == "done", deletion.outcome
+    assert demotion.outcome == "done", demotion.outcome
+    assert not AgentHandler.objects.filter(agent=agent).exists()
+    assert not _live_tokens(space.admin).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_member_removed_while_given_a_copy_of_the_key_keeps_none(space, monkeypatch):
+    agent = space.workflows[0].agent
+    developer = _member(space.organisation, space.developer_role, "developer")
+    membership = AgentMembership.objects.create(agent=agent, member=developer)
+    holding, release = threading.Event(), threading.Event()
+    real_members = agent_mutations._handler_members
+
+    def held_after_the_membership_is_read(*arguments):
+        members = real_members(*arguments)
+        if threading.current_thread() is giving:
+            holding.set()
+            release.wait(15)
+        return members
+
+    monkeypatch.setattr(
+        agent_mutations, "_handler_members", held_after_the_membership_is_read
+    )
+    giving = _Side(
+        lambda: UpdateAgentHandlersMutation.mutate(
+            None,
+            _info(space.owner),
+            organisation_id=space.organisation.id,
+            handlers=[
+                SimpleNamespace(
+                    agent_id=agent.id,
+                    member_id=developer.id,
+                    wrapped_keyring="ph:v1:" + "ab" * 32 + ":copy",
+                )
+            ],
+        )
+    )
+    removal = _Side(
+        lambda: RemoveAgentMemberMutation.mutate(
+            None, _info(space.owner), membership_id=membership.id
+        )
+    )
+
+    giving.start()
+    assert holding.wait(15), giving.outcome
+    removal.start()
+    waited = _waits_on_a_lock(removal)
+    release.set()
+    giving.join(30)
+    removal.join(30)
+
+    assert waited, removal.outcome
+    assert giving.outcome == "done", giving.outcome
+    assert removal.outcome == "done", removal.outcome
+    assert not AgentHandler.objects.filter(agent=agent, member=developer).exists()
+
+
+def _grant(member, workflow, connection, **options):
+    return GrantAgentWorkflowMutation.mutate(
+        None,
+        _info(member),
+        workflow_id=workflow.id,
+        connection_id=connection.id,
+        **options,
+    ).grant
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_grant_keeps_the_key_copy_it_relies_on_from_an_ending_grant(space, monkeypatch):
+    """One Workflow is granted an environment whose key its Agent already
+    holds, while the grant that key was stored for is revoked."""
+
+    first, second = space.workflows
+    agent = first.agent
+    app, [environment] = e2e_app(space, environments=["Development"])
+    give_environment_key(space.owner, environment)
+    held, wanted = (app_connection(space, [environment], app=app) for _ in range(2))
+    ending = _grant(
+        space.owner,
+        first,
+        held,
+        environment_keys=[environment_key(environment, agent)],
+    )
+    holding, release = threading.Event(), threading.Event()
+    real_require = agent_app_access.require_agent_environment_keys
+
+    def held_after_the_copy_is_found(*arguments):
+        real_require(*arguments)
+        if threading.current_thread() is granting:
+            holding.set()
+            release.wait(15)
+
+    monkeypatch.setattr(
+        agent_app_access, "require_agent_environment_keys", held_after_the_copy_is_found
+    )
+    granting = _Side(lambda: _grant(space.owner, second, wanted))
+    revoking = _Side(
+        lambda: RevokeAgentWorkflowGrantMutation.mutate(
+            None, _info(space.owner), grant_id=ending.id
+        )
+    )
+
+    granting.start()
+    assert holding.wait(15), granting.outcome
+    revoking.start()
+    waited = _waits_on_a_lock(revoking)
+    release.set()
+    granting.join(30)
+    revoking.join(30)
+
+    assert waited, revoking.outcome
+    assert granting.outcome == "done", granting.outcome
+    assert revoking.outcome == "done", revoking.outcome
+    assert AgentWorkflowGrant.objects.active().filter(
+        workflow=second, connection=wanted
+    ).exists()
+    assert not AgentWorkflowGrant.objects.active().filter(workflow=first).exists()
+    assert AgentEnvironmentKey.objects.filter(
+        agent=agent, environment=environment
+    ).exists()

@@ -2,7 +2,16 @@
 
 from datetime import datetime, timedelta, timezone as dt_timezone
 
-from django.db.models import Case, IntegerField, Prefetch, Q, Value, When
+from django.db.models import (
+    Case,
+    IntegerField,
+    OuterRef,
+    Prefetch,
+    Q,
+    Subquery,
+    Value,
+    When,
+)
 from django.utils import timezone
 from graphql import GraphQLError
 
@@ -10,6 +19,7 @@ from api.models import (
     Agent,
     AgentConnection,
     AgentEvent,
+    AgentHandler,
     AgentMembership,
     AgentOrganisationSettings,
     AgentRequest,
@@ -118,6 +128,13 @@ def resolve_agents(root, info, organisation_id, agent_id=None):
     queryset = (
         Agent.objects.select_related("organisation", "created_by__user")
         .filter(organisation=organisation, deleted_at__isnull=True)
+        .annotate(
+            viewer_wrapped_keyring=Subquery(
+                AgentHandler.objects.filter(
+                    agent=OuterRef("pk"), member=member
+                ).values("wrapped_keyring")[:1]
+            )
+        )
         .order_by("name", "id")
     )
     if agent_id:

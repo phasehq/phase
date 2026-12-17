@@ -7,6 +7,7 @@ from api.models import (
     Agent,
     AgentConnection,
     AgentEvent,
+    AgentHandler,
     AgentMembership,
     AgentRequest,
     AgentRequestReviewer,
@@ -307,6 +308,9 @@ class AgentType(DjangoObjectType):
     viewer_workflow_ids = graphene.List(graphene.NonNull(graphene.ID), required=True)
     token_count = graphene.Int(required=True)
     workflow_count = graphene.Int(required=True)
+    server_side_key_management_enabled = graphene.Boolean(required=True)
+    # The viewer's own copy of the Agent's keyring; null when they hold none.
+    wrapped_keyring = graphene.String()
 
     class Meta:
         model = Agent
@@ -318,6 +322,7 @@ class AgentType(DjangoObjectType):
             "status",
             "last_seen_at",
             "detect_credential_formats",
+            "identity_key",
             "created_at",
             "updated_at",
             "workflows",
@@ -397,6 +402,21 @@ class AgentType(DjangoObjectType):
             workflow_id__in=_viewer_workflow_ids(self, member),
             workflow__deleted_at__isnull=True,
         ).count()
+
+    def resolve_server_side_key_management_enabled(self, info):
+        return bool(self.server_wrapped_keyring)
+
+    def resolve_wrapped_keyring(self, info):
+        member = _member_for(info, self.organisation)
+        if member is None:
+            return None
+        if hasattr(self, "viewer_wrapped_keyring"):
+            return self.viewer_wrapped_keyring
+        return (
+            AgentHandler.objects.filter(agent=self, member=member)
+            .values_list("wrapped_keyring", flat=True)
+            .first()
+        )
 
 
 class AgentConnectionAppType(graphene.ObjectType):

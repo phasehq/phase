@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone as datetime_timezone
 import hmac
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from api.models import (
     Agent,
     AgentConnection,
     AgentEvent,
+    AgentHandler,
     AgentMembership,
     AgentOrganisationSettings,
     AgentRequest,
@@ -51,13 +53,13 @@ from api.utils.agent_app_access import (
     DEFAULT_POLICY as DEFAULT_APP_POLICY,
     MAX_ENVIRONMENTS,
     AppAccessError,
+    change_connection_environments,
     check_app_connection,
     connection_environments,
     environments_seen_by,
     released_classes,
     require_member_can_release,
     require_member_can_release_grant,
-    require_sse,
     resolve_app,
     resolve_environments,
     set_connection_environments,
@@ -101,6 +103,7 @@ from api.utils.audit_logging import (
     get_actor_info_from_graphql,
     log_audit_event,
 )
+from api.utils.crypto import ed25519_pk_to_kx, validate_encrypted_string
 from api.utils.request_actions import CREDENTIAL_TEXT, ActionError, action_handler
 from api.utils.request_actions.agent_grants import AllowCall
 from api.utils.request_actions.agent_workflows import (
@@ -108,6 +111,7 @@ from api.utils.request_actions.agent_workflows import (
     validate_workflow_context,
 )
 from api.utils.rest import get_resolver_request_meta
+from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 from backend.graphene.mutations.webauth import session_for_pin
 from backend.graphene.agents.common import (
     organisation_for,
@@ -363,25 +367,120 @@ def _locked_custom_connection(connection_id):
         raise GraphQLError("Agent Connection not found") from exc
 
 
+class AgentHandlerInput(graphene.InputObjectType):
+    agent_id = graphene.ID()
+    member_id = graphene.ID(required=True)
+    wrapped_keyring = graphene.String(required=True)
+
+
+class AgentEnvironmentKeyInput(graphene.InputObjectType):
+    agent_id = graphene.ID()
+    environment_id = graphene.ID(required=True)
+    identity_key = graphene.String(required=True)
+    wrapped_seed = graphene.String(required=True)
+    wrapped_salt = graphene.String(required=True)
+
+
+_ED25519_PUBLIC_KEY = re.compile(r"[0-9a-f]{64}")
+_MAX_WRAPPED_KEYRING_LENGTH = 1024
+_HANDLER_NOT_ALLOWED = (
+    "A copy of an Agent's key can go only to a member with access to the "
+    "Agent who has set up their account keys"
+)
+_KEY_NOT_HELD = "You can give a copy of an Agent's key only if you hold it yourself"
+_SERVER_KEYS_NOT_ALLOWED = (
+    "Only an Owner or Admin can turn on server-side key management"
+)
+
+
+def _agent_identity_key(value):
+    try:
+        if _ED25519_PUBLIC_KEY.fullmatch(value):
+            ed25519_pk_to_kx(value)
+            return value
+    except (TypeError, ValueError, RuntimeError):
+        pass
+    raise GraphQLError("identityKey must be an Ed25519 public key in lower-case hex")
+
+
+def _wrapped_keyring(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > _MAX_WRAPPED_KEYRING_LENGTH
+        or not validate_encrypted_string(value)
+    ):
+        raise GraphQLError("wrappedKeyring must be a keyring sealed to its member")
+    return value
+
+
+def _server_keyring(value, identity_key):
+    try:
+        if len(value) <= _MAX_WRAPPED_KEYRING_LENGTH:
+            unwrap_server_managed_sa_keyring(value, identity_key)
+            return value
+    except ValueError:
+        pass
+    raise GraphQLError("serverWrappedKeyring does not hold this Agent's key")
+
+
+def _handler_members(organisation, member_ids):
+    return {
+        str(member.id): member
+        for member in OrganisationMember.objects.select_related("role").filter(
+            id__in=member_ids, organisation=organisation, deleted_at__isnull=True
+        )
+        if member.identity_key
+    }
+
+
+def _new_agent_handlers(organisation, actor, handlers):
+    member_ids = [str(handler.member_id) for handler in handlers]
+    if str(actor.id) not in member_ids:
+        raise GraphQLError("Your own copy of the Agent's key is missing")
+    if len(member_ids) != len(set(member_ids)):
+        raise GraphQLError("A member is listed twice")
+    members = _handler_members(organisation, member_ids)
+    copies = []
+    for handler in handlers:
+        member = members.get(str(handler.member_id))
+        if member is None or not (
+            str(member.id) == str(actor.id) or role_has_global_access(member.role)
+        ):
+            raise GraphQLError(_HANDLER_NOT_ALLOWED)
+        copies.append((member, _wrapped_keyring(handler.wrapped_keyring)))
+    return copies
+
+
 class CreateAgentMutation(graphene.Mutation):
     class Arguments:
         organisation_id = graphene.ID(required=True)
         name = graphene.String(required=True)
         harness_type = graphene.String(required=True)
         default_workflow_name = graphene.String()
+        identity_key = graphene.String(required=True)
+        handlers = graphene.List(graphene.NonNull(AgentHandlerInput), required=True)
+        server_wrapped_keyring = graphene.String()
 
     agent = graphene.Field(AgentType, required=True)
     default_workflow = graphene.Field(AgentWorkflowType, required=True)
 
     @classmethod
-    def mutate(cls, root, info, organisation_id, name, harness_type,
-               default_workflow_name="Default"):
+    def mutate(cls, root, info, organisation_id, name, harness_type, identity_key,
+               handlers, default_workflow_name="Default",
+               server_wrapped_keyring=None):
         organisation, member = organisation_for(
             info, organisation_id, "create", "Agents"
         )
         harness_type = str(harness_type).lower()
         if harness_type not in dict(Agent.HARNESS_CHOICES):
             raise GraphQLError("Unsupported Agent harness type")
+        identity_key = _agent_identity_key(identity_key)
+        copies = _new_agent_handlers(organisation, member, handlers)
+        if server_wrapped_keyring is not None:
+            if not role_has_global_access(member.role):
+                raise GraphQLError(_SERVER_KEYS_NOT_ALLOWED)
+            _server_keyring(server_wrapped_keyring, identity_key)
         try:
             with transaction.atomic():
                 agent, workflow = create_agent_with_default_workflow(
@@ -392,11 +491,24 @@ class CreateAgentMutation(graphene.Mutation):
                     default_workflow_name=_text(
                         default_workflow_name or "Default", "defaultWorkflowName"
                     ),
+                    identity_key=identity_key,
+                    server_wrapped_keyring=server_wrapped_keyring,
+                    handlers=copies,
                 )
         except AgentPlanLimitReached as exc:
             raise GraphQLError(str(exc)) from exc
-        _audit(info, organisation, AuditEvent.CREATE, AuditEvent.AGENT,
-               agent, f"Created Agent '{agent.name}'", name=agent.name)
+        _audit(
+            info,
+            organisation,
+            AuditEvent.CREATE,
+            AuditEvent.AGENT,
+            agent,
+            f"Created Agent '{agent.name}'",
+            new_values=(
+                {"server_side_key_management": True} if server_wrapped_keyring else None
+            ),
+            name=agent.name,
+        )
         return cls(agent=agent, default_workflow=workflow)
 
 
@@ -725,11 +837,12 @@ class AssignAgentMemberMutation(graphene.Mutation):
         agent_id = graphene.ID(required=True)
         member_id = graphene.ID(required=True)
         workflow_ids = graphene.List(graphene.NonNull(graphene.ID), required=True)
+        wrapped_keyring = graphene.String()
 
     membership = graphene.Field(AgentMembershipType, required=True)
 
     @classmethod
-    def mutate(cls, root, info, agent_id, member_id, workflow_ids):
+    def mutate(cls, root, info, agent_id, member_id, workflow_ids, wrapped_keyring=None):
         with transaction.atomic():
             try:
                 agent = Agent.objects.select_for_update().select_related(
@@ -741,6 +854,17 @@ class AssignAgentMemberMutation(graphene.Mutation):
             require_agent(actor, agent, "update")
             require_role(actor, "create", "AgentMemberships")
             target = _membership_target(agent.organisation, member_id)
+            if wrapped_keyring is not None:
+                if not target.identity_key:
+                    raise GraphQLError(_HANDLER_NOT_ALLOWED)
+                if not AgentHandler.objects.filter(agent=agent, member=actor).exists():
+                    raise GraphQLError(_KEY_NOT_HELD)
+                wrapped_keyring = _wrapped_keyring(wrapped_keyring)
+            elif not agent.server_wrapped_keyring:
+                raise GraphQLError(
+                    "This member needs their own copy of the Agent's key, which "
+                    "only a member who holds the key can give"
+                )
             workflows = _membership_workflows(
                 agent, workflow_ids, actor, lock=True
             )
@@ -765,6 +889,12 @@ class AssignAgentMemberMutation(graphene.Mutation):
                 membership.assigned_by = actor
             _clean_save(membership)
             _set_membership_workflows(membership, workflows, actor)
+            if wrapped_keyring is not None:
+                AgentHandler.objects.update_or_create(
+                    agent=agent,
+                    member=target,
+                    defaults={"wrapped_keyring": wrapped_keyring},
+                )
         _audit(
             info,
             agent.organisation,
@@ -777,6 +907,123 @@ class AssignAgentMemberMutation(graphene.Mutation):
             workflow_ids=[str(workflow.id) for workflow in workflows],
         )
         return cls(membership=membership)
+
+
+class UpdateAgentHandlersMutation(graphene.Mutation):
+    class Arguments:
+        organisation_id = graphene.ID(required=True)
+        handlers = graphene.List(graphene.NonNull(AgentHandlerInput), required=True)
+
+    ok = graphene.Boolean(required=True)
+
+    @classmethod
+    def mutate(cls, root, info, organisation_id, handlers):
+        actor = organisation_member(info, organisation_id)
+        require_role(actor, "create", "AgentMemberships")
+        pairs = [
+            (str(handler.agent_id or ""), str(handler.member_id))
+            for handler in handlers
+        ]
+        agent_ids = {agent_id for agent_id, _ in pairs}
+        member_ids = {member_id for _, member_id in pairs}
+        if "" in agent_ids:
+            raise GraphQLError("Each copy must name its Agent")
+        if len(pairs) != len(set(pairs)):
+            raise GraphQLError("A member is listed twice")
+        copies = [_wrapped_keyring(handler.wrapped_keyring) for handler in handlers]
+        with transaction.atomic():
+            agents = {
+                str(agent.id): agent
+                for agent in Agent.objects.filter(
+                    id__in=agent_ids,
+                    organisation=actor.organisation,
+                    deleted_at__isnull=True,
+                    handlers__member=actor,
+                )
+            }
+            if set(agents) != agent_ids:
+                raise GraphQLError(_KEY_NOT_HELD)
+            for agent in agents.values():
+                require_agent(actor, agent, "update")
+            # Locked as removing a member locks them, so a removal is seen.
+            assigned = {
+                (str(agent_id), str(member_id))
+                for agent_id, member_id in AgentMembership.objects.select_for_update(
+                    of=("self",)
+                )
+                .filter(
+                    agent_id__in=agent_ids,
+                    member_id__in=member_ids,
+                    deleted_at__isnull=True,
+                )
+                .order_by("id")
+                .values_list("agent_id", "member_id")
+            }
+            members = _handler_members(actor.organisation, member_ids)
+            for pair, wrapped_keyring in zip(pairs, copies):
+                member = members.get(pair[1])
+                if member is None or not (
+                    role_has_global_access(member.role) or pair in assigned
+                ):
+                    raise GraphQLError(_HANDLER_NOT_ALLOWED)
+                AgentHandler.objects.update_or_create(
+                    agent=agents[pair[0]],
+                    member=member,
+                    defaults={"wrapped_keyring": wrapped_keyring},
+                )
+        for agent_id, agent in agents.items():
+            _audit(
+                info,
+                actor.organisation,
+                AuditEvent.UPDATE,
+                AuditEvent.AGENT,
+                agent,
+                f"Gave members a copy of the key of Agent '{agent.name}'",
+                member_ids=sorted(
+                    member_id for named, member_id in pairs if named == agent_id
+                ),
+            )
+        return cls(ok=True)
+
+
+class EnableAgentServerSideKeyManagementMutation(graphene.Mutation):
+    class Arguments:
+        agent_id = graphene.ID(required=True)
+        server_wrapped_keyring = graphene.String(required=True)
+
+    agent = graphene.Field(AgentType, required=True)
+
+    @classmethod
+    def mutate(cls, root, info, agent_id, server_wrapped_keyring):
+        try:
+            initial = Agent.objects.select_related("organisation").get(
+                id=agent_id, deleted_at__isnull=True
+            )
+        except (Agent.DoesNotExist, ValueError) as exc:
+            raise GraphQLError("Agent not found") from exc
+        member = organisation_member(info, initial.organisation_id)
+        require_agent(member, initial, "update")
+        if not role_has_global_access(member.role):
+            raise GraphQLError(_SERVER_KEYS_NOT_ALLOWED)
+        _server_keyring(server_wrapped_keyring, initial.identity_key)
+        with transaction.atomic():
+            agent = _lock_active_agent(initial.id)
+            was_enabled = bool(agent.server_wrapped_keyring)
+            agent.server_wrapped_keyring = server_wrapped_keyring
+            agent.save(update_fields=["server_wrapped_keyring", "updated_at"])
+        if not was_enabled:
+            _audit(
+                info,
+                agent.organisation,
+                AuditEvent.UPDATE,
+                AuditEvent.AGENT,
+                agent,
+                f"Enabled server-side key management for Agent '{agent.name}'",
+                old_values={"server_side_key_management": False},
+                new_values={"server_side_key_management": True},
+                name=agent.name,
+            )
+        return cls(agent=agent)
 
 
 class UpdateAgentMemberWorkflowsMutation(graphene.Mutation):
@@ -1238,7 +1485,7 @@ def _app_access_errors():
     try:
         yield
     except AppAccessError as exc:
-        raise GraphQLError(str(exc)) from exc
+        raise GraphQLError(str(exc), extensions={"code": exc.code}) from exc
     except ConfigRegistryError as exc:
         raise GraphQLError(str(exc)) from exc
 
@@ -1283,7 +1530,6 @@ class CreateAgentAppConnectionMutation(graphene.Mutation):
             app = resolve_app(organisation.id, app_id=str(app_id))
             # Before any message can name the app: the member must reach it.
             require_member_can_release(member, app, [], ())
-            require_sse(app)
             environments = resolve_environments(
                 app, [str(value) for value in environment_ids], name_app=True
             )
@@ -1334,6 +1580,9 @@ class UpdateAgentAppConnectionMutation(graphene.Mutation):
         environment_ids = graphene.List(graphene.NonNull(graphene.ID))
         # Those the caller saw when they started: a save is refused once they changed.
         expected_environment_ids = graphene.List(graphene.NonNull(graphene.ID))
+        agent_environment_keys = graphene.List(
+            graphene.NonNull(AgentEnvironmentKeyInput)
+        )
 
     connection = graphene.Field(AgentConnectionType, required=True)
 
@@ -1346,6 +1595,7 @@ class UpdateAgentAppConnectionMutation(graphene.Mutation):
         name=None,
         environment_ids=None,
         expected_environment_ids=None,
+        agent_environment_keys=None,
     ):
         try:
             initial = AgentConnection.objects.only("organisation_id").get(
@@ -1414,7 +1664,6 @@ class UpdateAgentAppConnectionMutation(graphene.Mutation):
                     if environment not in previous
                 ]
                 if added:
-                    require_sse(connection.app)
                     require_member_can_release(
                         member,
                         connection.app,
@@ -1426,7 +1675,9 @@ class UpdateAgentAppConnectionMutation(graphene.Mutation):
                 if {environment.id for environment in environments} != {
                     environment.id for environment in previous
                 }:
-                    set_connection_environments(connection, environments)
+                    change_connection_environments(
+                        connection, environments, added, member, agent_environment_keys
+                    )
                     changes["environment_ids"] = [
                         str(environment.id) for environment in environments
                     ]
@@ -1887,6 +2138,7 @@ class GrantAgentWorkflowMutation(graphene.Mutation):
         expires_at = graphene.String()
         grant_id = graphene.ID()
         create_only = graphene.Boolean()
+        environment_keys = graphene.List(graphene.NonNull(AgentEnvironmentKeyInput))
 
     grant = graphene.Field(AgentWorkflowGrantType, required=True)
 
@@ -1977,9 +2229,13 @@ class GrantAgentWorkflowMutation(graphene.Mutation):
                         "Connection authentication is incompatible with its service"
                     )
             expires_at = _parse_expiry(options.get("expires_at"))
-            with _custom_connection_errors():
+            with _custom_connection_errors(), _app_access_errors():
                 grant, created = grant_connection_access(
-                    workflow, connection, member, expires_at=expires_at
+                    workflow,
+                    connection,
+                    member,
+                    expires_at=expires_at,
+                    environment_keys=options.get("environment_keys"),
                 )
             # Again after the write, so a grant that ends just before it is caught.
             if grant_id is not None and (created or str(grant.id) != str(grant_id)):
@@ -2266,9 +2522,12 @@ class MintAgentTokenMutation(graphene.Mutation):
     minted = graphene.Field(MintedAgentTokenType, required=True)
 
     @classmethod
-    def mutate(
-        cls,
-        root,
+    def mutate(cls, root, info, **arguments):
+        token, full_token = cls.mint(info, **arguments)
+        return cls(minted=MintedAgentTokenType(token=token, full_token=full_token))
+
+    @staticmethod
+    def mint(
         info,
         agent_id,
         workflow_id,
@@ -2276,7 +2535,10 @@ class MintAgentTokenMutation(graphene.Mutation):
         expires_at=None,
         pin_session_id=None,
         pin_session_key=None,
+        material=None,
     ):
+        """Returns ``(token, full_token)``; ``full_token`` is None for a token made in a browser."""
+
         try:
             agent = Agent.objects.select_related("organisation").get(
                 id=agent_id,
@@ -2306,6 +2568,7 @@ class MintAgentTokenMutation(graphene.Mutation):
                     expires_at=_parse_expiry(expires_at),
                     created_by=member,
                     pin_session=pin_session,
+                    material=material,
                 )
         except ValueError as exc:
             raise GraphQLError(str(exc)) from exc
@@ -2322,9 +2585,46 @@ class MintAgentTokenMutation(graphene.Mutation):
             expires_at=token.expires_at.isoformat() if token.expires_at else None,
             device_id=str(token.device_id) if token.device_id else None,
         )
-        return cls(
-            minted=MintedAgentTokenType(token=token, full_token=full_token)
+        return token, full_token
+
+
+class CreateAgentTokenMutation(graphene.Mutation):
+    class Arguments:
+        agent_id = graphene.ID(required=True)
+        workflow_id = graphene.ID(required=True)
+        name = graphene.String(required=True)
+        expires_at = graphene.String()
+        token_digest = graphene.String(required=True)
+        identity_key = graphene.String(required=True)
+        wrapped_key_share = graphene.String(required=True)
+        signature = graphene.String(required=True)
+        pin_session_id = graphene.ID(required=False)
+        pin_session_key = graphene.String(required=False)
+
+    token = graphene.Field(AgentTokenType, required=True)
+
+    @classmethod
+    def mutate(
+        cls,
+        root,
+        info,
+        token_digest,
+        identity_key,
+        wrapped_key_share,
+        signature,
+        **arguments,
+    ):
+        token, _ = MintAgentTokenMutation.mint(
+            info,
+            material={
+                "token_digest": token_digest,
+                "identity_key": identity_key,
+                "wrapped_key_share": wrapped_key_share,
+                "signature": signature,
+            },
+            **arguments,
         )
+        return cls(token=token)
 
 
 class RevokeAgentTokenMutation(graphene.Mutation):
@@ -2849,7 +3149,7 @@ class ApproveAgentRequestActionMutation(graphene.Mutation):
                     agent_request, checked_action, member, inputs
                 )
             except ActionError as exc:
-                raise GraphQLError(str(exc)) from exc
+                raise GraphQLError(str(exc), extensions={"code": exc.code}) from exc
             agent_request.applied_action = applied.action
             agent_request.approval = dict(_SESSION_APPROVAL)
             agent_request.status = AgentRequest.APPROVED

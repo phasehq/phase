@@ -29,6 +29,8 @@ from backend.graphene.agents.queries import (
     resolve_agents,
 )
 
+from .agent_keys import new_agent_keys, new_keyring, wrap_for_server
+
 
 def _info(member):
     request = RequestFactory().post("/graphql/")
@@ -51,6 +53,13 @@ def _member(organisation, role, suffix):
         user=user,
         role=role,
     )
+
+
+def _server_holds(agent, keyring):
+    Agent.objects.filter(id=agent.id).update(
+        server_wrapped_keyring=wrap_for_server(keyring)
+    )
+    agent.refresh_from_db()
 
 
 @pytest.fixture
@@ -118,13 +127,16 @@ def test_agent_graphql_surface_uses_memberships_not_teams_or_local_bindings():
 def test_creator_gets_only_workflows_they_create(management):
     organisation = management["organisation"]
     creator = management["creator"]
+    keyring = new_keyring()
     created = CreateAgentMutation.mutate(
         None,
         _info(creator),
         organisation_id=organisation.id,
         name="Creator Agent",
         harness_type=Agent.CODEX,
+        **new_agent_keys(creator, server=False, keyring=keyring),
     )
+    _server_holds(created.agent, keyring)
     second = CreateAgentWorkflowMutation.mutate(
         None,
         _info(creator),
@@ -154,13 +166,16 @@ def test_owner_manages_exact_workflow_scope_and_removal(management):
     creator = management["creator"]
     owner = management["owner"]
     assignee = management["assignee"]
+    keyring = new_keyring()
     created = CreateAgentMutation.mutate(
         None,
         _info(creator),
         organisation_id=organisation.id,
         name="Shared Agent",
         harness_type=Agent.OTHER,
+        **new_agent_keys(creator, server=False, keyring=keyring),
     )
+    _server_holds(created.agent, keyring)
     second = CreateAgentWorkflowMutation.mutate(
         None,
         _info(creator),
@@ -272,13 +287,16 @@ def test_owner_manages_exact_workflow_scope_and_removal(management):
 def test_owner_implicit_access_cannot_be_assigned(management):
     creator = management["creator"]
     owner = management["owner"]
+    keyring = new_keyring()
     created = CreateAgentMutation.mutate(
         None,
         _info(creator),
         organisation_id=management["organisation"].id,
         name="Implicit owner access",
         harness_type=Agent.OTHER,
+        **new_agent_keys(creator, server=False, keyring=keyring),
     )
+    _server_holds(created.agent, keyring)
 
     with pytest.raises(GraphQLError, match="implicit access"):
         AssignAgentMemberMutation.mutate(
@@ -294,13 +312,16 @@ def test_owner_implicit_access_cannot_be_assigned(management):
 def test_a_save_from_an_outdated_list_leaves_the_members_workflows_alone(management):
     creator = management["creator"]
     owner = management["owner"]
+    keyring = new_keyring()
     created = CreateAgentMutation.mutate(
         None,
         _info(creator),
         organisation_id=management["organisation"].id,
         name="Outdated list",
         harness_type=Agent.OTHER,
+        **new_agent_keys(creator, server=False, keyring=keyring),
     )
+    _server_holds(created.agent, keyring)
     default = created.default_workflow
     second, third = (
         CreateAgentWorkflowMutation.mutate(

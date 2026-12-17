@@ -6,15 +6,20 @@ applies to the next call.
 
 from dataclasses import dataclass
 
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from api.models import (
+    Agent,
     AgentConnection,
     AgentConnectionEnvironment,
+    AgentEnvironmentKey,
+    AgentWorkflow,
     AgentWorkflowGrant,
     App,
     Environment,
+    EnvironmentKey,
     ServerEnvironmentKey,
 )
 from api.utils.access.permissions import (
@@ -32,6 +37,7 @@ from api.utils.agent_config.access_policy import (
     live_temporary_allows,
     validate_policy,
 )
+from api.utils.crypto import validate_encrypted_string
 
 
 APP_CLASSES = ("read", "create", "update", "delete")
@@ -48,8 +54,8 @@ DEFAULT_POLICY = {
     "rules": [{"class": name, "effect": "ask"} for name in WRITE_CLASSES],
 }
 SSE_REQUIRED_MESSAGE = (
-    "This app does not have server-side encryption enabled, which Agent access "
-    "needs. A member can enable it in the app's settings."
+    "This app is end-to-end encrypted, so this API cannot serve its secrets in "
+    "plain text. The Phase CLI reads them through the end-to-end secrets API."
 )
 _EFFECT_ORDER = ("block", "ask", "allow")
 
@@ -204,17 +210,20 @@ def _environment_entry(environment):
     }
 
 
-def app_access_entries(workflow, now=None):
+def app_access_entries(workflow, now=None, *, keys=False):
     """What a Workflow can use right now, one entry per grant, in the
-    runtime API's snake_case spelling."""
+    runtime API's snake_case spelling.
+
+    With ``keys``, each entry also says how its app is encrypted and carries the Agent's key copies.
+    """
 
     now = now or timezone.now()
-    grants = (
+    grants = list(
         app_grants(workflow, now)
         .select_related("connection__app")
         .order_by("created_at", "id")
     )
-    return [
+    entries = [
         {
             "connection_id": str(grant.connection_id),
             "connection_name": grant.connection.name,
@@ -232,6 +241,28 @@ def app_access_entries(workflow, now=None):
         }
         for grant in grants
     ]
+    if keys:
+        _add_environment_keys(workflow, grants, entries, now)
+    return entries
+
+
+def _add_environment_keys(workflow, grants, entries, now):
+    copies = {
+        str(copy.environment_id): copy
+        for copy in AgentEnvironmentKey.objects.filter(agent_id=workflow.agent_id)
+    }
+    readable = readable_environment_ids(workflow, now)
+    for grant, entry in zip(grants, entries):
+        end_to_end = not grant.connection.app.sse_enabled
+        entry["encryption"] = "E2E" if end_to_end else "SSE"
+        for environment in entry["environments"] if end_to_end else ():
+            copy = copies.get(environment["id"])
+            if copy is None:
+                continue
+            environment["identity_key"] = copy.identity_key
+            environment["wrapped_salt"] = copy.wrapped_salt
+            if environment["id"] in readable:
+                environment["wrapped_seed"] = copy.wrapped_seed
 
 
 def _expired_grants(workflow, now):
@@ -426,16 +457,11 @@ def resolve_app(organisation_id, *, app_id=None, app_name=None):
     return app
 
 
-def require_sse(app):
-    if not app.sse_enabled:
-        raise AppAccessError(SSE_REQUIRED_MESSAGE, code="sse_required")
-    return app
-
-
 def resolve_environments(app, values, *, names=False, name_app=False):
     """The app's environments a list names, by id or, with ``names``, by
-    exact name in any case. Each needs a server key. A refusal names the app
-    only with ``name_app``, for a caller known to see it."""
+    exact name in any case. With server-side encryption each needs a server
+    key. A refusal names the app only with ``name_app``, for a caller known to
+    see it."""
 
     label = "environments" if names else "environmentIds"
     if (
@@ -475,24 +501,24 @@ def resolve_environments(app, values, *, names=False, name_app=False):
         if match in chosen:
             raise AppAccessError(f"{label} names '{match.name}' more than once.")
         chosen.append(match)
-    keyed = set(
-        ServerEnvironmentKey.objects.filter(
-            environment__in=chosen, deleted_at__isnull=True
-        ).values_list("environment_id", flat=True)
-    )
-    for environment in chosen:
-        if environment.id not in keyed:
-            raise AppAccessError(
-                f"The environment '{environment.name}' has no server-side key, "
-                "which Agent access needs.",
-                code="sse_required",
-            )
+    if app.sse_enabled:
+        keyed = set(
+            ServerEnvironmentKey.objects.filter(
+                environment__in=chosen, deleted_at__isnull=True
+            ).values_list("environment_id", flat=True)
+        )
+        for environment in chosen:
+            if environment.id not in keyed:
+                raise AppAccessError(
+                    f"The environment '{environment.name}' has no server-side key.",
+                    code="sse_required",
+                )
     return sorted(chosen, key=lambda environment: (environment.index, environment.name))
 
 
 def check_app_connection(connection):
-    """What an app Connection must still satisfy to be granted: an SSE app
-    of its organisation, and environments of that app with server keys.
+    """What an app Connection must still satisfy to be granted: an app of
+    its organisation, and environments of that app.
 
     The environments returned include any pending deletion: restoring one
     gives it back to every grant."""
@@ -502,7 +528,6 @@ def check_app_connection(connection):
         raise AppAccessError("The app this Connection covers no longer exists.")
     if str(app.organisation_id) != str(connection.organisation_id):
         raise AppAccessError("The app belongs to another organisation.")
-    require_sse(app)
     covered = connection_environments(connection, include_pending_deletion=True)
     live = [environment for environment in covered if environment.deleted_at is None]
     if not live:
@@ -618,6 +643,159 @@ def set_connection_environments(connection, environments):
             if str(environment.id) not in have
         ]
     )
+
+
+def _sealed(value):
+    limit = AgentEnvironmentKey._meta.get_field("wrapped_seed").max_length
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= limit
+        and validate_encrypted_string(value)
+    )
+
+
+def store_agent_environment_keys(connection, member, copies):
+    """Store the environment key copies a member's browser made."""
+
+    app = connection.app
+    if app is None or app.sse_enabled or not copies:
+        return
+    covered = {
+        str(environment.id): environment
+        for environment in connection_environments(connection)
+    }
+    held = (
+        set()
+        if member is None
+        else {
+            str(value)
+            for value in EnvironmentKey.objects.filter(
+                user_id=member.id,
+                environment_id__in=list(covered),
+                deleted_at__isnull=True,
+            ).values_list("environment_id", flat=True)
+        }
+    )
+    for agent, key in copies:
+        environment = covered.get(str(key.get("environment_id")))
+        if environment is None:
+            raise AppAccessError(
+                "An environment key is for an environment this Connection does "
+                "not cover.",
+                code="invalid_environment_key",
+            )
+        if str(environment.id) not in held:
+            raise AppAccessError(
+                "You can give an Agent the key of an environment only if you "
+                "hold it yourself.",
+                code="forbidden",
+            )
+        if key.get("identity_key") != environment.identity_key or not (
+            _sealed(key.get("wrapped_seed")) and _sealed(key.get("wrapped_salt"))
+        ):
+            raise AppAccessError(
+                f"The key supplied for '{environment.name}' is not valid.",
+                code="invalid_environment_key",
+            )
+        AgentEnvironmentKey.objects.update_or_create(
+            agent=agent,
+            environment=environment,
+            defaults={
+                "identity_key": environment.identity_key,
+                "wrapped_seed": key["wrapped_seed"],
+                "wrapped_salt": key["wrapped_salt"],
+                "created_by": member,
+            },
+        )
+
+
+def require_agent_environment_keys(app, agents, environments):
+    """Refuse unless each Agent holds a copy of each environment's key."""
+
+    if app.sse_enabled:
+        return
+    held = {
+        (str(agent_id), str(environment_id))
+        for agent_id, environment_id in AgentEnvironmentKey.objects.select_for_update()
+        .filter(agent__in=agents, environment__in=environments)
+        .order_by("id")
+        .values_list("agent_id", "environment_id")
+    }
+    missing = [
+        environment
+        for environment in environments
+        if any((str(agent.id), str(environment.id)) not in held for agent in agents)
+    ]
+    if missing:
+        names = ", ".join(f"'{environment.name}'" for environment in missing)
+        raise AppAccessError(
+            f"An Agent that would use this has no copy of the key of {names}, "
+            "which it needs because this app is end-to-end encrypted.",
+            code="environment_keys_required",
+        )
+
+
+def ensure_agent_environment_keys(connection, agent, member, keys):
+    app = connection.app
+    if app is None:
+        return
+    store_agent_environment_keys(
+        connection, member, [(agent, key) for key in keys or ()]
+    )
+    require_agent_environment_keys(app, [agent], connection_environments(connection))
+
+
+def change_connection_environments(connection, environments, added, member, keys):
+    """Make a Connection cover these environments, with the key copies its Agents need."""
+
+    workflow_ids = list(
+        connection.workflow_grants.active()
+        .filter(workflow__deleted_at__isnull=True)
+        .values_list("workflow_id", flat=True)
+    )
+    prune_agent_environment_keys(workflow_ids)
+    set_connection_environments(connection, environments)
+    agents = {
+        str(agent.id): agent
+        for agent in Agent.objects.filter(
+            workflows__in=workflow_ids, deleted_at__isnull=True
+        ).distinct()
+    }
+    copies = []
+    for key in keys or ():
+        agent = agents.get(str(key.get("agent_id")))
+        if agent is None:
+            raise AppAccessError(
+                "An environment key is for an Agent that does not hold this "
+                "Connection.",
+                code="invalid_environment_key",
+            )
+        copies.append((agent, key))
+    store_agent_environment_keys(connection, member, copies)
+    require_agent_environment_keys(connection.app, list(agents.values()), added)
+    prune_agent_environment_keys(workflow_ids)
+
+
+def prune_agent_environment_keys(workflow_ids):
+    """Remove the key copies no grant in force covers. Call inside a transaction."""
+
+    covering = AgentWorkflowGrant.objects.active().filter(
+        workflow__agent_id=OuterRef("agent_id"),
+        workflow__deleted_at__isnull=True,
+        connection__app_environments__environment_id=OuterRef("environment_id"),
+    )
+    uncovered = AgentEnvironmentKey.objects.filter(
+        ~Exists(covering),
+        agent_id__in=AgentWorkflow.objects.filter(id__in=list(workflow_ids)).values(
+            "agent_id"
+        ),
+    )
+    # Locked, then checked again, so a grant relying on a copy is seen.
+    stale = list(
+        uncovered.select_for_update().order_by("id").values_list("id", flat=True)
+    )
+    if stale:
+        uncovered.filter(id__in=stale).delete()
 
 
 def has_default_policy(stored_policy):

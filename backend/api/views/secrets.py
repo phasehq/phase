@@ -1,4 +1,4 @@
-from api.auth import PhaseTokenAuthentication, SecretsAPIAuthentication
+from api.auth import SecretsAPIAuthentication
 from api.models import (
     DynamicSecret,
     DynamicSecretLease,
@@ -157,14 +157,50 @@ def _create_batch_folders(secrets, environment_id):
             pass
 
 
-class E2EESecretsView(APIView):
-    authentication_classes = [PhaseTokenAuthentication]
+class _SecretLogMixin:
+    """Logs what a call read or wrote, naming the Agent when one made it."""
+
+    def _log_events(self, request, secrets, event_type, ip_address, user_agent):
+        auth = request.auth
+        log_secret_events_bulk(
+            secrets,
+            event_type,
+            auth["org_member"],
+            auth["service_account_token"],
+            ip_address,
+            user_agent,
+            agent=auth.get("agent"),
+            agent_token=auth.get("agent_token"),
+            agent_workflow=auth.get("workflow"),
+        )
+
+    def _log_read(self, request, secrets, ip_address, user_agent):
+        auth = request.auth
+        if auth.get("auth_type") == "Agent":
+            # The read log has no Agent columns: these stay one event per secret
+            self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
+            return
+        log_secret_read(
+            secrets,
+            auth["org_member"],
+            auth["service_account_token"],
+            ip_address,
+            user_agent,
+        )
+
+
+class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
+    authentication_classes = [SecretsAPIAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
     throttle_classes = [PlanBasedRateThrottle]
     content_negotiation_class = CamelCaseContentNegotiation
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+
+        if request.auth.get("auth_type") == "Agent":
+            authorize_agent_secrets_call(request, end_to_end=True)
+            return
 
         # Determine the action based on the request method
         action = METHOD_TO_ACTION.get(request.method)
@@ -238,13 +274,7 @@ class E2EESecretsView(APIView):
             Secret.objects.filter(**secrets_filter).prefetch_related('tags')
         )
 
-        log_secret_read(
-            secrets,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
-        )
+        self._log_read(request, secrets, ip_address, user_agent)
 
         serializer = SecretSerializer(
             secrets, many=True, context={"org_member": request.auth["org_member"]}
@@ -448,16 +478,11 @@ class E2EESecretsView(APIView):
             if created_secrets:
                 env.save()
 
-        log_secret_events_bulk(
-            created_secrets,
-            SecretEvent.CREATE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        self._log_events(
+            request, created_secrets, SecretEvent.CREATE, ip_address, user_agent
         )
 
-        return Response(status=status.HTTP_200_OK)
+        return self._written_response(request, env, created_secrets)
 
     def put(self, request, *args, **kwargs):
 
@@ -497,6 +522,11 @@ class E2EESecretsView(APIView):
                     status=400,
                 )
             secret_objects.append(secret_obj)
+
+        stored_types = [secret_obj.type for secret_obj in secret_objects]
+        refuse_agent_config_of_a_secret(
+            request, request_body["secrets"], stored_types, stored_types
+        )
 
         ip_address, user_agent = get_resolver_request_meta(request)
 
@@ -599,16 +629,11 @@ class E2EESecretsView(APIView):
             if updated_secrets:
                 env.save()
 
-        log_secret_events_bulk(
-            updated_secrets,
-            SecretEvent.UPDATE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        self._log_events(
+            request, updated_secrets, SecretEvent.UPDATE, ip_address, user_agent
         )
 
-        return Response(status=status.HTTP_200_OK)
+        return self._written_response(request, env, updated_secrets)
 
     def delete(self, request, *args, **kwargs):
 
@@ -653,21 +678,29 @@ class E2EESecretsView(APIView):
             if deleted_secrets:
                 env.save()
 
-        log_secret_events_bulk(
-            deleted_secrets,
-            SecretEvent.DELETE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        self._log_events(
+            request, deleted_secrets, SecretEvent.DELETE, ip_address, user_agent
         )
 
         return Response(status=status.HTTP_200_OK)
 
+    def _written_response(self, request, env, secrets):
+        """Ids alone for an Agent that may not read this environment."""
 
-class PublicSecretsView(AgentSecretsMixin, APIView):
-    # Agent tokens are accepted here, and only here among the secrets
-    # endpoints; an Agent call is decided from its Workflow's app Connections.
+        auth = request.auth
+        if auth.get("auth_type") == "Agent" and not AgentSecretsReader(
+            auth["workflow"]
+        ).can_read_environment(env.id):
+            return Response(
+                [{"id": str(secret.id)} for secret in secrets],
+                status=status.HTTP_200_OK,
+            )
+        return Response(status=status.HTTP_200_OK)
+
+
+class PublicSecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
+    # Agent tokens are accepted here and on E2EESecretsView, and on no other
+    # secrets endpoint; an Agent call is decided from its Workflow's app Connections.
     authentication_classes = [SecretsAPIAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
     throttle_classes = [PlanBasedRateThrottle]
@@ -753,34 +786,6 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
             context=self._serializer_context(request, env, account),
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
-
-    def _log_events(self, request, secrets, event_type, ip_address, user_agent):
-        auth = request.auth
-        log_secret_events_bulk(
-            secrets,
-            event_type,
-            auth["org_member"],
-            auth["service_account_token"],
-            ip_address,
-            user_agent,
-            agent=auth.get("agent"),
-            agent_token=auth.get("agent_token"),
-            agent_workflow=auth.get("workflow"),
-        )
-
-    def _log_read(self, request, secrets, ip_address, user_agent):
-        auth = request.auth
-        if auth.get("auth_type") == "Agent":
-            # The read log has no Agent columns: these stay one event per secret
-            self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
-            return
-        log_secret_read(
-            secrets,
-            auth["org_member"],
-            auth["service_account_token"],
-            ip_address,
-            user_agent,
-        )
 
     def get(self, request, *args, **kwargs):
         env = request.auth["environment"]

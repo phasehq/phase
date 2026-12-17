@@ -373,7 +373,7 @@ def test_tokens_of_a_disabled_agent_or_workflow_are_invalid(lab, change):
 @pytest.mark.parametrize(
     "path",
     [
-        "/secrets/",
+        "/secrets/tokens/",
         "/v1/apps/",
         "/v1/environments/",
         "/v1/service-accounts/",
@@ -396,7 +396,7 @@ def test_an_app_without_sse_is_refused(lab):
     body = refusal(
         token_client(lab).get(secrets_url(plain, "Development")), 409, "sse_required"
     )
-    assert "server-side encryption" in body["error"]
+    assert "end-to-end encrypted" in body["error"]
 
 
 @pytest.mark.django_db

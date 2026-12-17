@@ -21,6 +21,7 @@ from backend.graphene.agents.mutations import (
     UpdateAgentAppConnectionMutation,
 )
 
+from .agent_keys import new_agent_keys
 from .app_secrets import (
     app_connection,
     grant_app,
@@ -140,18 +141,17 @@ def test_bad_requests_are_refused_at_filing(lab, action, status, code):
 
 
 @pytest.mark.django_db
-def test_an_app_without_sse_is_refused_with_a_message_to_pass_on(lab):
-    sse_app(lab, name="plain", environments=["Development"], sse=False)
-
-    error = refused(
-        _app_access(lab, appId=None, appName="plain", environments=["Development"]),
-        "sse_required",
+def test_an_app_without_sse_can_be_asked_for(lab):
+    plain, [environment] = sse_app(
+        lab, name="plain", environments=["Development"], sse=False
     )
 
-    assert error["message"] == (
-        "This app does not have server-side encryption enabled, which Agent "
-        "access needs. A member can enable it in the app's settings."
+    agent_request = filed(
+        _app_access(lab, appId=None, appName="plain", environments=["Development"])
     )
+
+    assert agent_request.action["appId"] == str(plain.id)
+    assert agent_request.action["environmentIds"] == [str(environment.id)]
 
 
 @pytest.mark.django_db
@@ -699,16 +699,16 @@ def test_allowing_writes_outright_needs_secrets_write_permission(lab):
 
 
 @pytest.mark.django_db
-def test_create_refuses_non_sse_apps_and_foreign_environments(lab):
+def test_create_takes_any_app_and_refuses_foreign_environments(lab):
     plain, [plain_env] = sse_app(lab, name="plain", environments=["Development"], sse=False)
     other, [other_env] = sse_app(lab, name="other", environments=["Development"])
     owner = member(lab, "owner", managed_key="owner")
 
-    with pytest.raises(GraphQLError, match="server-side encryption"):
-        CreateAgentAppConnectionMutation.mutate(
-            None, info(owner), organisation_id=lab.organisation.id, name="x",
-            app_id=plain.id, environment_ids=[plain_env.id],
-        )
+    created = CreateAgentAppConnectionMutation.mutate(
+        None, info(owner), organisation_id=lab.organisation.id, name="plain",
+        app_id=plain.id, environment_ids=[plain_env.id],
+    ).connection
+    assert _ids(connection_environments(created)) == _ids([plain_env])
     with pytest.raises(GraphQLError, match="no environment"):
         CreateAgentAppConnectionMutation.mutate(
             None, info(owner), organisation_id=lab.organisation.id, name="x",
@@ -1160,4 +1160,5 @@ def test_devin_is_no_longer_a_harness(lab):
             organisation_id=lab.organisation.id,
             name="Devin",
             harness_type="devin",
+            **new_agent_keys(owner),
         )

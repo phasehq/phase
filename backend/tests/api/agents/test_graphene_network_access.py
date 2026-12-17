@@ -25,6 +25,8 @@ from backend.graphene.agents.mutations import (
 from backend.graphene.agents.queries import resolve_agents
 from backend.graphene.middleware import IPRestrictedError
 
+from .agent_keys import new_agent_keys
+
 
 ALLOWED = "203.0.113.7"
 OUTSIDE = "198.51.100.7"
@@ -60,6 +62,7 @@ def setup(db):
         organisation_id=organisation.id,
         name="Network Agent",
         harness_type=Agent.CODEX,
+        **new_agent_keys(owner),
     ).agent
     workflow = AgentWorkflow.objects.get(agent=agent)
     return SimpleNamespace(
