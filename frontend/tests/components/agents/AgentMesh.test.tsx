@@ -56,6 +56,7 @@ const model = buildMeshModel({
       harnessType: 'CODEX',
       status: 'ACTIVE',
       lastSeenAt: null,
+      identityKey: null,
       canMintToken: true,
       wrappedKeyring: 'ph:v1:my-copy',
       serverSideKeyManagementEnabled: false,
@@ -172,6 +173,7 @@ describe('AgentMesh', () => {
             harnessType: 'CLAUDE_CODE',
             status: 'ACTIVE',
             lastSeenAt: null,
+            identityKey: null,
             canMintToken: true,
           },
         ],
@@ -249,6 +251,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: true,
     })
     await renderMesh(
@@ -302,6 +305,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: true,
     })
     const expiring = (expiresAt: string | null) =>
@@ -387,6 +391,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: false,
     })
     const connection = (id: string) => ({ id, name: id, serviceType: 'aws' })
@@ -457,6 +462,7 @@ describe('AgentMesh', () => {
       name: id,
       harnessType,
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: false,
     })
     const grant = (id: string, serviceType: string) => ({
@@ -738,6 +744,7 @@ describe('AgentMesh', () => {
             name: 'Deploy bot',
             harnessType: 'CODEX',
             status: 'ACTIVE',
+            identityKey: null,
             canMintToken: false,
           },
         ],

@@ -81,6 +81,7 @@ describe('the Agents overview', () => {
                   status: 'ACTIVE',
                   lastSeenAt: null,
                   viewerWorkflowIds: ['workflow-1'],
+                  identityKey: 'a'.repeat(64),
                   serverSideKeyManagementEnabled: false,
                   wrappedKeyring: 'ph:v1:my-copy',
                 },
@@ -91,6 +92,7 @@ describe('the Agents overview', () => {
                   status: 'ACTIVE',
                   lastSeenAt: null,
                   viewerWorkflowIds: ['workflow-2'],
+                  identityKey: 'b'.repeat(64),
                   serverSideKeyManagementEnabled: true,
                   wrappedKeyring: null,
                 },
@@ -114,12 +116,13 @@ describe('the Agents overview', () => {
       mockModel!.agents.map((agent) => [
         agent.id,
         agent.canMintToken,
+        agent.identityKey,
         agent.wrappedKeyring,
         agent.serverSideKeyManagementEnabled,
       ])
     ).toEqual([
-      ['agent-1', true, 'ph:v1:my-copy', false],
-      ['agent-2', true, null, true],
+      ['agent-1', true, 'a'.repeat(64), 'ph:v1:my-copy', false],
+      ['agent-2', true, 'b'.repeat(64), null, true],
     ])
   })
 })
