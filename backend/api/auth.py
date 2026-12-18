@@ -466,7 +466,7 @@ class AgentAPIAuthentication(PhaseTokenAuthentication):
 
 
 class SecretsAPIAuthentication(PhaseTokenAuthentication):
-    """The public secrets endpoints, which also take an Agent token.
+    """The secrets endpoints, which also take an Agent token.
 
     The token is authenticated here and nothing more. Every other endpoint keeps refusing it.
     """

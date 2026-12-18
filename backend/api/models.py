@@ -463,15 +463,42 @@ class OrganisationMember(models.Model):
             retired_at=retired_at,
         )
 
+    def lock_for_removal(self):
+        """Lock the member's Agent memberships, then the member, in the order
+        an Agent key refresh locks them, so a removal and a refresh wait for
+        each other. Call inside a transaction, before anything is retired."""
+
+        if not Agent.objects.filter(
+            organisation_id=self.organisation_id, deleted_at__isnull=True
+        ).exists():
+            return
+        list(
+            AgentMembership.objects.select_for_update()
+            .filter(member_id=self.pk, deleted_at__isnull=True)
+            .order_by("id")
+            .values_list("id", flat=True)
+        )
+        # The lock the removal's own update takes: it does not hold up rows
+        # that refer to the member.
+        list(
+            OrganisationMember.objects.select_for_update(no_key=True)
+            .filter(pk=self.pk)
+            .values_list("id", flat=True)
+        )
+
     @transaction.atomic
     def delete(self, *args, **kwargs):
         """
         Soft delete the object by setting the 'deleted_at' field.
         """
         now = timezone.now()
+        self.lock_for_removal()
         self.retire_agent_access(retired_at=now)
         self.deleted_at = now
         self.save(update_fields=["deleted_at", "updated_at"])
+        # The update waits for the creation of an organisation's first Agent
+        # if it locked the member; delete the copy it gave them.
+        AgentHandler.objects.filter(member_id=self.pk).delete()
 
 
 def _lock_organisation_seats(organisation):
@@ -2232,11 +2259,11 @@ class Agent(models.Model):
     detect_credential_formats = models.BooleanField(default=False)
     # Ed25519 public key. The Agent is the cryptographic principal: every
     # Workflow's tokens carry shares of this one key, so Workflow isolation is
-    # enforced by the server, not by keys. The keyring is server-managed, as for
-    # service accounts with server-side key management.
+    # enforced by the server, not by keys. The server holds the keyring only
+    # with server-side key management; members hold theirs in AgentHandler.
     identity_key = models.CharField(max_length=256)
-    server_wrapped_keyring = models.TextField(null=True)
-    server_wrapped_recovery = models.TextField(null=True)
+    server_wrapped_keyring = models.TextField(null=True, blank=True)
+    server_wrapped_recovery = models.TextField(null=True, blank=True)
     created_by = models.ForeignKey(
         OrganisationMember,
         on_delete=models.SET_NULL,
@@ -2275,6 +2302,8 @@ class Agent(models.Model):
         end_connection_access(
             AgentWorkflowGrant.objects.filter(workflow__agent=self), ended_at=now
         )
+        self.handlers.all().delete()
+        self.environment_keys.all().delete()
         self.deleted_at = now
         self.status = self.DISABLED
         self.server_wrapped_keyring = None
@@ -2424,7 +2453,10 @@ class AgentMembership(models.Model):
 
     @transaction.atomic
     def delete(self, *args, **kwargs):
-        from api.utils.agents import retire_member_agent_authentication
+        from api.utils.agents import (
+            drop_unreachable_agent_handlers,
+            retire_member_agent_authentication,
+        )
 
         now = timezone.now()
         self.workflow_memberships.filter(deleted_at__isnull=True).update(
@@ -2438,6 +2470,7 @@ class AgentMembership(models.Model):
             agent_id=self.agent_id,
             retired_at=now,
         )
+        drop_unreachable_agent_handlers(self.member_id, self.agent_id)
 
     class Meta:
         constraints = [
@@ -2541,6 +2574,26 @@ class AgentWorkflowMembership(models.Model):
                 fields=["agent_membership", "deleted_at"],
                 name="workflow_member_active_idx",
             ),
+        ]
+
+
+class AgentHandler(models.Model):
+    """One member's copy of an Agent's keyring, sealed to that member's key."""
+
+    id = models.TextField(default=uuid4, primary_key=True, editable=False)
+    agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="handlers")
+    member = models.ForeignKey(
+        OrganisationMember, on_delete=models.CASCADE, related_name="agent_handlers"
+    )
+    wrapped_keyring = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "member"], name="unique_agent_handler"
+            )
         ]
 
 
@@ -2824,6 +2877,33 @@ class AgentConnectionKeyCopy(models.Model):
                 condition=models.Q(member__isnull=False),
                 name="unique_agent_connection_member_key_copy",
             ),
+        ]
+
+
+class AgentEnvironmentKey(models.Model):
+    """An environment's seed and salt, sealed to an Agent's key."""
+
+    id = models.TextField(default=uuid4, primary_key=True, editable=False)
+    agent = models.ForeignKey(
+        Agent, on_delete=models.CASCADE, related_name="environment_keys"
+    )
+    environment = models.ForeignKey(
+        Environment, on_delete=models.CASCADE, related_name="agent_keys"
+    )
+    identity_key = models.CharField(max_length=256)
+    wrapped_seed = models.CharField(max_length=256)
+    wrapped_salt = models.CharField(max_length=256)
+    created_by = models.ForeignKey(
+        OrganisationMember, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "environment"], name="unique_agent_environment_key"
+            )
         ]
 
 

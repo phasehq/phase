@@ -1,7 +1,16 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useApolloClient, useMutation, useQuery } from '@apollo/client'
+import _sodium from 'libsodium-wrappers-sumo'
 import { AgentMembers } from '@/components/agents/AgentMembers'
+import { KeyringContext } from '@/contexts/keyringContext'
+import { OrganisationKeyring } from '@/utils/crypto'
+import {
+  AgentKeyring,
+  newAgentKeyring,
+  unwrapAgentKeyring,
+  wrapAgentKeyring,
+} from '@/utils/crypto/agents'
 import { GetAgentGlobalAccessMembers } from '@/graphql/queries/agents/getAgentGlobalAccessMembers.gql'
 import { GetAgentMemberships } from '@/graphql/queries/agents/getAgentMemberships.gql'
 import {
@@ -46,6 +55,11 @@ jest.mock('@apollo/client', () => ({
   useMutation: jest.fn(() => [jest.fn(), { loading: false }]),
   useQuery: jest.fn(),
 }))
+jest.mock('@/contexts/keyringContext', () => ({
+  KeyringContext: jest
+    .requireActual<typeof React>('react')
+    .createContext({ keyring: null, setKeyring: () => {} }),
+}))
 jest.mock('@/utils/errors', () => ({ toastUnhandledError: jest.fn() }))
 jest.mock('react-toastify', () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 // Headless UI checks for running animations, which jsdom does not implement.
@@ -60,12 +74,26 @@ const role = (globalAccess: boolean) => ({
   color: '',
   permissions: JSON.stringify({ permissions: {}, global_access: globalAccess }),
 })
-const orgMember = (id: string, fullName: string, globalAccess = false) => ({
+const orgMember = (
+  id: string,
+  fullName: string,
+  globalAccess = false,
+  identityKey: string | null = null
+) => ({
   id,
   fullName,
   email: `${id}@example.com`,
   role: role(globalAccess),
+  identityKey,
 })
+const newMemberKeyring = (): OrganisationKeyring => {
+  const signing = _sodium.crypto_sign_keypair()
+  return {
+    publicKey: _sodium.to_hex(signing.publicKey),
+    privateKey: _sodium.to_hex(signing.privateKey),
+    symmetricKey: '00'.repeat(32),
+  }
+}
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -76,6 +104,15 @@ describe('AgentMembers', () => {
   // What the two lists return; a test sets these before it renders.
   let assigned: Array<Record<string, unknown>>
   let globalAccess: Array<Record<string, unknown>> | undefined
+  // The members of the organisation who can be assigned, and their own keys.
+  let maya: OrganisationKeyring
+  let jordan: OrganisationKeyring
+
+  beforeAll(async () => {
+    await _sodium.ready
+    maya = newMemberKeyring()
+    jordan = newMemberKeyring()
+  })
 
   beforeEach(() => {
     container = document.createElement('div')
@@ -107,9 +144,11 @@ describe('AgentMembers', () => {
         data: {
           organisationMembers: [
             orgMember('member-1', 'Ada Developer'),
-            orgMember('maya', 'Maya Chen'),
-            orgMember('jordan', 'Jordan Lee'),
+            orgMember('maya', 'Maya Chen', false, maya.publicKey),
+            orgMember('jordan', 'Jordan Lee', false, jordan.publicKey),
             orgMember('olivia', 'Olivia Admin', true),
+            // Invited through SCIM, and has not set up their account keys yet
+            orgMember('priya', 'Priya Pending'),
           ],
         },
       }
@@ -324,6 +363,15 @@ describe('AgentMembers', () => {
   describe('assigning members', () => {
     let assignMember: jest.Mock
     let refetchQueries: jest.Mock
+    let me: OrganisationKeyring
+    let agent: AgentKeyring
+    let mine: string
+
+    beforeAll(async () => {
+      me = newMemberKeyring()
+      agent = await newAgentKeyring()
+      mine = await wrapAgentKeyring(agent, me.publicKey)
+    })
 
     beforeEach(() => {
       assignMember = jest.fn().mockResolvedValue({})
@@ -364,19 +412,30 @@ describe('AgentMembers', () => {
     const removeButton = (name: string) =>
       document.body.querySelector(`button[aria-label="Remove ${name}"]`)
 
-    const openDialog = async () => {
+    // An Agent whose key the member holds, unless a test says otherwise
+    const openDialog = async (
+      custody: {
+        identityKey?: string
+        wrappedKeyring?: string | null
+        serverSideKeyManagementEnabled?: boolean
+      } = { identityKey: agent.publicKey, wrappedKeyring: mine },
+      keyring: OrganisationKeyring | null = me
+    ) => {
       await act(async () => {
         root.render(
-          <AgentMembers
-            organisationId="org-1"
-            agentId="agent-1"
-            workflows={[
-              { id: 'workflow-1', name: 'Default' },
-              { id: 'workflow-2', name: 'Deploys' },
-            ]}
-            canReadMembers
-            canManageMembers
-          />
+          <KeyringContext.Provider value={{ keyring, setKeyring: () => {} }}>
+            <AgentMembers
+              organisationId="org-1"
+              agentId="agent-1"
+              workflows={[
+                { id: 'workflow-1', name: 'Default' },
+                { id: 'workflow-2', name: 'Deploys' },
+              ]}
+              canReadMembers
+              canManageMembers
+              {...custody}
+            />
+          </KeyringContext.Provider>
         )
       })
       await click(button('Assign members', container))
@@ -408,14 +467,19 @@ describe('AgentMembers', () => {
       ).toBe('Deploys')
 
       await click(button('Assign 2 members'))
+      await settle(() => assignMember.mock.calls.length === 2)
 
-      expect(assignMember).toHaveBeenNthCalledWith(1, {
-        variables: { agentId: 'agent-1', memberId: 'maya', workflowIds: ['workflow-1'] },
+      expect(assignMember.mock.calls[0][0].variables).toMatchObject({
+        agentId: 'agent-1',
+        memberId: 'maya',
+        workflowIds: ['workflow-1'],
       })
-      expect(assignMember).toHaveBeenNthCalledWith(2, {
-        variables: { agentId: 'agent-1', memberId: 'jordan', workflowIds: ['workflow-2'] },
+      expect(assignMember.mock.calls[1][0].variables).toMatchObject({
+        agentId: 'agent-1',
+        memberId: 'jordan',
+        workflowIds: ['workflow-2'],
       })
-      expect(refetchQueries).toHaveBeenCalledTimes(1)
+      await settle(() => refetchQueries.mock.calls.length === 1)
     })
 
     test('keeps only the unassigned rows after a failure, for a retry', async () => {
@@ -424,6 +488,7 @@ describe('AgentMembers', () => {
       await addMayaAndJordan()
 
       await click(button('Assign 2 members'))
+      await settle(() => (toastUnhandledError as jest.Mock).mock.calls.length === 1)
 
       expect(toastUnhandledError).toHaveBeenCalled()
       expect(removeButton('Maya Chen')).toBeNull()
@@ -448,6 +513,102 @@ describe('AgentMembers', () => {
       await click(option('Default'))
 
       expect(button('Assign member')!.disabled).toBe(true)
+    })
+
+    describe("with the Agent's key", () => {
+      const NO_ACCOUNT_KEYS =
+        'Members who have not set up their account keys cannot be assigned to this Agent.'
+      const NO_KEY = "You do not hold this Agent's key, so you cannot assign members to it."
+
+      const sent = (call: number) => assignMember.mock.calls[call][0].variables
+
+      test('a member who holds the key gives each assigned member a copy only they can open', async () => {
+        await openDialog({ identityKey: agent.publicKey, wrappedKeyring: mine }, me)
+        await addMayaAndJordan()
+        await click(button('Assign 2 members'))
+        await settle(() => assignMember.mock.calls.length === 2)
+
+        expect(sent(0)).toMatchObject({ memberId: 'maya', workflowIds: ['workflow-1'] })
+        expect(sent(1)).toMatchObject({ memberId: 'jordan' })
+        expect(await unwrapAgentKeyring(sent(0).wrappedKeyring, maya, agent.publicKey)).toEqual(
+          agent
+        )
+        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, jordan, agent.publicKey)).toEqual(
+          agent
+        )
+        await expect(
+          unwrapAgentKeyring(sent(0).wrappedKeyring, jordan, agent.publicKey)
+        ).rejects.toBeDefined()
+        // The member's own copy is never passed on as it is
+        expect(sent(0).wrappedKeyring).not.toBe(mine)
+      })
+
+      test('a member who has not set up their account keys cannot be assigned to an end-to-end Agent', async () => {
+        await openDialog({ identityKey: agent.publicKey, wrappedKeyring: mine }, me)
+
+        expect(pickerPanel().textContent).toContain('Maya Chen')
+        expect(pickerPanel().textContent).not.toContain('Priya Pending')
+        expect(document.body.textContent).toContain(NO_ACCOUNT_KEYS)
+      })
+
+      test('they can be where the server holds the key, and get no copy', async () => {
+        await openDialog(
+          {
+            identityKey: agent.publicKey,
+            wrappedKeyring: mine,
+            serverSideKeyManagementEnabled: true,
+          },
+          me
+        )
+        expect(document.body.textContent).not.toContain(NO_ACCOUNT_KEYS)
+        await pick('Priya Pending')
+        await click(button('Add another member'))
+        await pick('Maya Chen')
+        await click(button('Assign 2 members'))
+        await settle(() => assignMember.mock.calls.length === 2)
+
+        expect(sent(0)).toEqual({
+          agentId: 'agent-1',
+          memberId: 'priya',
+          workflowIds: ['workflow-1'],
+        })
+        // A member with account keys still gets a copy, to make tokens in their own browser
+        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, maya, agent.publicKey)).toEqual(
+          agent
+        )
+      })
+
+      test('a member who does not hold the key cannot assign anyone to an end-to-end Agent', async () => {
+        await openDialog({ wrappedKeyring: null, serverSideKeyManagementEnabled: false }, me)
+
+        expect(document.body.textContent).toContain(NO_KEY)
+        expect(button('Select a member')!.disabled).toBe(true)
+        expect(document.body.querySelector('input[aria-label="Search members"]')).toBeNull()
+        expect(button('Assign member')!.disabled).toBe(true)
+        expect(assignMember).not.toHaveBeenCalled()
+      })
+
+      test('nor where the server holds the key too, as each member is given a copy', async () => {
+        await openDialog({ wrappedKeyring: null, serverSideKeyManagementEnabled: true }, me)
+
+        expect(document.body.textContent).toContain(NO_KEY)
+        expect(button('Select a member')!.disabled).toBe(true)
+        expect(document.body.querySelector('input[aria-label="Search members"]')).toBeNull()
+        expect(assignMember).not.toHaveBeenCalled()
+      })
+
+      test('nobody is assigned while the keyring that opens the key is locked', async () => {
+        await openDialog({ wrappedKeyring: mine }, null)
+        await pick('Maya Chen')
+        await click(button('Assign member'))
+
+        expect(assignMember).not.toHaveBeenCalled()
+        expect((toastUnhandledError as jest.Mock).mock.calls[0][0].message).toBe(
+          'Unlock your keyring to continue.'
+        )
+        // The row stays, to try again
+        expect(removeButton('Maya Chen')).not.toBeNull()
+      })
     })
   })
 

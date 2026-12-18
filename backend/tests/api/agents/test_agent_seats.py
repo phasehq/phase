@@ -30,6 +30,8 @@ from backend.schema import schema
 from ee.billing.graphene.types import PlanTypeEnum
 from ee.billing.utils import get_org_billable_seats, plan_for
 
+from .agent_keys import new_agent_variables
+
 UPDATE_SEATS = "ee.billing.stripe.update_stripe_subscription_seats"
 
 
@@ -213,14 +215,19 @@ def test_the_graphql_mutation_says_why_no_agent_can_be_added():
 
     result = _execute(
         """
-        mutation($organisationId: ID!) {
-          createAgent(organisationId: $organisationId, name: "Over", harnessType: "other") {
+        mutation(
+          $organisationId: ID!, $identityKey: String!, $handlers: [AgentHandlerInput!]!
+        ) {
+          createAgent(
+            organisationId: $organisationId, name: "Over", harnessType: "other",
+            identityKey: $identityKey, handlers: $handlers
+          ) {
             agent { id }
           }
         }
         """,
         owner,
-        {"organisationId": str(organisation.id)},
+        {"organisationId": str(organisation.id), **new_agent_variables(owner)},
     )
 
     assert [error.message for error in result.errors] == [

@@ -30,6 +30,8 @@ from backend.graphene.agents.mutations import (
 from backend.graphene.mutations.access import UpdateCustomRoleMutation
 from backend.graphene.mutations.organisation import UpdateOrganisationMemberRole
 
+from .agent_keys import copy_for, new_agent_keys
+
 
 AGENT_PERMISSIONS = {
     "permissions": {"Agents": ["create", "read", "update"]},
@@ -169,6 +171,7 @@ def setup(db):
         organisation_id=organisation.id,
         name="Retirement Agent",
         harness_type=Agent.CODEX,
+        **new_agent_keys(owner),
     )
     return SimpleNamespace(
         organisation=organisation,
@@ -203,6 +206,7 @@ def test_a_demoted_admins_token_is_retired_and_assignment_does_not_revive_it(set
         agent_id=setup.agent.id,
         member_id=setup.admin.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.admin),
     )
 
     assert not _live(minted)
@@ -253,6 +257,7 @@ def test_a_role_change_that_keeps_the_access_keeps_the_token(setup):
         agent_id=setup.agent.id,
         member_id=setup.developer.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.developer),
     )
     minted = _mint(setup.developer, setup.agent, setup.workflow)
     other_role = Role.objects.create(
@@ -280,6 +285,7 @@ def test_a_role_that_loses_the_permission_retires_its_holders_tokens(setup):
         agent_id=setup.agent.id,
         member_id=setup.developer.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.developer),
     )
     minted = _mint(setup.developer, setup.agent, setup.workflow)
     owners = _mint(setup.owner, setup.agent, setup.workflow, name="owner laptop")
@@ -316,6 +322,7 @@ def test_a_role_update_that_leaves_out_agent_permissions_keeps_them_and_the_toke
         agent_id=setup.agent.id,
         member_id=setup.developer.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.developer),
     )
     minted = _mint(setup.developer, setup.agent, setup.workflow)
 
@@ -349,6 +356,7 @@ def test_a_role_update_with_empty_agent_permissions_removes_them_and_retires_the
         agent_id=setup.agent.id,
         member_id=setup.developer.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.developer),
     )
     minted = _mint(setup.developer, setup.agent, setup.workflow)
 
@@ -385,6 +393,7 @@ def test_adding_a_workflow_retires_a_token_the_member_could_not_use_there(setup)
         agent_id=setup.agent.id,
         member_id=setup.admin.id,
         workflow_ids=[setup.workflow.id],
+        wrapped_keyring=copy_for(setup.admin),
     ).membership
     assert not _live(stale)
 

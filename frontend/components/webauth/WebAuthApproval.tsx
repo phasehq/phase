@@ -17,6 +17,8 @@ import { FaRobot, FaUserLarge } from 'react-icons/fa6'
 import { SiGnometerminal } from 'react-icons/si'
 import { toast } from 'react-toastify'
 import {
+  CreateAgentTokenOpMutation,
+  CreateAgentTokenOpMutationVariables,
   CreateNewUserTokenMutation,
   CreateNewUserTokenMutationVariables,
   CreateSaTokenMutation,
@@ -63,7 +65,11 @@ import { WebAuthOutcome } from '@/components/webauth/WebAuthEndState'
 import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
 import { useSession, useUser } from '@/contexts/userContext'
-import { MintAgentTokenOp, RevokeAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
+import {
+  CreateAgentTokenOp,
+  MintAgentTokenOp,
+  RevokeAgentTokenOp,
+} from '@/graphql/mutations/agents/manageAgents.gql'
 import { CreateServerSideSAToken } from '@/graphql/mutations/service-accounts/createServerSideServiceAccountToken.gql'
 import { CreateSAToken } from '@/graphql/mutations/service-accounts/createServiceAccountToken.gql'
 import { DeleteServiceAccountTokenOp } from '@/graphql/mutations/service-accounts/deleteServiceAccountToken.gql'
@@ -82,6 +88,7 @@ import {
   getUserKxPrivateKey,
   getUserKxPublicKey,
 } from '@/utils/crypto'
+import { agentTokenRoute, generateAgentToken, unwrapAgentKeyring } from '@/utils/crypto/agents'
 import { generateSAToken } from '@/utils/crypto/service-accounts'
 import {
   getDeviceKey,
@@ -362,6 +369,7 @@ export function WebAuthApproval({
   // organisation. Approving then carries on by itself once the keyring is open.
   const [unlockWanted, setUnlockWanted] = useState(false)
   const [approveOnceUnlocked, setApproveOnceUnlocked] = useState(false)
+  const createOnceUnlocked = useRef<(() => void) | null>(null)
 
   const requestedLifetime = isRequestableLifetime(session.requestedLifetime)
     ? session.requestedLifetime
@@ -389,6 +397,7 @@ export function WebAuthApproval({
     setWorkflowId('')
     setUnlockWanted(false)
     setApproveOnceUnlocked(false)
+    createOnceUnlocked.current = null
   }, [organisationId])
 
   const canMintAgentTokens =
@@ -440,6 +449,10 @@ export function WebAuthApproval({
     MintAgentTokenOp,
     QUIET
   )
+  const [createAgentToken] = useMutation<
+    CreateAgentTokenOpMutation,
+    CreateAgentTokenOpMutationVariables
+  >(CreateAgentTokenOp, QUIET)
   const [deleteUserToken] = useMutation<RevokeUserTokenMutation, RevokeUserTokenMutationVariables>(
     RevokeUserToken,
     QUIET
@@ -481,7 +494,9 @@ export function WebAuthApproval({
   const agents = (agentsData?.agents ?? []).flatMap((item) =>
     item && isAgentActive(item.status) && item.workflows.some(Boolean) ? [item] : []
   )
+  const agentUsable = (item: (typeof agents)[number]) => agentTokenRoute(item, true) !== null
   const agent = agents.find((item) => item.id === agentId) ?? null
+  const agentRoute = agent ? agentTokenRoute(agent, !!keyring) : null
   const workflows = (agent?.workflows ?? []).flatMap((item) => (item ? [item] : []))
   const workflow = workflows.find((item) => item.id === workflowId) ?? null
 
@@ -497,6 +512,18 @@ export function WebAuthApproval({
     setWorkflowId(first?.id ?? '')
   }
 
+  const openCreateAgent = (open: () => void) => {
+    if (keyring) return open()
+    createOnceUnlocked.current = open
+    setUnlockWanted(true)
+  }
+  useEffect(() => {
+    if (!keyring || !createOnceUnlocked.current) return
+    const open = createOnceUnlocked.current
+    createOnceUnlocked.current = null
+    open()
+  }, [keyring])
+
   const pinOffered = canPinToken(!!session.device)
   const pinned = pinOffered && pinTicked
   // An Agent login is checked by the Console on every call, so it is never kept for offline use
@@ -510,11 +537,13 @@ export function WebAuthApproval({
       ? true
       : kind === 'service_account'
         ? !!account && accountUsable(account) && accountRouteUnlocked !== null
-        : canMintAgentTokens && !!agent && !!workflow
+        : canMintAgentTokens && !!agent && agentUsable(agent) && !!workflow
   const unlockFirst =
     kind === 'personal'
       ? !keyring
-      : kind === 'service_account' && accountRoute === null && accountRouteUnlocked !== null
+      : kind === 'service_account'
+        ? accountRoute === null && accountRouteUnlocked !== null
+        : agentRoute === null && !!agent && agentUsable(agent)
   const canApprove = !!organisation && !needsAccountKeys && tokenName !== '' && kindReady
 
   const removeToken = async (made: MadeToken) => {
@@ -653,19 +682,43 @@ export function WebAuthApproval({
         signedInAs = account.name
       } else {
         if (!agent || !workflow) throw new Error('Choose an Agent and a Workflow.')
-        const { data } = await mintAgentToken({
-          variables: {
-            agentId: agent.id,
-            workflowId: workflow.id,
-            name: tokenName,
-            expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
-            ...pin,
-          },
-        })
-        const minted = data?.mintAgentToken?.minted
-        if (!minted?.fullToken) throw new NotDone()
-        made = { kind, id: minted.token.id }
-        pss = minted.fullToken
+        const route = agentTokenRoute(agent, !!keyring)
+        const variables = {
+          agentId: agent.id,
+          workflowId: workflow.id,
+          name: tokenName,
+          expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
+          ...pin,
+        }
+        const agentKeyring =
+          route === 'client' && agent.wrappedKeyring && keyring
+            ? await unwrapAgentKeyring(agent.wrappedKeyring, keyring, agent.identityKey).catch(
+                (error) => {
+                  if (!agent.serverSideKeyManagementEnabled) throw error
+                  return null
+                }
+              )
+            : null
+        if (agentKeyring) {
+          const { pssAgent, mutationPayload } = await generateAgentToken(agentKeyring)
+          const { data } = await createAgentToken({
+            variables: { ...variables, ...mutationPayload },
+          })
+          const id = data?.createAgentToken?.token?.id
+          if (!id) throw new NotDone()
+          made = { kind, id }
+          pss = pssAgent
+        } else if (route) {
+          const { data } = await mintAgentToken({ variables })
+          const minted = data?.mintAgentToken?.minted
+          if (!minted?.fullToken) throw new NotDone()
+          made = { kind, id: minted.token.id }
+          pss = minted.fullToken
+        } else {
+          throw new Error(
+            "You do not hold this Agent's key and server-side key management is not enabled."
+          )
+        }
         signedInAs = agent.name
       }
 
@@ -756,14 +809,10 @@ export function WebAuthApproval({
   return (
     <div className="mx-auto my-auto w-full max-w-2xl py-24">
       {/* The keyring follows the active organisation. It unlocks silently when this browser
-          kept a key for it; otherwise the usual pop-up waits for Approve. An Agent token is
-          made by the server and needs none. */}
-      {organisation &&
-        !needsAccountKeys &&
-        kind !== 'agent' &&
-        (unlockWanted || hasSavedUnlock(user, memberId)) && (
-          <UnlockKeyringDialog organisation={organisation} />
-        )}
+          kept a key for it; otherwise the usual pop-up waits for Approve or for a new Agent. */}
+      {organisation && !needsAccountKeys && (unlockWanted || hasSavedUnlock(user, memberId)) && (
+        <UnlockKeyringDialog organisation={organisation} />
+      )}
 
       <form
         onSubmit={approve}
@@ -1043,7 +1092,7 @@ export function WebAuthApproval({
                               type="button"
                               icon={FaPlus}
                               disabled={working !== null}
-                              onClick={open}
+                              onClick={() => openCreateAgent(open)}
                             >
                               Create Agent
                             </Button>
@@ -1083,7 +1132,7 @@ export function WebAuthApproval({
                                       type="button"
                                       className={VIEW_LINK}
                                       disabled={working !== null}
-                                      onClick={open}
+                                      onClick={() => openCreateAgent(open)}
                                     >
                                       <FaPlus aria-hidden="true" className="size-2.5" />
                                       New Agent
@@ -1114,6 +1163,10 @@ export function WebAuthApproval({
                                 <Icon aria-hidden="true" className={clsx('size-3.5', iconClass)} />
                               ),
                               detail: <span className="text-2xs text-neutral-500">{label}</span>,
+                              disabled: !agentUsable(item),
+                              note: agentUsable(item)
+                                ? undefined
+                                : "You do not hold this Agent's key",
                               href: agentPath(organisation.name, item.id),
                             }
                           })}

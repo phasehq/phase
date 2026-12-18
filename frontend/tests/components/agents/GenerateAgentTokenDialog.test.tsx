@@ -1,13 +1,28 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useMutation } from '@apollo/client'
+import _sodium from 'libsodium-wrappers-sumo'
+import { toast } from 'react-toastify'
 import { MintAgentTokenDialog } from '@/components/agents/AgentDialogs'
-import { MintAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
+import { KeyringContext } from '@/contexts/keyringContext'
+import { CreateAgentTokenOp, MintAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
 import { generateAgentName } from '@/utils/agents/names'
+import { OrganisationKeyring, getUserKxPublicKey } from '@/utils/crypto'
+import {
+  AgentKeyring,
+  newAgentKeyring,
+  UNUSABLE_AGENT_KEY,
+  wrapAgentKeyring,
+} from '@/utils/crypto/agents'
 import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
+  CreateAgentTokenOp: Symbol('CreateAgentTokenOp'),
   MintAgentTokenOp: Symbol('MintAgentTokenOp'),
+}))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useNewAgentKeys: () => jest.fn(),
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
 }))
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({}))
@@ -112,6 +127,7 @@ describe('MintAgentTokenDialog', () => {
   let container: HTMLDivElement
   let root: Root
   let generateToken: jest.Mock
+  let createToken: jest.Mock
   let resetMint: jest.Mock
 
   beforeEach(() => {
@@ -121,10 +137,14 @@ describe('MintAgentTokenDialog', () => {
     generateToken = jest.fn().mockResolvedValue({
       data: { mintAgentToken: { minted: { fullToken: 'pss_agent:test' } } },
     })
+    createToken = jest
+      .fn()
+      .mockResolvedValue({ data: { createAgentToken: { token: { id: 'token-1' } } } })
     resetMint = jest.fn()
     ;(useMutation as jest.Mock).mockImplementation((document) => {
       if (document === MintAgentTokenOp)
         return [generateToken, { loading: false, reset: resetMint }]
+      if (document === CreateAgentTokenOp) return [createToken, { loading: false }]
       throw new Error('Unexpected mutation in GenerateAgentTokenDialog test')
     })
     ;(generateAgentName as jest.Mock)
@@ -139,14 +159,28 @@ describe('MintAgentTokenDialog', () => {
     jest.clearAllMocks()
   })
 
-  const renderDialog = async (harnessType = 'codex') => {
+  // An Agent whose key the server holds, as every test below that is not about keys uses
+  const renderDialog = async (
+    harnessType = 'codex',
+    custody: {
+      identityKey?: string
+      wrappedKeyring?: string | null
+      serverSideKeyManagementEnabled?: boolean
+    } = {
+      serverSideKeyManagementEnabled: true,
+    },
+    keyring: OrganisationKeyring | null = null
+  ) => {
     await act(async () => {
       root.render(
-        <MintAgentTokenDialog
-          agentId="agent-1"
-          workflows={[{ id: 'workflow-1', name: 'Default' }]}
-          harnessType={harnessType}
-        />
+        <KeyringContext.Provider value={{ keyring, setKeyring: () => {} }}>
+          <MintAgentTokenDialog
+            agentId="agent-1"
+            workflows={[{ id: 'workflow-1', name: 'Default' }]}
+            harnessType={harnessType}
+            {...custody}
+          />
+        </KeyringContext.Provider>
       )
     })
   }
@@ -281,6 +315,221 @@ describe('MintAgentTokenDialog', () => {
     await openDialog()
 
     expect(container.querySelector<HTMLElement>('[role="dialog"]')!.dataset.size).toBe('md')
+  })
+
+  describe('where the token is made', () => {
+    let member: OrganisationKeyring
+    let agent: AgentKeyring
+    let copy: string
+
+    beforeAll(async () => {
+      await _sodium.ready
+      const signing = _sodium.crypto_sign_keypair()
+      member = {
+        publicKey: _sodium.to_hex(signing.publicKey),
+        privateKey: _sodium.to_hex(signing.privateKey),
+        symmetricKey: '00'.repeat(32),
+      }
+      agent = await newAgentKeyring()
+      copy = await wrapAgentKeyring(agent, member.publicKey)
+    })
+
+    const submit = async () => {
+      await openDialog()
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click()
+        for (let turn = 0; turn < 20; turn += 1)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const shownToken = () => container.querySelector('code.select-all')?.textContent ?? null
+    const generate = () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!
+
+    test('a member who holds the key makes it in the browser, and only its digest is sent', async () => {
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
+      await submit()
+
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(createToken).toHaveBeenCalledTimes(1)
+      const { variables, refetchQueries } = createToken.mock.calls[0][0]
+      expect(refetchQueries).toEqual(['GetAgentDetail'])
+      expect(Object.keys(variables).sort()).toEqual([
+        'agentId',
+        'expiresAt',
+        'identityKey',
+        'name',
+        'tokenDigest',
+        'workflowId',
+        'wrappedKeyShare',
+      ])
+      expect(variables).toMatchObject({
+        agentId: 'agent-1',
+        workflowId: 'workflow-1',
+        name: 'steady-cobalt-forest',
+        expiresAt: null,
+        identityKey: await getUserKxPublicKey(agent.publicKey),
+      })
+
+      // The token on screen is the one made here, for this Agent's key
+      const token = shownToken()!
+      const [prefix, version, value, identityKey, share, wrapKey] = token.split(':')
+      expect([prefix, version]).toEqual(['pss_agent', 'v1'])
+      expect(identityKey).toBe(variables.identityKey)
+      expect(variables.tokenDigest).toBe(
+        _sodium.to_hex(_sodium.crypto_generichash(32, _sodium.from_string(value), null))
+      )
+      // Neither the token nor what unwraps its key share leaves the browser
+      const sent = JSON.stringify(variables)
+      for (const secret of [value, share, wrapKey]) expect(sent).not.toContain(secret)
+    })
+
+    test('the server makes it when it holds the key and the member does not', async () => {
+      await renderDialog('codex', { serverSideKeyManagementEnabled: true }, member)
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).toHaveBeenCalledTimes(1)
+      expect(shownToken()).toBe('pss_agent:test')
+    })
+
+    test('the browser comes first when the member and the server both hold the key', async () => {
+      await renderDialog(
+        'codex',
+        {
+          identityKey: agent.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
+        member
+      )
+      await submit()
+
+      expect(createToken).toHaveBeenCalledTimes(1)
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(shownToken()).toMatch(/^pss_agent:v1:/)
+    })
+
+    test('with the keyring locked, the server makes it if it holds the key', async () => {
+      await renderDialog(
+        'codex',
+        {
+          identityKey: agent.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
+        null
+      )
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).toHaveBeenCalledTimes(1)
+    })
+
+    test('a member who does not hold the key is told so, and cannot generate one', async () => {
+      await renderDialog(
+        'codex',
+        { wrappedKeyring: null, serverSideKeyManagementEnabled: false },
+        member
+      )
+      await openDialog()
+
+      expect(container.textContent).toContain(
+        "You do not hold this Agent's key, so you cannot generate a token for it."
+      )
+      expect(generate().disabled).toBe(true)
+      await act(async () => {
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        await Promise.resolve()
+      })
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(shownToken()).toBeNull()
+    })
+
+    test('a member who can generate one is told nothing about the key', async () => {
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
+      await openDialog()
+
+      expect(container.textContent).not.toContain('You do not hold')
+      expect(generate().disabled).toBe(false)
+    })
+
+    test('a held key with the keyring locked asks for the keyring, and makes nothing', async () => {
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, null)
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(toast.error).toHaveBeenCalledWith('Unlock your keyring to continue.')
+      expect(shownToken()).toBeNull()
+    })
+
+    test('a token the server did not record is not shown', async () => {
+      createToken.mockResolvedValue({ data: { createAgentToken: null } })
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
+      await submit()
+
+      expect(shownToken()).toBeNull()
+      expect(toast.error).toHaveBeenCalledWith('The token was not returned')
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    test('a token the server refused is not shown', async () => {
+      createToken.mockRejectedValue(new Error('Invalid Agent token material'))
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
+      await submit()
+
+      expect(shownToken()).toBeNull()
+      expect(toast.error).toHaveBeenCalledWith('Invalid Agent token material')
+    })
+
+    test("a copy that is another Agent's key makes nothing in the browser", async () => {
+      const other = await newAgentKeyring()
+      await renderDialog('codex', { identityKey: other.publicKey, wrappedKeyring: copy }, member)
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(shownToken()).toBeNull()
+      expect(toast.error).toHaveBeenCalledWith(UNUSABLE_AGENT_KEY)
+    })
+
+    test('the server makes it when the copy cannot be used and it holds the key', async () => {
+      const other = await newAgentKeyring()
+      await renderDialog(
+        'codex',
+        {
+          identityKey: other.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
+        member
+      )
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).toHaveBeenCalledTimes(1)
+    })
+
+    test("a copy of the key that is not the member's makes nothing", async () => {
+      const stranger = _sodium.crypto_sign_keypair()
+      await renderDialog(
+        'codex',
+        { identityKey: agent.publicKey, wrappedKeyring: copy },
+        {
+          publicKey: _sodium.to_hex(stranger.publicKey),
+          privateKey: _sodium.to_hex(stranger.privateKey),
+          symmetricKey: '00'.repeat(32),
+        }
+      )
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(shownToken()).toBeNull()
+      expect(toast.error).toHaveBeenCalledWith('The operation could not be completed')
+    })
   })
 
   test('keeps the token on screen until it is copied', async () => {

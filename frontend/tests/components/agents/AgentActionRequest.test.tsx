@@ -24,6 +24,9 @@ jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
   __esModule: true,
   default: Symbol('GetServerKey'),
 }))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
+}))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useMutation: jest.fn(),

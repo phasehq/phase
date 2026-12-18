@@ -8,7 +8,9 @@ import django_rq
 from api.management.commands import rqworker
 
 
-def _start(command, init_session_purge=None, init_log_partitions=None):
+def _start(
+    command, init_session_purge=None, init_log_partitions=None, init_key_copy_sweep=None
+):
     with patch.object(rqworker.multiprocessing, "Process") as process, patch.object(
         rqworker, "wait", side_effect=KeyboardInterrupt
     ), patch.object(command, "bootstrap_log_stream_schedule"), patch(
@@ -17,6 +19,9 @@ def _start(command, init_session_purge=None, init_log_partitions=None):
     ), patch(
         "api.tasks.log_partitions.init_log_partition_maintenance",
         init_log_partitions or MagicMock(),
+    ), patch(
+        "api.tasks.agent_key_copies.init_agent_key_copy_sweep",
+        init_key_copy_sweep or MagicMock(),
     ):
         command.handle(queue="default", num_workers=1)
     return process
@@ -118,4 +123,21 @@ def test_a_failed_partition_registration_does_not_stop_the_workers():
             init_log_partitions=MagicMock(side_effect=ConnectionError("Redis is down")),
         )
 
+    assert process.return_value.start.called
+
+
+def test_registers_the_agent_key_copy_sweep_at_startup():
+    init = MagicMock()
+    with patch.object(rqworker.Command, "bootstrap_org_deletion_schedule"):
+        _start(rqworker.Command(), init_key_copy_sweep=init)
+
+    init.assert_called_once_with()
+
+
+def test_a_failed_key_copy_sweep_registration_does_not_stop_the_workers():
+    init = MagicMock(side_effect=ConnectionError("Redis is down"))
+    with patch.object(rqworker.Command, "bootstrap_org_deletion_schedule"):
+        process = _start(rqworker.Command(), init_key_copy_sweep=init)
+
+    init.assert_called_once_with()
     assert process.return_value.start.called

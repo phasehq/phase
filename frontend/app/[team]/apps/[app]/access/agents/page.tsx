@@ -6,19 +6,13 @@ import { useQuery } from '@apollo/client'
 import { FaBan, FaRobot } from 'react-icons/fa'
 import { organisationContext } from '@/contexts/organisationContext'
 import { useAppPermissions } from '@/hooks/useAppPermissions'
-import { GetApps } from '@/graphql/queries/getApps.gql'
 import { GetAppAgentAccess } from '@/graphql/queries/apps/getAppAgentAccess.gql'
 import { EmptyState } from '@/components/common/EmptyState'
 import Spinner from '@/components/common/Spinner'
 import { GrantExpiryText } from '@/components/agents/AgentGrantExtras'
 import { AgentError } from '@/components/agents/AgentUI'
 import { agentPath } from '@/utils/agents/routes'
-import {
-  SSE_REQUIRED_LINE,
-  describeAppAccess,
-  readAppAccess,
-  type EnvironmentRef,
-} from '@/utils/agents/appAccess'
+import { describeAppAccess, readAppAccess, type EnvironmentRef } from '@/utils/agents/appAccess'
 import { AppEnvironments } from '@/components/agents/WithheldAsset'
 
 type AgentAccessRow = {
@@ -48,14 +42,9 @@ export default function AppAgents(props: { params: Promise<{ team: string; app: 
     skip: !organisation || !canRead,
     fetchPolicy: 'cache-and-network',
   })
-  const { data: appsData, loading: appsLoading } = useQuery(GetApps, {
-    variables: { organisationId: organisation?.id, appId: params.app },
-    skip: !organisation,
-  })
-  const sseEnabled = appsData?.apps?.[0]?.sseEnabled === true
   const rows: AgentAccessRow[] = (data?.appAgentAccess ?? []).filter(Boolean)
 
-  if (!organisation || (loading && !data) || (appsLoading && !appsData))
+  if (!organisation || (loading && !data))
     return (
       <div className="flex h-full max-h-screen w-full items-center justify-center overflow-y-auto">
         <Spinner size="md" />
@@ -92,11 +81,7 @@ export default function AppAgents(props: { params: Promise<{ team: string; app: 
       {rows.length === 0 ? (
         <EmptyState
           title="No Agents"
-          subtitle={
-            sseEnabled
-              ? 'No Agent Workflow can use this app. Grant a Workflow an App secrets Connection to give it access.'
-              : SSE_REQUIRED_LINE
-          }
+          subtitle="No Agent Workflow can use this app. Grant a Workflow an App secrets Connection to give it access."
           graphic={
             <div className="text-center text-5xl text-neutral-300 dark:text-neutral-700">
               <FaRobot />

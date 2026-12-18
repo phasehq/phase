@@ -28,7 +28,7 @@ from api.utils.agent_access import iso_timestamp
 from api.utils.agent_app_access import DEFAULT_POLICY, set_connection_environments
 from api.utils.agent_config import APP_SERVICE_TYPE
 from api.utils.agents import mint_agent_token
-from api.utils.crypto import encrypt_asymmetric, random_hex
+from api.utils.crypto import encrypt_asymmetric, env_keypair, random_hex
 from api.utils.secrets import compute_key_digest, get_environment_keys
 
 from .custom_connections import (
@@ -59,6 +59,9 @@ def lab(db, monkeypatch):
 
 
 def sse_app(space, name="orders-service", environments=("Development", "Staging", "Production"), *, sse=True):
+    """An app whose environments, with server-side encryption, each carry the
+    ``seed``, ``salt`` and ``private_key`` of their server key for the test."""
+
     app = App.objects.create(
         organisation=space.organisation,
         name=name,
@@ -70,12 +73,14 @@ def sse_app(space, name="orders-service", environments=("Development", "Staging"
     )
     created = []
     for index, env_name in enumerate(environments):
+        seed, salt = random_hex(32), random_hex(32)
+        public_key, private_key = env_keypair(seed)
         environment = Environment.objects.create(
             app=app,
             name=env_name,
             env_type=ENV_TYPES.get(env_name, "custom"),
             index=index,
-            identity_key="00" * 32,
+            identity_key=public_key if sse else "00" * 32,
             wrapped_seed="00",
             wrapped_salt="00",
         )
@@ -83,10 +88,12 @@ def sse_app(space, name="orders-service", environments=("Development", "Staging"
             server_public = SERVER_KEYPAIR[0].hex()
             ServerEnvironmentKey.objects.create(
                 environment=environment,
-                identity_key="00" * 32,
-                wrapped_seed=encrypt_asymmetric(random_hex(32), server_public),
-                wrapped_salt=encrypt_asymmetric(random_hex(32), server_public),
+                identity_key=public_key,
+                wrapped_seed=encrypt_asymmetric(seed, server_public),
+                wrapped_salt=encrypt_asymmetric(salt, server_public),
             )
+            environment.seed, environment.salt = seed, salt
+            environment.private_key = private_key
         created.append(environment)
     return app, created
 

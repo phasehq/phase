@@ -28,9 +28,6 @@ export const APP_CLASS_HINT: Record<AppClass, string> = {
   delete: 'Remove secrets',
 }
 
-export const SSE_REQUIRED_LINE =
-  "Agent access needs server-side encryption. Enable it in the app's settings."
-
 /** Shown wherever a member gives an Agent an app's secrets: unlike other
  * Connections, the values themselves reach whoever holds the Agent's token. */
 export const TOKEN_HOLDERS_LINE =
@@ -48,6 +45,17 @@ export const ACCESS_LEVEL_LABEL: Record<AppAccessLevel, string> = {
 
 export type AppRef = { id: string; name: string; sseEnabled?: boolean }
 export type EnvironmentRef = { id: string; name: string; envType?: string }
+
+export const endToEndApp = (app?: { sseEnabled?: boolean | null } | null) =>
+  app?.sseEnabled === false
+
+export type AppAccessAgent = {
+  identityKey: string
+  serverSideKeyManagementEnabled?: boolean | null
+}
+
+export const SERVER_READS_LINE =
+  "Server-side key management is on for this Agent, so Phase's servers can read this app's secrets through it."
 
 export type ClassAccess = { effect: PolicyEffect; until?: string }
 export type AppAccess = Record<AppClass, ClassAccess>

@@ -5,6 +5,7 @@ query GetAgentMesh($organisationId: ID!) {
     createdAt
     agent {
       id
+      identityKey
     }
     grants {
       id

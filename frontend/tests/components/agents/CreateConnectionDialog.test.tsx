@@ -15,6 +15,10 @@ jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   CreateAgentConnectionOp: Symbol('CreateAgentConnectionOp'),
   UpdateAgentConnectionOp: Symbol('UpdateAgentConnectionOp'),
 }))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useNewAgentKeys: () => jest.fn(),
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
+}))
 jest.mock('@/components/agents/AgentPresetPicker', () => ({
   AgentPresetPicker: ({ onChoose }: { onChoose: (preset: null) => void }) => (
     <button type="button" onClick={() => onChoose(null)}>

@@ -3,6 +3,7 @@
 import clsx from 'clsx'
 import Link from 'next/link'
 import { FaExternalLinkAlt, FaPause, FaPlay, FaServer } from 'react-icons/fa'
+import { FaArrowDownUpLock } from 'react-icons/fa6'
 import { Button } from '@/components/common/Button'
 import CopyButton from '@/components/common/CopyButton'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
@@ -10,6 +11,7 @@ import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import {
   AgentHarnessDialog,
   AgentNameField,
+  ConfirmAgentAction,
   DeleteAgentDialog,
 } from '@/components/agents/AgentDialogs'
 import {
@@ -21,6 +23,7 @@ import { AgentBadge, AgentTime, agentCardSurface } from '@/components/agents/Age
 import { CREDENTIAL_FORMATS } from '@/utils/agents/credentialFormats'
 import { STORED_SECRET_COVERAGE } from '@/utils/agents/storedSecretCoverage'
 import { FORMAT_CANARY_TRY } from '@/utils/agents/tryPrompts'
+import type { AgentKeyCustody } from '@/utils/crypto/agents'
 
 type SettingsAgent = {
   id: string
@@ -30,7 +33,7 @@ type SettingsAgent = {
   lastSeenAt?: string | null
   detectCredentialFormats?: boolean | null
   createdBy?: { fullName?: string | null; email?: string | null } | null
-}
+} & AgentKeyCustody
 
 const LEAK_PROTECTION_DOCS = 'https://docs.phase.dev/cli/ai#which-values-phase-knows'
 
@@ -117,27 +120,32 @@ export function AgentSettings({
   active,
   canUpdate,
   canDelete,
+  canEnableServerKeys,
   updating,
   logsHref,
   onToggleStatus,
   onToggleFormats,
+  onEnableServerKeys,
   onDeleted,
 }: {
   agent: SettingsAgent
   active: boolean
   canUpdate: boolean
   canDelete: boolean
+  canEnableServerKeys: boolean
   updating: boolean
   /** The Agent's Logs tab, where a replaced check value shows. */
   logsHref: string
   onToggleStatus: () => void
   onToggleFormats: () => void
+  onEnableServerKeys: () => Promise<void>
   onDeleted: () => void
 }) {
   const harness = agentHarnessMeta(agent.harnessType)
   const HarnessIcon = harness.Icon
   const creator = agent.createdBy?.fullName || agent.createdBy?.email || 'Unknown'
   const formats = !!agent.detectCredentialFormats
+  const serverKeys = !!agent.serverSideKeyManagementEnabled
 
   return (
     <div className="space-y-8">
@@ -248,22 +256,71 @@ export function AgentSettings({
       </section>
 
       <section aria-label="Encryption" className="space-y-3">
-        <SectionHeader title="Encryption" description="How Phase keeps this Agent's credentials." />
-        <div className="flex items-start gap-3 rounded-lg bg-sky-400/10 p-3 ring-1 ring-inset ring-sky-400/20">
-          <FaServer
-            aria-hidden="true"
-            className="mt-0.5 size-4 shrink-0 text-sky-600 dark:text-sky-500"
-          />
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-sky-600 dark:text-sky-500">
-              Server-side KMS
+        <SectionHeader
+          title="Encryption"
+          description="Who holds this Agent's key, and how Phase keeps its credentials."
+        />
+        {serverKeys ? (
+          <div className="flex items-start gap-3 rounded-lg bg-sky-400/10 p-3 ring-1 ring-inset ring-sky-400/20">
+            <FaServer
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-sky-600 dark:text-sky-500"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-sky-600 dark:text-sky-500">
+                Server-side key management
+              </div>
+              <p className="mt-0.5 text-xs text-neutral-500">
+                Phase&apos;s servers hold a copy of this Agent&apos;s key. They can make its tokens
+                and read what the Agent can read.
+              </p>
             </div>
-            <p className="mt-0.5 text-xs text-neutral-500">
-              The credentials of the Connections this Agent uses are encrypted on the server, and
-              Phase releases them only to the Phase proxy running a Workflow they are granted to.
-            </p>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-start gap-3 rounded-lg bg-emerald-400/10 p-3 ring-1 ring-inset ring-emerald-400/20">
+            <FaArrowDownUpLock
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
+                End-to-end encrypted
+              </div>
+              <p className="mt-0.5 text-xs text-neutral-500">
+                Phase&apos;s servers do not hold this Agent&apos;s key. Its tokens are made in the
+                browser, and Phase&apos;s servers cannot read the secrets it uses from end-to-end
+                encrypted apps.
+              </p>
+            </div>
+          </div>
+        )}
+        {canEnableServerKeys && !serverKeys && agent.wrappedKeyring && (
+          <div className="flex flex-col gap-3 rounded-lg p-3 ring-1 ring-inset ring-neutral-500/20 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">Server-side key management</div>
+              <p className="text-xs text-neutral-500">
+                Let Phase&apos;s servers keep a copy of this Agent&apos;s key, so that members who
+                do not hold it can make its tokens too.
+              </p>
+            </div>
+            <span className="shrink-0">
+              <ConfirmAgentAction
+                title="Turn on server-side key management"
+                description="Phase's servers will hold this Agent's key and can read what the Agent can read. This cannot be turned off yet."
+                actionLabel="Turn on"
+                danger={false}
+                triggerVariant="secondary"
+                triggerProps={{ icon: FaServer }}
+                onConfirm={onEnableServerKeys}
+              />
+            </span>
+          </div>
+        )}
+        <p className="text-xs text-neutral-500">
+          The credentials of the third-party Connections this Agent uses are encrypted on the
+          server, and Phase releases them only to the Phase proxy running a Workflow they are
+          granted to.
+        </p>
       </section>
 
       {(canUpdate || canDelete) && (

@@ -335,12 +335,14 @@ mutation UpdateAgentAppConnectionOp(
   $name: String
   $environmentIds: [ID!]
   $expectedEnvironmentIds: [ID!]
+  $agentEnvironmentKeys: [AgentEnvironmentKeyInput!]
 ) {
   updateAgentAppConnection(
     connectionId: $connectionId
     name: $name
     environmentIds: $environmentIds
     expectedEnvironmentIds: $expectedEnvironmentIds
+    agentEnvironmentKeys: $agentEnvironmentKeys
   ) {
     connection {
       id
