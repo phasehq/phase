@@ -275,17 +275,17 @@ def test_a_member_removed_while_given_a_copy_of_the_key_keeps_none(space, monkey
     developer = _member(space.organisation, space.developer_role, "developer")
     membership = AgentMembership.objects.create(agent=agent, member=developer)
     holding, release = threading.Event(), threading.Event()
-    real_members = agent_mutations._handler_members
+    real_recipients = agent_mutations.agent_key_recipients
 
-    def held_after_the_membership_is_read(*arguments):
-        members = real_members(*arguments)
+    def held_after_the_membership_is_read(*arguments, **options):
+        recipients = real_recipients(*arguments, **options)
         if threading.current_thread() is giving:
             holding.set()
             release.wait(15)
-        return members
+        return recipients
 
     monkeypatch.setattr(
-        agent_mutations, "_handler_members", held_after_the_membership_is_read
+        agent_mutations, "agent_key_recipients", held_after_the_membership_is_read
     )
     giving = _Side(
         lambda: UpdateAgentHandlersMutation.mutate(
@@ -295,9 +295,10 @@ def test_a_member_removed_while_given_a_copy_of_the_key_keeps_none(space, monkey
             handlers=[
                 SimpleNamespace(
                     agent_id=agent.id,
-                    member_id=developer.id,
+                    member_id=member.id,
                     wrapped_keyring="ph:v1:" + "ab" * 32 + ":copy",
                 )
+                for member in (space.owner, space.admin, space.other_admin, developer)
             ],
         )
     )

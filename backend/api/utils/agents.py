@@ -28,6 +28,7 @@ from api.utils.access.permissions import (
     role_has_global_access,
     role_has_permission,
 )
+from api.utils.access.roles import ADMIN_ROLE_KEY, OWNER_ROLE_KEY
 from api.utils.crypto import (
     ed25519_pk_to_kx,
     ed25519_to_kx,
@@ -227,6 +228,54 @@ def retire_member_agent_authentication(
         updated_at=now,
         wrapped_key_share="",
     )
+
+
+def agent_key_recipients(organisation, agent_ids=None, *, lock=False):
+    """The members who should hold a copy of each Agent's key, by Agent ID:
+    active members with account keys whose role reaches every Agent, and
+    those assigned to the Agent. ``agent_ids`` defaults to every live Agent of
+    the organisation. With ``lock``, the memberships and members read are
+    locked, in that order."""
+
+    if agent_ids is None:
+        agent_ids = Agent.objects.filter(
+            organisation=organisation, deleted_at__isnull=True
+        ).values_list("id", flat=True)
+    agent_ids = {str(agent_id) for agent_id in agent_ids}
+    memberships = AgentMembership.objects.filter(
+        agent_id__in=agent_ids, deleted_at__isnull=True
+    ).order_by("id")
+    if lock:
+        memberships = memberships.select_for_update(of=("self",))
+    assigned = list(memberships.values_list("agent_id", "member_id"))
+    members = (
+        OrganisationMember.objects.select_related("role")
+        .filter(
+            Q(
+                role__is_default=True,
+                role__managed_key__in=(OWNER_ROLE_KEY, ADMIN_ROLE_KEY),
+            )
+            | Q(id__in={member_id for _, member_id in assigned}),
+            organisation=organisation,
+            deleted_at__isnull=True,
+            identity_key__isnull=False,
+        )
+        .exclude(identity_key="")
+        .order_by("id")
+    )
+    if lock:
+        members = members.select_for_update(of=("self",))
+    members = {str(member.id): member for member in members}
+    reach_every_agent = {
+        member_id: member
+        for member_id, member in members.items()
+        if role_has_global_access(member.role)
+    }
+    recipients = {agent_id: dict(reach_every_agent) for agent_id in agent_ids}
+    for agent_id, member_id in assigned:
+        if str(member_id) in members:
+            recipients[str(agent_id)][str(member_id)] = members[str(member_id)]
+    return recipients
 
 
 def drop_unreachable_agent_handlers(member_id, agent_id=None):

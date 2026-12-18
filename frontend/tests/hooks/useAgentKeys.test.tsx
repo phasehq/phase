@@ -3,22 +3,36 @@ import { createRoot, type Root } from 'react-dom/client'
 import _sodium from 'libsodium-wrappers-sumo'
 
 const mockQuery = jest.fn()
+const mockMutate = jest.fn()
 
 jest.mock('@/graphql/queries/agents/getAgentMesh.gql', () => ({ GetAgentMesh: 'GetAgentMesh' }))
+jest.mock('@/graphql/queries/agents/getAgentKeyRecipients.gql', () => ({
+  GetAgentKeyRecipients: 'GetAgentKeyRecipients',
+}))
+jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
+  UpdateAgentHandlersOp: 'UpdateAgentHandlersOp',
+}))
 jest.mock('@/graphql/queries/organisation/getGlobalAccessUsers.gql', () => ({
   GetGlobalAccessUsers: 'GetGlobalAccessUsers',
 }))
 jest.mock('@/graphql/queries/secrets/getEnvironmentKey.gql', () => ({
   GetEnvironmentKey: 'GetEnvironmentKey',
 }))
-jest.mock('@apollo/client', () => ({ useApolloClient: () => ({ query: mockQuery }) }))
+jest.mock('@apollo/client', () => ({
+  useApolloClient: () => ({ query: mockQuery, mutate: mockMutate }),
+}))
 jest.mock('@/contexts/keyringContext', () => ({
   KeyringContext: jest
     .requireActual<typeof React>('react')
     .createContext({ keyring: null, setKeyring: () => {} }),
 }))
 
-import { useAgentEnvironmentKeys, useNewAgentKeys } from '@/hooks/useAgentKeys'
+import {
+  useAgentEnvironmentKeys,
+  useNewAgentKeys,
+  useShareMissingAgentKeys,
+  useUpdateAgentHandlers,
+} from '@/hooks/useAgentKeys'
 import { KeyringContext } from '@/contexts/keyringContext'
 import {
   OrganisationKeyring,
@@ -30,7 +44,12 @@ import {
   newEnvSeed,
   wrapEnvSecretsForAccount,
 } from '@/utils/crypto'
-import { AgentKeyring, newAgentKeyring, unwrapAgentKeyring } from '@/utils/crypto/agents'
+import {
+  AgentKeyring,
+  newAgentKeyring,
+  unwrapAgentKeyring,
+  wrapAgentKeyring,
+} from '@/utils/crypto/agents'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -109,6 +128,7 @@ describe('Agent keys made in the browser', () => {
     document.body.appendChild(container)
     root = createRoot(container)
     mockQuery.mockReset()
+    mockMutate.mockReset()
   })
 
   afterEach(async () => {
@@ -388,6 +408,344 @@ describe('Agent keys made in the browser', () => {
       expect(keys).toEqual([])
       expect(mockQuery).toHaveBeenCalledTimes(1)
       expect(mockQuery.mock.calls[0][0].query).toBe('GetAgentMesh')
+    })
+  })
+})
+
+describe('sharing the Agent keys a member holds', () => {
+  let container: HTMLDivElement
+  let root: Root
+  let me: OrganisationKeyring
+  let admin: OrganisationKeyring
+  let developer: OrganisationKeyring
+  let deployAgent: AgentKeyring
+  let reviewAgent: AgentKeyring
+  let updateAgentHandlers: ReturnType<typeof useUpdateAgentHandlers>
+
+  const Probe = ({
+    organisation,
+  }: {
+    organisation?: Parameters<typeof useShareMissingAgentKeys>[0]
+  }) => {
+    updateAgentHandlers = useUpdateAgentHandlers()
+    useShareMissingAgentKeys(organisation)
+    return null
+  }
+
+  const render = async (
+    organisation?: Parameters<typeof useShareMissingAgentKeys>[0],
+    keyring: OrganisationKeyring | null = me
+  ) => {
+    await act(async () => {
+      root.render(
+        <KeyringContext.Provider value={{ keyring, setKeyring: () => {} }}>
+          <Probe organisation={organisation} />
+        </KeyringContext.Provider>
+      )
+    })
+    // The check on load runs after the render
+    await act(async () => {
+      for (let turn = 0; turn < 20; turn += 1)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+
+  const recipient = (id: string, keyring: OrganisationKeyring) => ({
+    id,
+    identityKey: keyring.publicKey,
+  })
+
+  type ListedAgent = {
+    id: string
+    identityKey: string
+    wrappedKeyring: string | null
+    missingKeyCopies: number
+    keyRecipients: { id: string; identityKey: string }[]
+  }
+
+  // As the Console lists the Agents to a member who holds copies and may share them
+  const listed = async ({ missing = 0 } = {}): Promise<{
+    data: { agents: (ListedAgent | null)[] }
+  }> => ({
+    data: {
+      agents: [
+        {
+          id: 'agent-deploy',
+          identityKey: deployAgent.publicKey,
+          wrappedKeyring: await wrapAgentKeyring(deployAgent, me.publicKey),
+          missingKeyCopies: missing,
+          keyRecipients: [
+            recipient('member-me', me),
+            recipient('member-admin', admin),
+            recipient('member-dev', developer),
+          ],
+        },
+        // The member holds no copy of this one
+        {
+          id: 'agent-server',
+          identityKey: reviewAgent.publicKey,
+          wrappedKeyring: null,
+          missingKeyCopies: 0,
+          keyRecipients: [],
+        },
+        {
+          id: 'agent-review',
+          identityKey: reviewAgent.publicKey,
+          wrappedKeyring: await wrapAgentKeyring(reviewAgent, me.publicKey),
+          missingKeyCopies: 0,
+          keyRecipients: [recipient('member-me', me), recipient('member-admin', admin)],
+        },
+        null,
+      ],
+    },
+  })
+
+  const sentHandlers = () => mockMutate.mock.calls[0][0].variables.handlers
+
+  beforeAll(async () => {
+    await _sodium.ready
+    me = newMember()
+    admin = newMember()
+    developer = newMember()
+    deployAgent = await newAgentKeyring()
+    reviewAgent = await newAgentKeyring()
+  })
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    mockQuery.mockReset()
+    mockMutate.mockReset()
+    mockMutate.mockResolvedValue({ data: { updateAgentHandlers: { ok: true } } })
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    jest.restoreAllMocks()
+  })
+
+  describe('on request', () => {
+    test('every member listed gets a copy of each key the member holds, in one call with the whole set', async () => {
+      mockQuery.mockResolvedValue(await listed())
+      await render()
+
+      const result = await updateAgentHandlers('org-1')
+
+      expect(result).toEqual({ skipped: [] })
+      expect(mockQuery).toHaveBeenCalledWith({
+        query: 'GetAgentKeyRecipients',
+        variables: { organisationId: 'org-1' },
+        fetchPolicy: 'network-only',
+      })
+      expect(mockMutate).toHaveBeenCalledTimes(1)
+      expect(mockMutate.mock.calls[0][0].mutation).toBe('UpdateAgentHandlersOp')
+      expect(mockMutate.mock.calls[0][0].variables.organisationId).toBe('org-1')
+      expect(sentHandlers().map((handler: any) => [handler.agentId, handler.memberId])).toEqual([
+        ['agent-deploy', 'member-me'],
+        ['agent-deploy', 'member-admin'],
+        ['agent-deploy', 'member-dev'],
+        ['agent-review', 'member-me'],
+        ['agent-review', 'member-admin'],
+      ])
+      const [mine, admins, developers, , reviewForAdmin] = sentHandlers()
+      expect(await unwrapAgentKeyring(mine.wrappedKeyring, me, deployAgent.publicKey)).toEqual(
+        deployAgent
+      )
+      expect(await unwrapAgentKeyring(admins.wrappedKeyring, admin, deployAgent.publicKey)).toEqual(
+        deployAgent
+      )
+      expect(
+        await unwrapAgentKeyring(developers.wrappedKeyring, developer, deployAgent.publicKey)
+      ).toEqual(deployAgent)
+      expect(
+        await unwrapAgentKeyring(reviewForAdmin.wrappedKeyring, admin, reviewAgent.publicKey)
+      ).toEqual(reviewAgent)
+      // Each copy opens only for its own member
+      await expect(
+        unwrapAgentKeyring(admins.wrappedKeyring, developer, deployAgent.publicKey)
+      ).rejects.toBeDefined()
+    })
+
+    test('an Agent whose copy cannot be opened is skipped and reported, and the others are shared', async () => {
+      const { data } = await listed()
+      // Sealed to someone else
+      data.agents[0]!.wrappedKeyring = await wrapAgentKeyring(deployAgent, admin.publicKey)
+      mockQuery.mockResolvedValue({ data })
+      await render()
+
+      const result = await updateAgentHandlers('org-1')
+
+      expect(result).toEqual({ skipped: ['agent-deploy'] })
+      expect(sentHandlers().map((handler: any) => handler.agentId)).toEqual([
+        'agent-review',
+        'agent-review',
+      ])
+    })
+
+    test('an Agent with a member whose key cannot take a copy is skipped whole', async () => {
+      const { data } = await listed()
+      data.agents[0]!.keyRecipients[2].identityKey = 'not a key'
+      mockQuery.mockResolvedValue({ data })
+      await render()
+
+      const result = await updateAgentHandlers('org-1')
+
+      expect(result).toEqual({ skipped: ['agent-deploy'] })
+      expect(sentHandlers().every((handler: any) => handler.agentId === 'agent-review')).toBe(true)
+    })
+
+    test('nothing is sent when the member holds no key the server asks them to share', async () => {
+      mockQuery.mockResolvedValue({
+        data: {
+          agents: [
+            {
+              id: 'agent-deploy',
+              identityKey: deployAgent.publicKey,
+              wrappedKeyring: await wrapAgentKeyring(deployAgent, me.publicKey),
+              missingKeyCopies: 0,
+              // A member who may not share it is told no one
+              keyRecipients: [],
+            },
+          ],
+        },
+      })
+      await render()
+
+      expect(await updateAgentHandlers('org-1')).toEqual({ skipped: [] })
+      expect(mockMutate).not.toHaveBeenCalled()
+    })
+
+    test('a refusal by the server is passed on', async () => {
+      mockQuery.mockResolvedValue(await listed())
+      mockMutate.mockRejectedValue(new Error('Every member with access to the Agent needs a copy'))
+      await render()
+
+      await expect(updateAgentHandlers('org-1')).rejects.toThrow('Every member with access')
+    })
+
+    test('a quiet run asks the Console to show no error of its own', async () => {
+      mockQuery.mockResolvedValue(await listed())
+      await render()
+
+      await updateAgentHandlers('org-1', { quiet: true })
+
+      expect(mockQuery.mock.calls[0][0].context).toEqual({ suppressGlobalErrorToast: true })
+      expect(mockMutate.mock.calls[0][0].context).toEqual({ suppressGlobalErrorToast: true })
+    })
+
+    test('nothing is read while the keyring is locked', async () => {
+      await render(undefined, null)
+
+      await expect(updateAgentHandlers('org-1')).rejects.toThrow('Unlock your keyring to continue.')
+      expect(mockQuery).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('on loading the Agents pages', () => {
+    const permissions = (agentPermissions: Record<string, string[]>, agents = ['update']) =>
+      JSON.stringify({
+        permissions: { Agents: ['read', ...agents] },
+        app_permissions: {},
+        agent_permissions: agentPermissions,
+        global_access: false,
+      })
+    const sharer = {
+      id: 'org-1',
+      role: { permissions: permissions({ AgentMemberships: ['create'] }) },
+    }
+
+    test('copies are shared once when the server says some are missing', async () => {
+      mockQuery.mockResolvedValue(await listed({ missing: 1 }))
+
+      await render(sharer)
+      // A later render of the same page does not run it again
+      await render({ ...sharer })
+
+      expect(mockMutate).toHaveBeenCalledTimes(1)
+      expect(sentHandlers()).toHaveLength(5)
+      expect(mockQuery.mock.calls.map(([options]) => options.context)).toEqual([
+        { suppressGlobalErrorToast: true },
+        { suppressGlobalErrorToast: true },
+      ])
+      expect(console.error).not.toHaveBeenCalled()
+    })
+
+    test('another organisation shown on the same page is checked once too', async () => {
+      mockQuery.mockResolvedValue(await listed())
+
+      await render(sharer)
+      await render({ ...sharer, id: 'org-2' })
+      await render({ ...sharer, id: 'org-2' })
+
+      expect(mockQuery.mock.calls.map(([options]) => options.variables)).toEqual([
+        { organisationId: 'org-1' },
+        { organisationId: 'org-2' },
+      ])
+    })
+
+    test('nothing is sent when no copy is missing', async () => {
+      mockQuery.mockResolvedValue(await listed())
+
+      await render(sharer)
+
+      expect(mockQuery).toHaveBeenCalledTimes(1)
+      expect(mockMutate).not.toHaveBeenCalled()
+    })
+
+    test('a copy missing only from an Agent whose key the member does not hold is left alone', async () => {
+      const { data } = await listed()
+      data.agents[1]!.missingKeyCopies = 2
+      mockQuery.mockResolvedValue({ data })
+
+      await render(sharer)
+
+      expect(mockMutate).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['cannot add members to an Agent', permissions({}), sharer.id],
+      ['cannot update Agents', permissions({ AgentMemberships: ['create'] }, []), sharer.id],
+    ])('a member who %s does not check', async (_, rolePermissions, id) => {
+      await render({ id, role: { permissions: rolePermissions } })
+
+      expect(mockQuery).not.toHaveBeenCalled()
+    })
+
+    test('it waits for the keyring to be unlocked', async () => {
+      mockQuery.mockResolvedValue(await listed({ missing: 1 }))
+
+      await render(sharer, null)
+      expect(mockQuery).not.toHaveBeenCalled()
+
+      await render(sharer)
+      expect(mockMutate).toHaveBeenCalledTimes(1)
+    })
+
+    test('a failure is logged and never thrown', async () => {
+      mockQuery.mockResolvedValue(await listed({ missing: 1 }))
+      mockMutate.mockRejectedValue(new Error('No'))
+
+      await render(sharer)
+
+      expect(console.error).toHaveBeenCalledWith(
+        'The Agent keys could not be shared',
+        expect.any(Error)
+      )
+    })
+
+    test('a copy that cannot be opened is logged', async () => {
+      const { data } = await listed({ missing: 1 })
+      data.agents[0]!.wrappedKeyring = await wrapAgentKeyring(deployAgent, admin.publicKey)
+      mockQuery.mockResolvedValue({ data })
+
+      await render(sharer)
+
+      expect(console.error).toHaveBeenCalledWith(
+        'Your copy of the key of these Agents cannot be used: agent-deploy'
+      )
     })
   })
 })

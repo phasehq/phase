@@ -75,6 +75,36 @@ def wrap_for_member(keyring, member):
     return encrypt_asymmetric(keyring.json, ed25519_pk_to_kx(member.identity_key))
 
 
+def new_agent_holders(creator):
+    """Who a new Agent's key is copied to, as the Console's browser does: the
+    creator and every member with account keys whose role reaches every Agent."""
+
+    return [
+        creator,
+        *OrganisationMember.objects.filter(
+            organisation_id=creator.organisation_id,
+            deleted_at__isnull=True,
+            role__is_default=True,
+            role__managed_key__in=("owner", "admin"),
+        )
+        .exclude(id=creator.id)
+        .exclude(identity_key__isnull=True)
+        .exclude(identity_key="")
+        .order_by("id"),
+    ]
+
+
+def copy_for(member, keyring=None):
+    """A copy of an Agent's keyring for a member, as a holder's browser sends it."""
+
+    keyring = keyring or new_keyring()
+    try:
+        return wrap_for_member(keyring, member)
+    except Exception:
+        # A placeholder identity key: sealed to a key nobody holds.
+        return encrypt_asymmetric(keyring.json, new_keyring().kx_public_key)
+
+
 def seal_for_server(text):
     public_key, _ = service_accounts.get_server_keypair()
     return encrypt_asymmetric(text, public_key.hex())
@@ -91,16 +121,6 @@ def open_copy(wrapped_keyring, member_keyring):
         decrypt_asymmetric(
             wrapped_keyring, member_keyring.kx_private_key, member_keyring.kx_public_key
         )
-    )
-
-
-def handler(member, keyring, agent=None):
-    """A member's copy as the ``AgentHandlerInput`` a mutation receives."""
-
-    return SimpleNamespace(
-        agent_id=str(agent.id) if agent is not None else None,
-        member_id=str(member.id),
-        wrapped_keyring=wrap_for_member(keyring, member),
     )
 
 
@@ -125,7 +145,14 @@ def new_agent_keys(member, *, server=True, keyring=None):
     keyring = keyring or new_keyring()
     return {
         "identity_key": keyring.public_key,
-        "handlers": [handler(member, keyring)],
+        "handlers": [
+            SimpleNamespace(
+                agent_id=None,
+                member_id=str(holder.id),
+                wrapped_keyring=copy_for(holder, keyring),
+            )
+            for holder in new_agent_holders(member)
+        ],
         "server_wrapped_keyring": wrap_for_server(keyring) if server else None,
     }
 
@@ -137,7 +164,10 @@ def new_agent_variables(member, *, keyring=None):
     keyring = keyring or new_keyring()
     return {
         "identityKey": keyring.public_key,
-        "handlers": [handler_variable(member, keyring)],
+        "handlers": [
+            {"memberId": str(holder.id), "wrappedKeyring": copy_for(holder, keyring)}
+            for holder in new_agent_holders(member)
+        ],
     }
 
 
@@ -335,17 +365,22 @@ mutation(
 
 def create_agent(creator, *holders, name="Ledger Agent", server=False):
     """Create an Agent through ``createAgent`` with a keyring made here, copied
-    to the creator and ``holders``. Returns the Agent, its first Workflow and
-    the keyring."""
+    to the creator, every member who reaches every Agent and ``holders``.
+    Returns the Agent, its first Workflow and the keyring."""
 
     keyring = new_keyring()
+    members = {str(member.id): member for member in new_agent_holders(creator)}
+    members.update((str(member.id), member) for member in holders)
     result = execute(
         creator,
         CREATE_AGENT,
         org=str(creator.organisation_id),
         name=name,
         identityKey=keyring.public_key,
-        handlers=[handler_variable(member, keyring) for member in (creator, *holders)],
+        handlers=[
+            {"memberId": member_id, "wrappedKeyring": copy_for(member, keyring)}
+            for member_id, member in members.items()
+        ],
         serverWrappedKeyring=wrap_for_server(keyring) if server else None,
     )
     assert result.errors is None, result.errors

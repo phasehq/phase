@@ -188,16 +188,18 @@ def test_a_copy_given_while_its_member_is_demoted_does_not_stay(space, monkeypat
         defaults={"wrapped_keyring": "ph:v1:" + "ab" * 32 + ":copy"},
     )
     holding, release = threading.Event(), threading.Event()
-    real_members = agent_mutations._handler_members
+    real_recipients = agent_mutations.agent_key_recipients
 
-    def held_after_the_role_is_read(*arguments):
-        members = real_members(*arguments)
+    def held_after_the_role_is_read(*arguments, **options):
+        recipients = real_recipients(*arguments, **options)
         if threading.current_thread() is giving:
             holding.set()
             release.wait(15)
-        return members
+        return recipients
 
-    monkeypatch.setattr(agent_mutations, "_handler_members", held_after_the_role_is_read)
+    monkeypatch.setattr(
+        agent_mutations, "agent_key_recipients", held_after_the_role_is_read
+    )
     giving = _Side(
         lambda: UpdateAgentHandlersMutation.mutate(
             None,
@@ -206,9 +208,10 @@ def test_a_copy_given_while_its_member_is_demoted_does_not_stay(space, monkeypat
             handlers=[
                 SimpleNamespace(
                     agent_id=agent.id,
-                    member_id=space.admin.id,
+                    member_id=member.id,
                     wrapped_keyring="ph:v1:" + "cd" * 32 + ":copy",
                 )
+                for member in (space.owner, space.admin, space.other_admin)
             ],
         )
     )

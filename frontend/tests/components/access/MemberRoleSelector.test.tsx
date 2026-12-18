@@ -7,13 +7,9 @@ import { RoleSelector } from '@/app/[team]/access/members/_components/RoleSelect
 import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
 import { OrganisationKeyring } from '@/utils/crypto'
-import {
-  AgentKeyring,
-  newAgentKeyring,
-  unwrapAgentKeyring,
-  wrapAgentKeyring,
-} from '@/utils/crypto/agents'
 import { updateServiceAccountHandlers } from '@/utils/crypto/service-accounts'
+
+const mockUpdateAgentHandlers = jest.fn()
 
 jest.mock('@/graphql/queries/organisation/getOrganisationMembers.gql', () => ({
   __esModule: true,
@@ -35,12 +31,11 @@ jest.mock('@/graphql/mutations/apps/addAppMember.gql', () => ({
   default: 'AddMemberToApp',
 }))
 jest.mock('@/graphql/queries/organisation/getRoles.gql', () => ({ GetRoles: 'GetRoles' }))
-jest.mock('@/graphql/queries/agents/getAgents.gql', () => ({ GetAgents: 'GetAgents' }))
-jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
-  UpdateAgentHandlersOp: 'UpdateAgentHandlersOp',
-}))
 jest.mock('@/utils/crypto/service-accounts', () => ({
   updateServiceAccountHandlers: jest.fn().mockResolvedValue('Success'),
+}))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useUpdateAgentHandlers: () => mockUpdateAgentHandlers,
 }))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
@@ -136,35 +131,13 @@ describe("changing a member's role", () => {
   let root: Root
   let me: OrganisationKeyring
   let them: OrganisationKeyring
-  let deployAgent: AgentKeyring
-  let reviewAgent: AgentKeyring
-  let heldAgents: unknown[]
-  let getAgents: jest.Mock
   let updateRole: jest.Mock
-  let updateAgentHandlers: jest.Mock
   const order: string[] = []
 
   beforeAll(async () => {
     await _sodium.ready
     me = newMemberKeyring()
     them = newMemberKeyring()
-    deployAgent = await newAgentKeyring()
-    reviewAgent = await newAgentKeyring()
-    heldAgents = [
-      {
-        id: 'agent-deploy',
-        identityKey: deployAgent.publicKey,
-        wrappedKeyring: await wrapAgentKeyring(deployAgent, me.publicKey),
-      },
-      // Its key is held by the server only: the active user has no copy to pass on
-      { id: 'agent-server', wrappedKeyring: null },
-      {
-        id: 'agent-review',
-        identityKey: reviewAgent.publicKey,
-        wrappedKeyring: await wrapAgentKeyring(reviewAgent, me.publicKey),
-      },
-      null,
-    ]
   })
 
   beforeEach(() => {
@@ -172,29 +145,23 @@ describe("changing a member's role", () => {
     document.body.appendChild(container)
     root = createRoot(container)
     order.length = 0
-    getAgents = jest.fn().mockResolvedValue({ data: { agents: heldAgents } })
     updateRole = jest.fn(async () => {
       order.push('role')
       return {}
     })
-    updateAgentHandlers = jest.fn(async () => {
+    mockUpdateAgentHandlers.mockReset()
+    mockUpdateAgentHandlers.mockImplementation(async () => {
       order.push('agent keys')
-      return { data: { updateAgentHandlers: { ok: true } } }
+      return { skipped: [] }
     })
     ;(useQuery as jest.Mock).mockImplementation((document) =>
       document === 'GetRoles'
         ? { data: { roles: [owner, admin, developer, manager] }, loading: false }
         : { data: { apps: [] } }
     )
-    ;(useLazyQuery as jest.Mock).mockImplementation((document) => [
-      document === 'GetAgents' ? getAgents : jest.fn(),
-    ])
+    ;(useLazyQuery as jest.Mock).mockImplementation(() => [jest.fn()])
     ;(useMutation as jest.Mock).mockImplementation((document) => [
-      document === 'UpdateMemberRole'
-        ? updateRole
-        : document === 'UpdateAgentHandlersOp'
-          ? updateAgentHandlers
-          : jest.fn(),
+      document === 'UpdateMemberRole' ? updateRole : jest.fn(),
     ])
   })
 
@@ -239,105 +206,48 @@ describe("changing a member's role", () => {
     })
   }
 
-  test('a member made an Admin is given every Agent key the active user holds, in one call', async () => {
-    await choose('Admin')
+  test.each(['Admin', 'Manager'])(
+    'after a change to %s the Agent keys are shared again, once the role is updated',
+    async (name) => {
+      await choose(name)
 
-    expect(getAgents).toHaveBeenCalledWith({
-      variables: { organisationId: 'org-1' },
-      fetchPolicy: 'network-only',
-    })
-    expect(updateAgentHandlers).toHaveBeenCalledTimes(1)
-    const { organisationId, handlers } = updateAgentHandlers.mock.calls[0][0].variables
-    expect(organisationId).toBe('org-1')
-    expect(handlers.map((handler: any) => [handler.agentId, handler.memberId])).toEqual([
-      ['agent-deploy', 'member-them'],
-      ['agent-review', 'member-them'],
-    ])
-    // Each copy opens for the promoted member, and no longer for the one who made it
-    expect(
-      await unwrapAgentKeyring(handlers[0].wrappedKeyring, them, deployAgent.publicKey)
-    ).toEqual(deployAgent)
-    expect(
-      await unwrapAgentKeyring(handlers[1].wrappedKeyring, them, reviewAgent.publicKey)
-    ).toEqual(reviewAgent)
-    await expect(
-      unwrapAgentKeyring(handlers[0].wrappedKeyring, me, deployAgent.publicKey)
-    ).rejects.toBeDefined()
-    // The role comes first: a copy goes only to a member who can already reach the Agent
-    expect(order).toEqual(['role', 'agent keys'])
-    expect(reported()).toEqual(['Updated role!'])
-  })
+      expect(mockUpdateAgentHandlers).toHaveBeenCalledTimes(1)
+      expect(mockUpdateAgentHandlers).toHaveBeenCalledWith('org-1')
+      // The server lists who should hold each key under the new role
+      expect(order).toEqual(['role', 'agent keys'])
+      expect(reported()).toEqual(['Updated role!'])
+      expect(shownRole()).toBe(name)
+    }
+  )
 
-  test('a failed read of the Agents is reported, and the member stays an Admin', async () => {
-    getAgents.mockResolvedValue({ data: undefined, error: new Error('Network error') })
+  test('Agent keys the server did not take are reported, and the member keeps the role', async () => {
+    mockUpdateAgentHandlers.mockRejectedValue(new Error('No'))
 
     await choose('Admin')
 
     expect(updateRole).toHaveBeenCalledTimes(1)
-    expect(updateAgentHandlers).not.toHaveBeenCalled()
+    expect(mockUpdateAgentHandlers).toHaveBeenCalledTimes(1)
     expect(reported()).toEqual([NOT_SHARED])
     expect(toast.error).not.toHaveBeenCalled()
     expect(shownRole()).toBe('Admin')
   })
 
-  test('Agent keys the server did not take are reported, and the member stays an Admin', async () => {
-    updateAgentHandlers.mockRejectedValue(new Error('No'))
+  test('a copy that does not open is reported, and the member keeps the role', async () => {
+    mockUpdateAgentHandlers.mockResolvedValue({ skipped: ['agent-broken'] })
 
-    await choose('Admin')
-
-    expect(updateRole).toHaveBeenCalledTimes(1)
-    expect(updateAgentHandlers).toHaveBeenCalledTimes(1)
-    expect(reported()).toEqual([NOT_SHARED])
-    expect(toast.error).not.toHaveBeenCalled()
-    expect(shownRole()).toBe('Admin')
-  })
-
-  test('a copy that does not open is reported, and the others are still shared', async () => {
-    getAgents.mockResolvedValue({
-      data: {
-        agents: [
-          heldAgents[0],
-          // Sealed to someone else: the active user cannot open it
-          {
-            id: 'agent-broken',
-            wrappedKeyring: await wrapAgentKeyring(deployAgent, them.publicKey),
-          },
-          heldAgents[2],
-        ],
-      },
-    })
-
-    await choose('Admin')
-
-    const { handlers } = updateAgentHandlers.mock.calls[0][0].variables
-    expect(handlers.map((handler: any) => handler.agentId)).toEqual([
-      'agent-deploy',
-      'agent-review',
-    ])
-    expect(
-      await unwrapAgentKeyring(handlers[1].wrappedKeyring, them, reviewAgent.publicKey)
-    ).toEqual(reviewAgent)
-    expect(reported()).toEqual([NOT_SHARED])
-    expect(shownRole()).toBe('Admin')
-  })
-
-  test('a role without global access is given no Agent keys', async () => {
     await choose('Manager')
 
-    expect(updateRole).toHaveBeenCalledTimes(1)
-    expect(getAgents).not.toHaveBeenCalled()
-    expect(updateAgentHandlers).not.toHaveBeenCalled()
-    expect(updateServiceAccountHandlers).not.toHaveBeenCalled()
+    expect(reported()).toEqual([NOT_SHARED])
+    expect(shownRole()).toBe('Manager')
   })
 
-  test('with no Agent key to pass on, nothing is sent', async () => {
-    getAgents.mockResolvedValue({
-      data: { agents: [{ id: 'agent-server', wrappedKeyring: null }] },
-    })
+  test('no Agent key is shared when the role is not changed', async () => {
+    updateRole.mockRejectedValue(new Error('Not allowed'))
 
-    await choose('Admin')
+    await choose('Manager')
 
-    expect(updateRole).toHaveBeenCalledTimes(1)
-    expect(updateAgentHandlers).not.toHaveBeenCalled()
+    expect(mockUpdateAgentHandlers).not.toHaveBeenCalled()
+    expect(updateServiceAccountHandlers).not.toHaveBeenCalled()
+    expect(shownRole()).toBe('Developer')
   })
 })

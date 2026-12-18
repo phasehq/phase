@@ -32,6 +32,7 @@ from api.utils.agent_access import (
 )
 from api.utils.agent_app_access import connection_environments, grant_access
 from api.utils.agent_leak_events import LEAK_PROTECTION_EVENT, placeholder_secrets
+from api.utils.agents import agent_key_recipients
 from api.utils.asset_visibility import asset_visibility
 from api.utils.agent_config import (
     ConfigRegistryError,
@@ -299,6 +300,48 @@ def _viewer_workflow_ids(agent, member, action="read"):
     return cached
 
 
+class AgentKeyRecipientType(graphene.ObjectType):
+    """A member who should hold a copy of an Agent's key."""
+
+    id = graphene.ID(required=True)
+    identity_key = graphene.String(required=True)
+
+
+def _key_custody(agent, info):
+    """Who should hold a copy of the Agent's key, and who holds one, for a
+    viewer who holds a copy and may share it; None for anyone else. Read once
+    a request for every Agent of the organisation."""
+
+    member = _member_for(info, agent.organisation)
+    if (
+        member is None
+        or not role_has_permission(member.role, "create", "AgentMemberships")
+        or not role_has_permission(member.role, "update", "Agents")
+    ):
+        return None
+    cache = getattr(info.context, "_agent_key_custody", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        try:
+            info.context._agent_key_custody = cache
+        except AttributeError:
+            pass
+    key = str(agent.organisation_id)
+    if key not in cache:
+        holders = {}
+        for agent_id, member_id in AgentHandler.objects.filter(
+            agent__organisation_id=agent.organisation_id,
+            agent__deleted_at__isnull=True,
+        ).values_list("agent_id", "member_id"):
+            holders.setdefault(str(agent_id), set()).add(str(member_id))
+        cache[key] = (agent_key_recipients(agent.organisation), holders)
+    recipients, holders = cache[key]
+    held_by = holders.get(str(agent.id), set())
+    if str(member.id) not in held_by:
+        return None
+    return recipients.get(str(agent.id), {}), held_by
+
+
 class AgentType(DjangoObjectType):
     workflows = graphene.List(AgentWorkflowType, required=True)
     tokens = graphene.List(AgentTokenType, required=True)
@@ -311,6 +354,12 @@ class AgentType(DjangoObjectType):
     server_side_key_management_enabled = graphene.Boolean(required=True)
     # The viewer's own copy of the Agent's keyring; null when they hold none.
     wrapped_keyring = graphene.String()
+    # For a viewer who holds a copy and may share it: the members who should
+    # hold one, and how many of them do not. Empty and 0 for anyone else.
+    key_recipients = graphene.List(
+        graphene.NonNull(AgentKeyRecipientType), required=True
+    )
+    missing_key_copies = graphene.Int(required=True)
 
     class Meta:
         model = Agent
@@ -417,6 +466,23 @@ class AgentType(DjangoObjectType):
             .values_list("wrapped_keyring", flat=True)
             .first()
         )
+
+    def resolve_key_recipients(self, info):
+        custody = _key_custody(self, info)
+        if custody is None:
+            return []
+        recipients, _ = custody
+        return [
+            AgentKeyRecipientType(id=member.id, identity_key=member.identity_key)
+            for member in recipients.values()
+        ]
+
+    def resolve_missing_key_copies(self, info):
+        custody = _key_custody(self, info)
+        if custody is None:
+            return 0
+        recipients, held_by = custody
+        return len(set(recipients) - held_by)
 
 
 class AgentConnectionAppType(graphene.ObjectType):

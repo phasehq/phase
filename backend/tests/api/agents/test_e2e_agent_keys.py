@@ -42,6 +42,7 @@ from .agent_keys import (
     environment_key,
     execute,
     handler_variable,
+    new_agent_holders,
     new_keyring,
     open_copy,
     seal_for_server,
@@ -89,7 +90,9 @@ def _create(creator, keyring=None, **changes):
         "org": str(creator.organisation_id),
         "name": "Ledger Agent",
         "identityKey": keyring.public_key,
-        "handlers": [handler_variable(creator, keyring)],
+        "handlers": [
+            handler_variable(member, keyring) for member in new_agent_holders(creator)
+        ],
         **changes,
     }
     return execute(creator, CREATE_AGENT, **variables)
@@ -293,15 +296,17 @@ def test_only_the_creator_and_members_who_reach_every_agent_get_a_copy(org):
         deleted_at="2026-01-01T00:00:00Z"
     )
 
+    required = [
+        handler_variable(member, keyring)
+        for member in (org.developer, org.owner, org.admin)
+    ]
+
     for refused in (org.other, outsider, removed):
         _refused(
             _create(
                 org.developer,
                 keyring,
-                handlers=[
-                    handler_variable(org.developer, keyring),
-                    handler_variable(refused, keyring),
-                ],
+                handlers=[*required, handler_variable(refused, keyring)],
             ),
             "can go only to a member with access to the Agent",
         )
@@ -310,7 +315,7 @@ def test_only_the_creator_and_members_who_reach_every_agent_get_a_copy(org):
             org.developer,
             keyring,
             handlers=[
-                handler_variable(org.developer, keyring),
+                *required,
                 {"memberId": str(no_keys.id), "wrappedKeyring": "ph:v1:" + "ab" * 32 + ":x"},
             ],
         ),
@@ -357,13 +362,70 @@ def test_an_agent_named_in_a_copy_is_ignored_at_creation(org):
     result = _create(
         org.owner,
         keyring,
-        handlers=[handler_variable(org.owner, keyring, agent=other_agent)],
+        handlers=[
+            handler_variable(member, keyring, agent=other_agent)
+            for member in (org.owner, org.admin)
+        ],
     )
 
     assert result.errors is None, result.errors
     created = Agent.objects.get(id=result.data["createAgent"]["agent"]["id"])
-    assert _holders(created) == _ids(org.owner)
-    assert AgentHandler.objects.filter(agent=other_agent).count() == 1
+    assert _holders(created) == _ids(org.owner, org.admin)
+    assert AgentHandler.objects.filter(agent=other_agent).count() == 2
+
+
+@pytest.mark.parametrize(
+    "creator, left_out",
+    [
+        ("owner", "admin"),
+        ("admin", "owner"),
+        ("developer", "owner"),
+        ("developer", "admin"),
+    ],
+)
+def test_an_agent_is_not_created_without_a_copy_for_every_owner_and_admin(
+    org, creator, left_out
+):
+    keyring = new_keyring()
+    holders = {org.owner, org.admin, getattr(org, creator)} - {getattr(org, left_out)}
+
+    _refused(
+        _create(
+            getattr(org, creator),
+            keyring,
+            handlers=[handler_variable(member, keyring) for member in holders],
+        ),
+        "Every Owner and Admin needs a copy of the Agent's key. Reload the page and try again.",
+    )
+    assert not Agent.objects.filter(organisation=org.organisation).exists()
+    assert not AgentHandler.objects.exists()
+    assert not AgentMembership.objects.exists()
+
+
+def test_members_who_reach_every_agent_without_account_keys_need_no_copy(org):
+    add_member(org.organisation, "pending", managed_key="admin", identity=False)
+    removed = add_member(org.organisation, "removed", managed_key="admin")
+    OrganisationMember.objects.filter(id=removed.id).update(
+        deleted_at="2026-01-01T00:00:00Z"
+    )
+
+    result = _create(org.developer)
+
+    assert result.errors is None, result.errors
+    created = Agent.objects.get(id=result.data["createAgent"]["agent"]["id"])
+    assert _holders(created) == _ids(org.developer, org.owner, org.admin)
+
+
+def test_creating_an_agent_locks_the_organisation_before_any_member(org):
+    with CaptureQueriesContext(connection) as queries:
+        assert _create(org.developer).errors is None
+
+    locks = [
+        query["sql"] for query in queries.captured_queries if "FOR UPDATE" in query["sql"]
+    ]
+    assert locks, "createAgent takes no row locks"
+    assert 'FROM "api_organisation"' in locks[0], locks[0]
+    assert any('FROM "api_organisationmember"' in sql for sql in locks[1:])
 
 
 def test_the_helper_still_makes_a_server_held_key_when_given_none(org):
@@ -555,15 +617,38 @@ def test_a_member_cannot_be_assigned_without_a_copy_when_the_server_holds_none(s
     ).exists()
 
 
-def test_no_copy_is_needed_when_the_server_holds_the_key(org):
-    agent, workflow, _ = create_agent(org.owner, server=True)
+def test_a_member_with_account_keys_needs_a_copy_when_the_server_holds_the_key_too(org):
+    agent, workflow, keyring = create_agent(org.owner, server=True)
 
-    _assign(org.owner, agent, workflow, org.other)
+    with pytest.raises(GraphQLError, match="needs their own copy of the Agent's key"):
+        _assign(org.owner, agent, workflow, org.other)
+
+    assert not AgentMembership.objects.filter(agent=agent, member=org.other).exists()
+    _assign(
+        org.owner,
+        agent,
+        workflow,
+        org.other,
+        wrapped_keyring=wrap_for_member(keyring, org.other),
+    )
+    assert open_copy(
+        AgentHandler.objects.get(agent=agent, member=org.other).wrapped_keyring,
+        org.other.test_keyring,
+    )["privateKey"] == keyring.private_key
+
+
+def test_no_copy_is_needed_for_a_member_without_account_keys_when_the_server_holds_the_key(
+    org,
+):
+    agent, workflow, _ = create_agent(org.owner, server=True)
+    pending = add_member(org.organisation, "pending", identity=False)
+
+    _assign(org.owner, agent, workflow, pending)
 
     assert AgentMembership.objects.filter(
-        agent=agent, member=org.other, deleted_at__isnull=True
+        agent=agent, member=pending, deleted_at__isnull=True
     ).exists()
-    assert not AgentHandler.objects.filter(agent=agent, member=org.other).exists()
+    assert not AgentHandler.objects.filter(agent=agent, member=pending).exists()
 
 
 def test_a_member_without_account_keys_cannot_be_given_a_copy(shared):
@@ -623,14 +708,29 @@ def _update_handlers(actor, handlers):
     )
 
 
+def _full_set(agent, keyring, *members):
+    """A copy for each member listed, as the Console sends the whole set."""
+
+    return [handler_variable(member, keyring, agent=agent) for member in members]
+
+
 def test_a_holder_gives_a_promoted_member_the_key_of_every_agent(shared):
     promoted = add_member(shared.organisation, "promoted", managed_key="admin")
 
     result = _update_handlers(
         shared.owner,
         [
-            handler_variable(promoted, shared.keyring, agent=shared.agent),
-            handler_variable(promoted, shared.second_keyring, agent=shared.second),
+            *_full_set(
+                shared.agent,
+                shared.keyring,
+                shared.developer,
+                shared.owner,
+                shared.admin,
+                promoted,
+            ),
+            *_full_set(
+                shared.second, shared.second_keyring, shared.owner, shared.admin, promoted
+            ),
         ],
     )
 
@@ -644,24 +744,126 @@ def test_a_holder_gives_a_promoted_member_the_key_of_every_agent(shared):
         assert open_copy(copy.wrapped_keyring, promoted.test_keyring)["privateKey"] == (
             keyring.private_key
         )
-    # Nobody else's copy was touched.
     assert _holders(shared.agent) == _ids(
         shared.developer, shared.owner, shared.admin, promoted
     )
+    assert _holders(shared.second) == _ids(shared.owner, shared.admin, promoted)
 
 
-def test_a_copy_is_replaced_and_none_is_removed(shared):
-    before = _copies(shared.agent)
-    replacement = handler_variable(shared.admin, shared.keyring, agent=shared.agent)
+def test_the_copies_listed_replace_those_stored(shared):
+    listed = _full_set(
+        shared.agent, shared.keyring, shared.developer, shared.owner, shared.admin
+    )
 
-    result = _update_handlers(shared.owner, [replacement])
+    result = _update_handlers(shared.owner, listed)
 
     assert result.errors is None, result.errors
-    after = _copies(shared.agent)
-    assert set(after) == set(before)
-    assert after[str(shared.admin.id)] == replacement["wrappedKeyring"]
-    assert after[str(shared.owner.id)] == before[str(shared.owner.id)]
-    assert AgentHandler.objects.filter(agent=shared.agent, member=shared.admin).count() == 1
+    assert _copies(shared.agent) == {
+        copy["memberId"]: copy["wrappedKeyring"] for copy in listed
+    }
+    # Another Agent's copies are not touched.
+    assert _holders(shared.second) == _ids(shared.owner, shared.admin)
+
+
+def test_a_copy_of_a_member_left_out_who_should_not_hold_one_is_removed(shared):
+    # A copy left behind, of a member who no longer reaches the Agent
+    AgentHandler.objects.create(
+        agent=shared.agent, member=shared.other, wrapped_keyring="ph:v1:" + "ab" * 32 + ":x"
+    )
+
+    result = _update_handlers(
+        shared.owner,
+        _full_set(
+            shared.agent, shared.keyring, shared.developer, shared.owner, shared.admin
+        ),
+    )
+
+    assert result.errors is None, result.errors
+    assert _holders(shared.agent) == _ids(shared.developer, shared.owner, shared.admin)
+
+
+@pytest.mark.parametrize("left_out", ["developer", "owner", "admin"])
+def test_a_list_that_leaves_out_a_member_who_should_hold_a_copy_stores_nothing(
+    shared, left_out
+):
+    before = _copies(shared.agent)
+    promoted = add_member(shared.organisation, "promoted", managed_key="admin")
+    members = [
+        member
+        for member in (shared.developer, shared.owner, shared.admin, promoted)
+        if member != getattr(shared, left_out)
+    ]
+
+    _refused(
+        _update_handlers(shared.owner, _full_set(shared.agent, shared.keyring, *members)),
+        "Every member with access to the Agent needs a copy of its key. Reload the "
+        "page and try again.",
+    )
+
+    assert _copies(shared.agent) == before
+    assert not _given_events(shared.agent).exists()
+
+
+def test_a_list_for_one_agent_that_leaves_out_a_member_stores_nothing_for_any(shared):
+    promoted = add_member(shared.organisation, "promoted", managed_key="admin")
+    before = {_agent.id: _copies(_agent) for _agent in (shared.agent, shared.second)}
+
+    _refused(
+        _update_handlers(
+            shared.owner,
+            [
+                *_full_set(
+                    shared.agent,
+                    shared.keyring,
+                    shared.developer,
+                    shared.owner,
+                    shared.admin,
+                    promoted,
+                ),
+                *_full_set(shared.second, shared.second_keyring, shared.owner, shared.admin),
+            ],
+        ),
+        "Every member with access to the Agent needs a copy of its key",
+    )
+
+    assert {
+        _agent.id: _copies(_agent) for _agent in (shared.agent, shared.second)
+    } == before
+
+
+def test_no_copy_is_written_for_a_deleted_agent(shared):
+    listed = _full_set(
+        shared.second, shared.second_keyring, shared.owner, shared.admin
+    )
+    DeleteAgentMutation.mutate(None, info(shared.owner), agent_id=shared.second.id)
+
+    _refused(_update_handlers(shared.owner, listed), "only if you hold it yourself")
+
+    assert not AgentHandler.objects.filter(agent=shared.second).exists()
+
+
+def test_the_agents_named_are_locked_before_their_copies_are_written(shared):
+    with CaptureQueriesContext(connection) as queries:
+        result = _update_handlers(
+            shared.owner,
+            _full_set(
+                shared.agent, shared.keyring, shared.developer, shared.owner, shared.admin
+            ),
+        )
+    assert result.errors is None, result.errors
+
+    statements = [query["sql"] for query in queries.captured_queries]
+    agent_lock = next(
+        index
+        for index, sql in enumerate(statements)
+        if sql.startswith('SELECT "api_agent".') and "FOR UPDATE" in sql
+    )
+    first_write = next(
+        index
+        for index, sql in enumerate(statements)
+        if sql.startswith(("DELETE", "INSERT")) and "api_agenthandler" in sql
+    )
+    assert agent_lock < first_write
 
 
 def test_an_assigned_member_can_be_given_a_copy(shared):
@@ -669,7 +871,9 @@ def test_an_assigned_member_can_be_given_a_copy(shared):
 
     result = _update_handlers(
         shared.owner,
-        [handler_variable(shared.other, shared.second_keyring, agent=shared.second)],
+        _full_set(
+            shared.second, shared.second_keyring, shared.owner, shared.admin, shared.other
+        ),
     )
 
     assert result.errors is None, result.errors
@@ -737,11 +941,15 @@ def test_a_copy_goes_only_to_a_member_who_reaches_the_agent(shared):
     # Assigned to the second Agent only.
     AgentMembership.objects.create(agent=shared.second, member=shared.other)
 
+    required = _full_set(
+        shared.agent, shared.keyring, shared.developer, shared.owner, shared.admin
+    )
+
     for target in (shared.other, outsider, removed):
         _refused(
             _update_handlers(
                 shared.owner,
-                [handler_variable(target, shared.keyring, agent=shared.agent)],
+                [*required, handler_variable(target, shared.keyring, agent=shared.agent)],
             ),
             "can go only to a member with access to the Agent",
         )
@@ -749,11 +957,12 @@ def test_a_copy_goes_only_to_a_member_who_reaches_the_agent(shared):
         _update_handlers(
             shared.owner,
             [
+                *required,
                 {
                     "agentId": str(shared.agent.id),
                     "memberId": str(no_keys.id),
                     "wrappedKeyring": "ph:v1:" + "ab" * 32 + ":x",
-                }
+                },
             ],
         ),
         "can go only to a member with access to the Agent",
@@ -768,7 +977,14 @@ def test_one_refused_copy_stores_none_of_them(shared):
         _update_handlers(
             shared.owner,
             [
-                handler_variable(promoted, shared.keyring, agent=shared.agent),
+                *_full_set(
+                    shared.agent,
+                    shared.keyring,
+                    shared.developer,
+                    shared.owner,
+                    shared.admin,
+                    promoted,
+                ),
                 handler_variable(shared.other, shared.keyring, agent=shared.agent),
             ],
         ),
@@ -858,9 +1074,15 @@ def _given_events(agent):
 def test_giving_copies_is_audited_by_agent_and_member_without_the_copies(shared):
     promoted = add_member(shared.organisation, "promoted", managed_key="admin")
     copies = [
-        handler_variable(promoted, shared.keyring, agent=shared.agent),
-        handler_variable(shared.admin, shared.keyring, agent=shared.agent),
-        handler_variable(promoted, shared.second_keyring, agent=shared.second),
+        *_full_set(
+            shared.agent,
+            shared.keyring,
+            shared.developer,
+            shared.owner,
+            shared.admin,
+            promoted,
+        ),
+        *_full_set(shared.second, shared.second_keyring, shared.owner, shared.admin, promoted),
     ]
 
     assert _update_handlers(shared.owner, copies).errors is None
@@ -870,9 +1092,11 @@ def test_giving_copies_is_audited_by_agent_and_member_without_the_copies(shared)
     assert (first.event_type, first.resource_type) == (AuditEvent.UPDATE, AuditEvent.AGENT)
     assert "Ledger Agent" in first.description
     assert first.resource_metadata == {
-        "member_ids": sorted(_ids(promoted, shared.admin))
+        "member_ids": sorted(_ids(shared.developer, shared.owner, shared.admin, promoted))
     }
-    assert second.resource_metadata == {"member_ids": [str(promoted.id)]}
+    assert second.resource_metadata == {
+        "member_ids": sorted(_ids(shared.owner, shared.admin, promoted))
+    }
     assert str(first.actor_id) == str(shared.owner.id)
     kept = str(
         [
@@ -1106,3 +1330,128 @@ def test_no_type_lists_key_copies(shared):
         for name, fields in returned.items()
         if {"wrappedSeed", "wrappedSalt"} & fields
     }
+
+
+CUSTODY = """
+query($org: ID!) {
+  agents(organisationId: $org) {
+    id keyRecipients { id identityKey } missingKeyCopies
+  }
+}
+"""
+
+
+def _custody(member):
+    result = execute(member, CUSTODY, org=str(member.organisation_id))
+    assert result.errors is None, result.errors
+    return {agent["id"]: agent for agent in result.data["agents"]}
+
+
+def _recipients(listed):
+    return {(item["id"], item["identityKey"]) for item in listed["keyRecipients"]}
+
+
+def _keys(*members):
+    return {(str(member.id), member.identity_key) for member in members}
+
+
+def test_a_holder_who_may_share_the_key_is_told_who_should_hold_it(shared):
+    promoted = add_member(shared.organisation, "promoted", managed_key="admin")
+    add_member(shared.organisation, "pending", managed_key="admin", identity=False)
+    AgentMembership.objects.create(agent=shared.second, member=shared.other)
+    # A copy left behind counts for nothing
+    AgentHandler.objects.create(
+        agent=shared.agent, member=shared.other, wrapped_keyring="ph:v1:" + "ab" * 32 + ":x"
+    )
+
+    listed = _custody(shared.owner)
+
+    first, second = listed[str(shared.agent.id)], listed[str(shared.second.id)]
+    assert _recipients(first) == _keys(
+        shared.developer, shared.owner, shared.admin, promoted
+    )
+    assert first["missingKeyCopies"] == 1
+    assert _recipients(second) == _keys(shared.owner, shared.admin, promoted, shared.other)
+    assert second["missingKeyCopies"] == 2
+
+
+def test_no_copy_is_missing_once_the_holder_has_shared_the_key(shared):
+    promoted = add_member(shared.organisation, "promoted", managed_key="admin")
+    assert _custody(shared.owner)[str(shared.agent.id)]["missingKeyCopies"] == 1
+
+    assert (
+        _update_handlers(
+            shared.owner,
+            [
+                *_full_set(
+                    shared.agent,
+                    shared.keyring,
+                    shared.developer,
+                    shared.owner,
+                    shared.admin,
+                    promoted,
+                ),
+                *_full_set(
+                    shared.second, shared.second_keyring, shared.owner, shared.admin, promoted
+                ),
+            ],
+        ).errors
+        is None
+    )
+
+    assert {
+        agent_id: agent["missingKeyCopies"]
+        for agent_id, agent in _custody(shared.owner).items()
+    } == {str(shared.agent.id): 0, str(shared.second.id): 0}
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        {
+            "permissions": {"Agents": ["read"]},
+            "agent_permissions": {"AgentMemberships": ACTIONS},
+        },
+        {"permissions": {"Agents": ACTIONS}, "agent_permissions": {}},
+    ],
+    ids=["cannot update the Agent", "cannot add members"],
+)
+def test_a_holder_who_may_not_share_the_key_is_told_nothing(shared, permissions):
+    holder = _holder(shared, "holder", permissions)
+    add_member(shared.organisation, "promoted", managed_key="admin")
+
+    listed = _custody(holder)[str(shared.agent.id)]
+
+    assert listed["keyRecipients"] == []
+    assert listed["missingKeyCopies"] == 0
+
+
+def test_a_member_who_holds_no_copy_is_told_nothing(shared):
+    newcomer = add_member(shared.organisation, "newcomer", managed_key="admin")
+
+    for listed in _custody(newcomer).values():
+        assert listed["keyRecipients"] == []
+        assert listed["missingKeyCopies"] == 0
+
+
+def test_telling_who_should_hold_keys_takes_no_more_queries_for_more_agents(shared):
+    def listed():
+        with CaptureQueriesContext(connection) as queries:
+            agents = _custody(shared.owner)
+        return agents, len(queries)
+
+    _, baseline = listed()
+    for number in range(3):
+        create_agent(shared.owner, name=f"Another {number}")
+    for number in range(3):
+        add_member(shared.organisation, f"admin-{number}", managed_key="admin")
+        AgentMembership.objects.create(
+            agent=shared.agent, member=add_member(shared.organisation, f"dev-{number}")
+        )
+    agents, grown = listed()
+
+    assert len(agents) == 5
+    assert {agent_id: agent["missingKeyCopies"] for agent_id, agent in agents.items()} == {
+        agent_id: 6 if agent_id == str(shared.agent.id) else 3 for agent_id in agents
+    }
+    assert grown == baseline

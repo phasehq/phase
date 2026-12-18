@@ -1885,6 +1885,8 @@ type AgentType {
   workflowCount: Int!
   serverSideKeyManagementEnabled: Boolean!
   wrappedKeyring: String
+  keyRecipients: [AgentKeyRecipientType!]!
+  missingKeyCopies: Int!
 }
 
 """An enumeration."""
@@ -2019,6 +2021,12 @@ type AgentTokenType {
   expiresAt: DateTime
   lastUsedAt: DateTime
   device: DeviceType
+}
+
+"""A member who should hold a copy of an Agent's key."""
+type AgentKeyRecipientType {
+  id: ID!
+  identityKey: String!
 }
 
 type AgentRequestType {
@@ -2495,6 +2503,11 @@ type Mutation {
   updateAgent(agentId: ID!, detectCredentialFormats: Boolean, harnessType: String, name: String, status: String): UpdateAgentMutation
   deleteAgent(agentId: ID!): DeleteAgentMutation
   assignAgentMember(agentId: ID!, memberId: ID!, workflowIds: [ID!]!, wrappedKeyring: String): AssignAgentMemberMutation
+
+  """
+  Replace the copies of each listed Agent's key with those listed, which
+  must go to exactly the members who should hold it.
+  """
   updateAgentHandlers(handlers: [AgentHandlerInput!]!, organisationId: ID!): UpdateAgentHandlersMutation
   enableAgentServerSideKeyManagement(agentId: ID!, serverWrappedKeyring: String!): EnableAgentServerSideKeyManagementMutation
 
@@ -3505,6 +3518,10 @@ type AssignAgentMemberMutation {
   membership: AgentMembershipType!
 }
 
+"""
+Replace the copies of each listed Agent's key with those listed, which
+must go to exactly the members who should hold it.
+"""
 type UpdateAgentHandlersMutation {
   ok: Boolean!
 }

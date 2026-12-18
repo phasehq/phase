@@ -29,6 +29,7 @@ from api.models import (
     AgentWorkflowMembership,
     AgentWorkflowGrant,
     AuditEvent,
+    Organisation,
     OrganisationMember,
     ProviderCredentials,
 )
@@ -83,6 +84,7 @@ from api.utils.agent_credentials import (
 )
 from api.utils.agent_runtime import connection_workflow_ids, move_config_generation
 from api.utils.agents import (
+    agent_key_recipients,
     cancel_pending_requests,
     AgentPlanLimitReached,
     close_agent_request,
@@ -388,6 +390,18 @@ _HANDLER_NOT_ALLOWED = (
     "Agent who has set up their account keys"
 )
 _KEY_NOT_HELD = "You can give a copy of an Agent's key only if you hold it yourself"
+_OWNER_COPIES_MISSING = (
+    "Every Owner and Admin needs a copy of the Agent's key. Reload the page and "
+    "try again."
+)
+_COPIES_MISSING = (
+    "Every member with access to the Agent needs a copy of its key. Reload the "
+    "page and try again."
+)
+_TARGET_COPY_MISSING = (
+    "This member needs their own copy of the Agent's key, which only a member "
+    "who holds the key can give"
+)
 _SERVER_KEYS_NOT_ALLOWED = (
     "Only an Owner or Admin can turn on server-side key management"
 )
@@ -441,6 +455,18 @@ def _handler_members(organisation, member_ids):
     }
 
 
+def _require_recipients(recipients, listed, missing_message):
+    """``listed`` maps each Agent's ID to the members its copies go to: exactly
+    the members who should hold its key."""
+
+    for agent_id, member_ids in listed.items():
+        if not set(member_ids) <= set(recipients[agent_id]):
+            raise GraphQLError(_HANDLER_NOT_ALLOWED)
+    for agent_id, member_ids in listed.items():
+        if not set(recipients[agent_id]) <= set(member_ids):
+            raise GraphQLError(missing_message)
+
+
 def _new_agent_handlers(organisation, actor, handlers):
     member_ids = [str(handler.member_id) for handler in handlers]
     if str(actor.id) not in member_ids:
@@ -451,9 +477,7 @@ def _new_agent_handlers(organisation, actor, handlers):
     copies = []
     for handler in handlers:
         member = members.get(str(handler.member_id))
-        if member is None or not (
-            str(member.id) == str(actor.id) or role_has_global_access(member.role)
-        ):
+        if member is None:
             raise GraphQLError(_HANDLER_NOT_ALLOWED)
         copies.append((member, _wrapped_keyring(handler.wrapped_keyring)))
     return copies
@@ -489,6 +513,11 @@ class CreateAgentMutation(graphene.Mutation):
             _server_keyring(server_wrapped_keyring, identity_key)
         try:
             with transaction.atomic():
+                # Before the members, in the order service account and invite
+                # creation lock them.
+                organisation = Organisation.objects.select_for_update().get(
+                    pk=organisation.pk
+                )
                 copies = _new_agent_handlers(organisation, member, handlers)
                 agent, workflow = create_agent_with_default_workflow(
                     organisation=organisation,
@@ -501,6 +530,13 @@ class CreateAgentMutation(graphene.Mutation):
                     identity_key=identity_key,
                     server_wrapped_keyring=server_wrapped_keyring,
                     handlers=copies,
+                )
+                # The creator is assigned to the Agent by now, unless their
+                # role reaches every Agent.
+                _require_recipients(
+                    agent_key_recipients(organisation, [agent.id]),
+                    {str(agent.id): [str(holder.id) for holder, _ in copies]},
+                    _OWNER_COPIES_MISSING,
                 )
         except AgentPlanLimitReached as exc:
             raise GraphQLError(str(exc)) from exc
@@ -867,11 +903,10 @@ class AssignAgentMemberMutation(graphene.Mutation):
                 if not AgentHandler.objects.filter(agent=agent, member=actor).exists():
                     raise GraphQLError(_KEY_NOT_HELD)
                 wrapped_keyring = _wrapped_keyring(wrapped_keyring)
-            elif not agent.server_wrapped_keyring:
-                raise GraphQLError(
-                    "This member needs their own copy of the Agent's key, which "
-                    "only a member who holds the key can give"
-                )
+            # A member with account keys makes tokens in their own browser,
+            # whether or not the server holds the key too.
+            elif target.identity_key or not agent.server_wrapped_keyring:
+                raise GraphQLError(_TARGET_COPY_MISSING)
             workflows = _membership_workflows(
                 agent, workflow_ids, actor, lock=True
             )
@@ -917,6 +952,9 @@ class AssignAgentMemberMutation(graphene.Mutation):
 
 
 class UpdateAgentHandlersMutation(graphene.Mutation):
+    """Replace the copies of each listed Agent's key with those listed, which
+    must go to exactly the members who should hold it."""
+
     class Arguments:
         organisation_id = graphene.ID(required=True)
         handlers = graphene.List(graphene.NonNull(AgentHandlerInput), required=True)
@@ -932,52 +970,51 @@ class UpdateAgentHandlersMutation(graphene.Mutation):
             for handler in handlers
         ]
         agent_ids = {agent_id for agent_id, _ in pairs}
-        member_ids = {member_id for _, member_id in pairs}
         if "" in agent_ids:
             raise GraphQLError("Each copy must name its Agent")
         if len(pairs) != len(set(pairs)):
             raise GraphQLError("A member is listed twice")
         copies = [_wrapped_keyring(handler.wrapped_keyring) for handler in handlers]
+        listed = {agent_id: [] for agent_id in agent_ids}
+        for agent_id, member_id in pairs:
+            listed[agent_id].append(member_id)
         with transaction.atomic():
+            # Locked, and read once locked, so no copy is written for an Agent
+            # deleted meanwhile.
             agents = {
                 str(agent.id): agent
-                for agent in Agent.objects.filter(
+                for agent in Agent.objects.select_for_update(of=("self",))
+                .filter(
                     id__in=agent_ids,
                     organisation=actor.organisation,
                     deleted_at__isnull=True,
-                    handlers__member=actor,
                 )
+                .order_by("id")
             }
-            if set(agents) != agent_ids:
+            held = {
+                str(agent_id)
+                for agent_id in AgentHandler.objects.filter(
+                    agent_id__in=list(agents), member=actor
+                ).values_list("agent_id", flat=True)
+            }
+            if set(agents) != agent_ids or held != agent_ids:
                 raise GraphQLError(_KEY_NOT_HELD)
             for agent in agents.values():
                 require_agent(actor, agent, "update")
             # Locked as removing a member locks them, so a removal is seen.
-            assigned = {
-                (str(agent_id), str(member_id))
-                for agent_id, member_id in AgentMembership.objects.select_for_update(
-                    of=("self",)
+            recipients = agent_key_recipients(
+                actor.organisation, agent_ids, lock=True
+            )
+            _require_recipients(recipients, listed, _COPIES_MISSING)
+            AgentHandler.objects.filter(agent_id__in=agent_ids).delete()
+            AgentHandler.objects.bulk_create(
+                AgentHandler(
+                    agent=agents[agent_id],
+                    member=recipients[agent_id][member_id],
+                    wrapped_keyring=wrapped_keyring,
                 )
-                .filter(
-                    agent_id__in=agent_ids,
-                    member_id__in=member_ids,
-                    deleted_at__isnull=True,
-                )
-                .order_by("id")
-                .values_list("agent_id", "member_id")
-            }
-            members = _handler_members(actor.organisation, member_ids)
-            for pair, wrapped_keyring in zip(pairs, copies):
-                member = members.get(pair[1])
-                if member is None or not (
-                    role_has_global_access(member.role) or pair in assigned
-                ):
-                    raise GraphQLError(_HANDLER_NOT_ALLOWED)
-                AgentHandler.objects.update_or_create(
-                    agent=agents[pair[0]],
-                    member=member,
-                    defaults={"wrapped_keyring": wrapped_keyring},
-                )
+                for (agent_id, member_id), wrapped_keyring in zip(pairs, copies)
+            )
         for agent_id, agent in agents.items():
             _audit(
                 info,
@@ -986,9 +1023,7 @@ class UpdateAgentHandlersMutation(graphene.Mutation):
                 AuditEvent.AGENT,
                 agent,
                 f"Gave members a copy of the key of Agent '{agent.name}'",
-                member_ids=sorted(
-                    member_id for named, member_id in pairs if named == agent_id
-                ),
+                member_ids=sorted(listed[agent_id]),
             )
         return cls(ok=True)
 

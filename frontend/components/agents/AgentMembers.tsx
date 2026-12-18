@@ -296,6 +296,8 @@ function MemberPicker({
 
 type Assignment = { member: Member; workflowIds: string[] }
 
+const NO_KEY = "You do not hold this Agent's key, so you cannot assign members to it."
+
 function AddAgentMemberDialog({
   organisationId,
   agentId,
@@ -314,7 +316,8 @@ function AddAgentMemberDialog({
   const client = useApolloClient()
   const { keyring } = useContext(KeyringContext)
   const needsCopy = !serverSideKeyManagementEnabled
-  const noKey = needsCopy && !wrappedKeyring
+  // A member with account keys is always given a copy, so only a holder can assign them
+  const noKey = !wrappedKeyring
   const [assignments, setAssignments] = useState<Assignment[]>([])
   const [saving, setSaving] = useState(false)
   const { data, loading: loadingMembers } = useQuery(GetOrganisationMembers, {
@@ -349,11 +352,9 @@ function AddAgentMemberDialog({
     setSaving(true)
     const assigned = new Set<string>()
     try {
-      if (wrappedKeyring && !keyring) throw new Error('Unlock your keyring to continue.')
-      const agentKeyring =
-        wrappedKeyring && keyring
-          ? await unwrapAgentKeyring(wrappedKeyring, keyring, identityKey)
-          : null
+      if (!keyring) throw new Error('Unlock your keyring to continue.')
+      if (!wrappedKeyring) throw new Error(NO_KEY)
+      const agentKeyring = await unwrapAgentKeyring(wrappedKeyring, keyring, identityKey)
       // One at a time, so a failure leaves only the unassigned rows to retry.
       for (const { member, workflowIds } of assignments) {
         await assignMember({
@@ -361,7 +362,7 @@ function AddAgentMemberDialog({
             agentId,
             memberId: member.id,
             workflowIds,
-            ...(agentKeyring && member.identityKey
+            ...(member.identityKey
               ? { wrappedKeyring: await wrapAgentKeyring(agentKeyring, member.identityKey) }
               : {}),
           },
@@ -406,9 +407,7 @@ function AddAgentMemberDialog({
 
         {noKey && (
           <Alert variant="warning" icon size="sm">
-            <span className="text-xs">
-              You do not hold this Agent&apos;s key, so you cannot assign members to it.
-            </span>
+            <span className="text-xs">{NO_KEY}</span>
           </Alert>
         )}
 

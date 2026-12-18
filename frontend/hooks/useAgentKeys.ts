@@ -1,20 +1,31 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useApolloClient } from '@apollo/client'
 import {
   AgentEnvironmentKeyInput,
   AgentHandlerInput,
+  GetAgentKeyRecipientsQuery,
   GetAgentMeshQuery,
   GetEnvironmentKeyQuery,
   GetGlobalAccessUsersQuery,
+  UpdateAgentHandlersOpMutation,
 } from '@/apollo/graphql'
 import { KeyringContext } from '@/contexts/keyringContext'
+import { UpdateAgentHandlersOp } from '@/graphql/mutations/agents/manageAgents.gql'
+import { GetAgentKeyRecipients } from '@/graphql/queries/agents/getAgentKeyRecipients.gql'
 import { GetAgentMesh } from '@/graphql/queries/agents/getAgentMesh.gql'
 import { GetGlobalAccessUsers } from '@/graphql/queries/organisation/getGlobalAccessUsers.gql'
 import { GetEnvironmentKey } from '@/graphql/queries/secrets/getEnvironmentKey.gql'
+import { userHasPermission } from '@/utils/access/permissions'
 import { unwrapEnvSecretsForUser } from '@/utils/crypto'
-import { newAgentKeyring, wrapAgentKeyring, wrapEnvSecretsForAgent } from '@/utils/crypto/agents'
+import {
+  newAgentKeyring,
+  unwrapAgentKeyring,
+  wrapAgentKeyring,
+  wrapEnvSecretsForAgent,
+} from '@/utils/crypto/agents'
 
 const KEYRING_LOCKED = 'Unlock your keyring to continue.'
+const QUIET = { context: { suppressGlobalErrorToast: true } }
 
 /** Makes a new Agent's key, with a copy for the member and for each member with global access. */
 export function useNewAgentKeys() {
@@ -119,4 +130,99 @@ export function useAgentEnvironmentKeys() {
         return agents.size ? wrap(appId, environmentIds, Array.from(agents.values())) : []
       }),
   }
+}
+
+/**
+ * Shares the Agent keys the member holds, as service account handlers are kept: for each such
+ * Agent, a copy for every member the server says should hold one, sent in one call that replaces
+ * the stored copies. Returns the Agents whose copy the member holds but cannot open.
+ */
+export function useUpdateAgentHandlers() {
+  const client = useApolloClient()
+  const { keyring } = useContext(KeyringContext)
+
+  return async (
+    organisationId: string,
+    { quiet = false }: { quiet?: boolean } = {}
+  ): Promise<{ skipped: string[] }> => {
+    if (!keyring) throw new Error(KEYRING_LOCKED)
+    const { data } = await client.query<GetAgentKeyRecipientsQuery>({
+      query: GetAgentKeyRecipients,
+      variables: { organisationId },
+      fetchPolicy: 'network-only',
+      ...(quiet ? QUIET : {}),
+    })
+    const handlers: AgentHandlerInput[] = []
+    const skipped: string[] = []
+    for (const agent of data?.agents ?? []) {
+      if (!agent?.wrappedKeyring || agent.keyRecipients.length === 0) continue
+      try {
+        const agentKeyring = await unwrapAgentKeyring(
+          agent.wrappedKeyring,
+          keyring,
+          agent.identityKey
+        )
+        // Every copy or none: the server takes only the whole set
+        const copies = await Promise.all(
+          agent.keyRecipients.map(async (recipient) => ({
+            agentId: agent.id,
+            memberId: recipient.id,
+            wrappedKeyring: await wrapAgentKeyring(agentKeyring, recipient.identityKey),
+          }))
+        )
+        handlers.push(...copies)
+      } catch {
+        skipped.push(agent.id)
+      }
+    }
+    if (handlers.length > 0) {
+      const { data: result } = await client.mutate<UpdateAgentHandlersOpMutation>({
+        mutation: UpdateAgentHandlersOp,
+        variables: { organisationId, handlers },
+        ...(quiet ? QUIET : {}),
+      })
+      if (!result?.updateAgentHandlers?.ok) throw new Error('The Agent keys could not be shared')
+    }
+    return { skipped }
+  }
+}
+
+type OrganisationAccess = { id: string; role?: { permissions?: string | null } | null }
+
+/**
+ * Once per load, gives a copy of each Agent key the member holds to the members the server says
+ * lack one, such as a member made an Admin through the API. Never blocks the page.
+ */
+export function useShareMissingAgentKeys(organisation: OrganisationAccess | null | undefined) {
+  const client = useApolloClient()
+  const { keyring } = useContext(KeyringContext)
+  const updateAgentHandlers = useUpdateAgentHandlers()
+  const checked = useRef<string | null>(null)
+  const organisationId = organisation?.id
+  const permissions = organisation?.role?.permissions
+  const canShare =
+    !!permissions &&
+    userHasPermission(permissions, 'AgentMemberships', 'create') &&
+    userHasPermission(permissions, 'Agents', 'update')
+
+  useEffect(() => {
+    if (!organisationId || checked.current === organisationId || !keyring || !canShare) return
+    checked.current = organisationId
+    const share = async () => {
+      const { data } = await client.query<GetAgentKeyRecipientsQuery>({
+        query: GetAgentKeyRecipients,
+        variables: { organisationId },
+        fetchPolicy: 'network-only',
+        ...QUIET,
+      })
+      const missing = (data?.agents ?? []).some(
+        (agent) => agent?.wrappedKeyring && agent.missingKeyCopies > 0
+      )
+      if (!missing) return
+      const { skipped } = await updateAgentHandlers(organisationId, { quiet: true })
+      if (skipped.length > 0)
+        console.error(`Your copy of the key of these Agents cannot be used: ${skipped.join(', ')}`)
+    }
+    share().catch((error) => console.error('The Agent keys could not be shared', error))
+  }, [client, keyring, organisationId, canShare, updateAgentHandlers])
 }

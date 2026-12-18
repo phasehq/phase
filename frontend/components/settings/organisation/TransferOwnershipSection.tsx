@@ -21,6 +21,7 @@ import { isCloudHosted } from '@/utils/appConfig'
 import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
 import TransferOwnership from '@/graphql/mutations/organisation/transferOwnership.gql'
 import { useLazyQuery } from '@apollo/client'
+import { useUpdateAgentHandlers } from '@/hooks/useAgentKeys'
 
 // Mock role objects for displaying badges
 const ownerRole: Partial<RoleType> = { name: 'Owner', permissions: '' }
@@ -62,6 +63,7 @@ export const TransferOwnershipSection = () => {
         })
 
   const [transferOwnership, { loading }] = useMutation(TransferOwnership)
+  const updateAgentHandlers = useUpdateAgentHandlers()
 
   // Update billing email when selected member changes
   useEffect(() => {
@@ -104,6 +106,15 @@ export const TransferOwnershipSection = () => {
           },
         ],
         onCompleted: () => {
+          // The new Owner may not hold every Agent key yet
+          updateAgentHandlers(organisation!.id, { quiet: true })
+            .then(({ skipped }) => {
+              if (skipped.length > 0)
+                console.error(
+                  `Your copy of the key of these Agents cannot be used: ${skipped.join(', ')}`
+                )
+            })
+            .catch((error) => console.error('The Agent keys could not be shared', error))
           toast.success('Ownership transferred successfully.')
           dialogRef.current?.closeModal()
           router.push(`/${organisation?.name}/access/members`)

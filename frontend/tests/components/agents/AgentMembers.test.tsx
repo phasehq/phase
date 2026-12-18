@@ -363,6 +363,15 @@ describe('AgentMembers', () => {
   describe('assigning members', () => {
     let assignMember: jest.Mock
     let refetchQueries: jest.Mock
+    let me: OrganisationKeyring
+    let agent: AgentKeyring
+    let mine: string
+
+    beforeAll(async () => {
+      me = newMemberKeyring()
+      agent = await newAgentKeyring()
+      mine = await wrapAgentKeyring(agent, me.publicKey)
+    })
 
     beforeEach(() => {
       assignMember = jest.fn().mockResolvedValue({})
@@ -403,16 +412,14 @@ describe('AgentMembers', () => {
     const removeButton = (name: string) =>
       document.body.querySelector(`button[aria-label="Remove ${name}"]`)
 
-    // An Agent whose key the server holds, unless a test says who holds it
+    // An Agent whose key the member holds, unless a test says otherwise
     const openDialog = async (
       custody: {
         identityKey?: string
         wrappedKeyring?: string | null
         serverSideKeyManagementEnabled?: boolean
-      } = {
-        serverSideKeyManagementEnabled: true,
-      },
-      keyring: OrganisationKeyring | null = null
+      } = { identityKey: agent.publicKey, wrappedKeyring: mine },
+      keyring: OrganisationKeyring | null = me
     ) => {
       await act(async () => {
         root.render(
@@ -460,14 +467,19 @@ describe('AgentMembers', () => {
       ).toBe('Deploys')
 
       await click(button('Assign 2 members'))
+      await settle(() => assignMember.mock.calls.length === 2)
 
-      expect(assignMember).toHaveBeenNthCalledWith(1, {
-        variables: { agentId: 'agent-1', memberId: 'maya', workflowIds: ['workflow-1'] },
+      expect(assignMember.mock.calls[0][0].variables).toMatchObject({
+        agentId: 'agent-1',
+        memberId: 'maya',
+        workflowIds: ['workflow-1'],
       })
-      expect(assignMember).toHaveBeenNthCalledWith(2, {
-        variables: { agentId: 'agent-1', memberId: 'jordan', workflowIds: ['workflow-2'] },
+      expect(assignMember.mock.calls[1][0].variables).toMatchObject({
+        agentId: 'agent-1',
+        memberId: 'jordan',
+        workflowIds: ['workflow-2'],
       })
-      expect(refetchQueries).toHaveBeenCalledTimes(1)
+      await settle(() => refetchQueries.mock.calls.length === 1)
     })
 
     test('keeps only the unassigned rows after a failure, for a retry', async () => {
@@ -476,6 +488,7 @@ describe('AgentMembers', () => {
       await addMayaAndJordan()
 
       await click(button('Assign 2 members'))
+      await settle(() => (toastUnhandledError as jest.Mock).mock.calls.length === 1)
 
       expect(toastUnhandledError).toHaveBeenCalled()
       expect(removeButton('Maya Chen')).toBeNull()
@@ -503,18 +516,9 @@ describe('AgentMembers', () => {
     })
 
     describe("with the Agent's key", () => {
-      let me: OrganisationKeyring
-      let agent: AgentKeyring
-      let mine: string
       const NO_ACCOUNT_KEYS =
         'Members who have not set up their account keys cannot be assigned to this Agent.'
       const NO_KEY = "You do not hold this Agent's key, so you cannot assign members to it."
-
-      beforeAll(async () => {
-        me = newMemberKeyring()
-        agent = await newAgentKeyring()
-        mine = await wrapAgentKeyring(agent, me.publicKey)
-      })
 
       const sent = (call: number) => assignMember.mock.calls[call][0].variables
 
@@ -584,18 +588,13 @@ describe('AgentMembers', () => {
         expect(assignMember).not.toHaveBeenCalled()
       })
 
-      test('they can where the server holds the key, and no copy is sent', async () => {
+      test('nor where the server holds the key too, as each member is given a copy', async () => {
         await openDialog({ wrappedKeyring: null, serverSideKeyManagementEnabled: true }, me)
 
-        expect(document.body.textContent).not.toContain(NO_KEY)
-        await pick('Maya Chen')
-        await click(button('Assign member'))
-
-        expect(sent(0)).toEqual({
-          agentId: 'agent-1',
-          memberId: 'maya',
-          workflowIds: ['workflow-1'],
-        })
+        expect(document.body.textContent).toContain(NO_KEY)
+        expect(button('Select a member')!.disabled).toBe(true)
+        expect(document.body.querySelector('input[aria-label="Search members"]')).toBeNull()
+        expect(assignMember).not.toHaveBeenCalled()
       })
 
       test('nobody is assigned while the keyring that opens the key is locked', async () => {
