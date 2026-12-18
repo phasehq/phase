@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from django.test import RequestFactory
-from nacl.bindings import crypto_sign, crypto_sign_BYTES, crypto_sign_keypair
+from nacl.bindings import crypto_sign_keypair
 from rest_framework.test import APIClient
 
 from api.models import (
@@ -154,20 +154,9 @@ def token_material(keyring, workflow_id):
         token_digest=token_digest,
         identity_key=identity_key,
         wrapped_key_share=wrapped_key_share,
-        signature=sign(
-            keyring,
-            f"{workflow_id}:{token_digest}:{identity_key}:{wrapped_key_share}",
-        ),
         full_token=f"pss_agent:v1:{token}:{identity_key}:{share_a}:{wrap_key}",
         bearer=f"Bearer Agent {token}",
     )
-
-
-def sign(keyring, text):
-    """libsodium ``crypto_sign_detached`` by the keyring's private key, in hex."""
-
-    signed = crypto_sign(text.encode("utf-8"), bytes.fromhex(keyring.private_key))
-    return signed[:crypto_sign_BYTES].hex()
 
 
 def agent_key_from_token(full_token, wrapped_key_share):
@@ -380,7 +369,6 @@ def token_client(keyring, workflow, member):
             "token_digest": material.token_digest,
             "identity_key": material.identity_key,
             "wrapped_key_share": material.wrapped_key_share,
-            "signature": material.signature,
         },
     )
     client = APIClient()

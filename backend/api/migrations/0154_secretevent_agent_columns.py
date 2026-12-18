@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0154_agenttoken_created_by_set_null'),
+        ('api', '0153_custom_role_agent_permissions'),
     ]
 
     operations = [

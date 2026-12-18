@@ -1,6 +1,6 @@
 """A token for an Agent whose key the server does not hold is made in a
-browser. The server is sent its digest, the wrapped key share and a signature
-by the Agent's key, and never the token."""
+browser. The server is sent its digest and the wrapped key share, and never
+the token."""
 
 import json
 from types import SimpleNamespace
@@ -32,7 +32,6 @@ from .agent_keys import (
     create_agent,
     execute,
     new_keyring,
-    sign,
     token_material,
 )
 from .custom_connections import (
@@ -50,12 +49,12 @@ CREATE_TOKEN = """
 mutation(
   $agentId: ID!, $workflowId: ID!, $name: String!, $expiresAt: String,
   $tokenDigest: String!, $identityKey: String!, $wrappedKeyShare: String!,
-  $signature: String!, $pinSessionId: ID, $pinSessionKey: String
+  $pinSessionId: ID, $pinSessionKey: String
 ) {
   createAgentToken(
     agentId: $agentId, workflowId: $workflowId, name: $name, expiresAt: $expiresAt,
     tokenDigest: $tokenDigest, identityKey: $identityKey,
-    wrappedKeyShare: $wrappedKeyShare, signature: $signature,
+    wrappedKeyShare: $wrappedKeyShare,
     pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
   ) {
     token { id name expiresAt workflow { id } device { id } }
@@ -105,7 +104,6 @@ def _variables(lab, material, workflow=None, **changes):
         "tokenDigest": material.token_digest,
         "identityKey": material.identity_key,
         "wrappedKeyShare": material.wrapped_key_share,
-        "signature": material.signature,
         **changes,
     }
 
@@ -119,21 +117,8 @@ def _refused(result, message=ERROR):
     assert [error.message for error in result.errors] == [message]
 
 
-def _resigned(lab, material, workflow=None, **changes):
-    """The material with members changed and a signature that covers them."""
-
-    values = {
-        "token_digest": material.token_digest,
-        "identity_key": material.identity_key,
-        "wrapped_key_share": material.wrapped_key_share,
-        **changes,
-    }
-    signature = sign(
-        lab.keyring,
-        f"{(workflow or lab.workflow).id}:{values['token_digest']}:"
-        f"{values['identity_key']}:{values['wrapped_key_share']}",
-    )
-    return SimpleNamespace(**values, signature=signature)
+def _changed(material, **changes):
+    return SimpleNamespace(**{**vars(material), **changes})
 
 
 # --- A token made in the browser ----------------------------------------------
@@ -216,19 +201,7 @@ def test_creating_a_token_is_audited_without_its_material(lab):
 # --- What is refused ------------------------------------------------------------
 
 
-def test_a_signature_by_another_key_is_refused(lab):
-    material = token_material(lab.keyring, lab.workflow.id)
-    forged = sign(
-        new_keyring(),
-        f"{lab.workflow.id}:{material.token_digest}:{material.identity_key}:"
-        f"{material.wrapped_key_share}",
-    )
-
-    _refused(_create(lab, lab.developer, material, signature=forged))
-    assert not AgentToken.objects.exists()
-
-
-def test_material_signed_with_the_keys_of_another_agent_is_refused(lab):
+def test_material_made_with_the_key_of_another_agent_is_refused(lab):
     _, _, other_keyring = create_agent(lab.developer, name="Other")
 
     # Correct in itself, for another Agent.
@@ -238,46 +211,14 @@ def test_material_signed_with_the_keys_of_another_agent_is_refused(lab):
     assert not AgentToken.objects.exists()
 
 
-def test_a_signature_for_another_workflow_does_not_carry_over(lab):
-    material = token_material(lab.keyring, lab.second.id)
-
-    # The Owner signed for the second Workflow; the first is asked for.
-    _refused(_create(lab, lab.owner, material, workflow=lab.workflow))
-    assert not AgentToken.objects.exists()
-    assert _create(lab, lab.owner, material, workflow=lab.second).errors is None
-
-
-@pytest.mark.parametrize(
-    "member, value",
-    [
-        ("tokenDigest", "ff" * 32),
-        ("identityKey", "ab" * 32),
-        ("wrappedKeyShare", "cd" * 104),
-    ],
-)
-def test_material_changed_after_it_was_signed_is_refused(lab, member, value):
-    material = token_material(lab.keyring, lab.workflow.id)
-
-    _refused(_create(lab, lab.developer, material, **{member: value}))
-    assert not AgentToken.objects.exists()
-
-
-@pytest.mark.parametrize("signature", ["", "not-hex", "ab", "zz" * 64, "ab" * 64])
-def test_a_malformed_signature_is_refused(lab, signature):
-    material = token_material(lab.keyring, lab.workflow.id)
-
-    _refused(_create(lab, lab.developer, material, signature=signature))
-    assert not AgentToken.objects.exists()
-
-
 @pytest.mark.parametrize(
     "digest",
     ["", "ab" * 31, "ab" * 33, "AB" * 32, "zz" * 32, "ab" * 31 + "a "],
     ids=["empty", "short", "long", "upper case", "not hex", "padded"],
 )
-def test_a_digest_that_is_not_64_lower_case_hex_is_refused_even_when_signed(lab, digest):
-    material = _resigned(
-        lab, token_material(lab.keyring, lab.workflow.id), token_digest=digest
+def test_a_digest_that_is_not_64_lower_case_hex_is_refused(lab, digest):
+    material = _changed(
+        token_material(lab.keyring, lab.workflow.id), token_digest=digest
     )
 
     _refused(_create(lab, lab.developer, material))
@@ -286,39 +227,27 @@ def test_a_digest_that_is_not_64_lower_case_hex_is_refused_even_when_signed(lab,
 
 @pytest.mark.parametrize(
     "share",
-    ["", "zz" * 104, "abc", "ab" * 204, "ab cd"],
-    ids=["empty", "not hex", "odd length", "longer than the column", "spaced"],
+    ["", "zz" * 104, "abc", "ab" * 103, "ab" * 105, "ab cd"],
+    ids=["empty", "not hex", "odd length", "short", "long", "spaced"],
 )
-def test_a_key_share_that_is_not_hex_that_fits_is_refused_even_when_signed(lab, share):
-    material = _resigned(
-        lab, token_material(lab.keyring, lab.workflow.id), wrapped_key_share=share
+def test_a_key_share_of_another_shape_is_refused(lab, share):
+    material = _changed(
+        token_material(lab.keyring, lab.workflow.id), wrapped_key_share=share
     )
 
     _refused(_create(lab, lab.developer, material))
     assert not AgentToken.objects.exists()
 
 
-def test_the_longest_key_share_that_fits_is_accepted(lab):
-    material = _resigned(
-        lab, token_material(lab.keyring, lab.workflow.id), wrapped_key_share="ab" * 203
-    )
-
-    assert _create(lab, lab.developer, material).errors is None
-    assert AgentToken.objects.get().wrapped_key_share == "ab" * 203
-
-
-def test_an_identity_key_that_is_not_the_agents_is_refused_even_when_signed(lab):
-    # Signed by the Agent's key, but the row would carry a foreign key.
-    material = _resigned(
-        lab,
+def test_an_identity_key_that_is_not_the_agents_is_refused(lab):
+    material = _changed(
         token_material(lab.keyring, lab.workflow.id),
         identity_key=new_keyring().kx_public_key,
     )
 
     _refused(_create(lab, lab.developer, material))
     # Nor the Agent's signing key in place of its key exchange key.
-    material = _resigned(
-        lab,
+    material = _changed(
         token_material(lab.keyring, lab.workflow.id),
         identity_key=lab.keyring.public_key,
     )
@@ -377,11 +306,10 @@ def test_the_callers_permission_is_checked_before_the_material(lab):
     )
     material = token_material(lab.keyring, lab.workflow.id)
 
-    for signature in (material.signature, "not-hex"):
-        _refused(
-            _create(lab, reader, material, signature=signature),
-            "You don't have permission to create AgentTokens",
-        )
+    _refused(
+        _create(lab, reader, material),
+        "You don't have permission to create AgentTokens",
+    )
     assert not AgentToken.objects.exists()
 
 
@@ -499,7 +427,7 @@ def test_refused_material_makes_no_device_either(lab):
         lab,
         lab.developer,
         material,
-        signature="ab" * 64,
+        identityKey="ab" * 32,
         pinSessionId=_open(DeviceKey()),
         pinSessionKey=LINK_KEY,
     )
@@ -550,6 +478,5 @@ def test_the_server_still_mints_for_an_agent_whose_key_it_holds(lab):
         tokenDigest=material.token_digest,
         identityKey=material.identity_key,
         wrappedKeyShare=material.wrapped_key_share,
-        signature=material.signature,
     )
     assert created.errors is None, created.errors

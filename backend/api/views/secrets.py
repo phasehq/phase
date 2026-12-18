@@ -90,6 +90,26 @@ def _parse_json_body(request):
     return body, None
 
 
+def _secrets_list(request_body, valid):
+    secrets = request_body.get("secrets")
+    if not isinstance(secrets, list) or not all(valid(secret) for secret in secrets):
+        return JsonResponse({"error": "'secrets' is not valid."}, status=400)
+    return None
+
+
+def _encrypted_write(secret, required=()):
+    return (
+        isinstance(secret, dict)
+        and all(isinstance(secret.get(name), str) for name in required)
+        and ("key" not in secret or isinstance(secret.get("keyDigest"), str))
+        and (
+            "override" not in secret
+            or isinstance(secret["override"], dict)
+            and "value" in secret["override"]
+        )
+    )
+
+
 def _validate_override(override):
     """A non-null `override` must be an object with both `value` (str)
     and `isActive` (bool). Partial / null shapes 500'd before this."""
@@ -412,6 +432,15 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
         if err is not None:
             return err
 
+        err = _secrets_list(
+            request_body,
+            lambda secret: _encrypted_write(
+                secret, ("key", "keyDigest", "value", "comment")
+            ),
+        )
+        if err is not None:
+            return err
+
         ip_address, user_agent = get_resolver_request_meta(request)
 
         if check_for_duplicates_blind(
@@ -489,6 +518,10 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
         env = request.auth["environment"]
 
         request_body, err = _parse_json_body(request)
+        if err is not None:
+            return err
+
+        err = _secrets_list(request_body, _encrypted_write)
         if err is not None:
             return err
 
@@ -640,6 +673,10 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
         env = request.auth["environment"]
 
         request_body, err = _parse_json_body(request)
+        if err is not None:
+            return err
+
+        err = _secrets_list(request_body, lambda secret: isinstance(secret, str))
         if err is not None:
             return err
 

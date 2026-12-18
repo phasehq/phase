@@ -4,6 +4,7 @@
 ``utils/crypto/agents.ts``; the CLI opens the same file.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,8 +21,9 @@ from api.utils.crypto import (
 )
 from tests.api.agents.agent_keys import agent_key_from_token
 
+FIXTURE_FILE = Path(__file__).resolve().parents[2] / "fixtures" / "browser_agent_keys.json"
 FIXTURE = json.loads(
-    (Path(__file__).resolve().parents[2] / "fixtures" / "browser_agent_keys.json").read_text()
+    FIXTURE_FILE.read_text()
 )
 AGENT = FIXTURE["agentKeyring"]
 MATERIAL = FIXTURE["tokenMaterial"]
@@ -29,8 +31,15 @@ MATERIAL = FIXTURE["tokenMaterial"]
 
 def _workflow():
     return SimpleNamespace(
-        id=FIXTURE["workflowId"],
+        id="8b3f0c8e-6f0a-4d3e-9a55-2f7f5f0f6a11",
         agent=SimpleNamespace(identity_key=AGENT["publicKey"]),
+    )
+
+
+def test_the_file_is_the_one_the_frontend_and_the_cli_open():
+    assert (
+        hashlib.sha256(FIXTURE_FILE.read_bytes()).hexdigest()
+        == "d4901034f94f45c20955c672e449b4c15272807aa0f8d73426e9b518fda8d194"
     )
 
 
@@ -39,7 +48,6 @@ def _material(**changes):
         "token_digest": MATERIAL["tokenDigest"],
         "identity_key": MATERIAL["identityKey"],
         "wrapped_key_share": MATERIAL["wrappedKeyShare"],
-        "signature": MATERIAL["signature"],
         **changes,
     }
 
@@ -70,22 +78,14 @@ def test_the_server_accepts_the_browsers_token_material():
 @pytest.mark.parametrize(
     "changes",
     [
-        {"signature": MATERIAL["signature"][:-2] + ("00" if MATERIAL["signature"][-2:] != "00" else "01")},
-        {"token_digest": "0" * 64},
-        {"wrapped_key_share": MATERIAL["wrappedKeyShare"][:-2] + "00"},
+        {"identity_key": AGENT["publicKey"]},
+        {"token_digest": "0" * 63},
+        {"wrapped_key_share": MATERIAL["wrappedKeyShare"][:-2]},
     ],
 )
-def test_the_server_refuses_material_the_signature_does_not_cover(changes):
+def test_the_server_refuses_material_of_another_shape_or_key(changes):
     with pytest.raises(ValueError, match="Invalid Agent token material"):
         _checked_token_material(_workflow(), _material(**changes))
-
-
-@pytest.mark.django_db
-def test_the_signature_is_for_one_workflow():
-    other = _workflow()
-    other.id = "00000000-0000-4000-8000-000000000000"
-    with pytest.raises(ValueError, match="Invalid Agent token material"):
-        _checked_token_material(other, _material())
 
 
 def test_the_token_rebuilds_the_agents_key_and_opens_an_environment():

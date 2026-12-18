@@ -38,8 +38,8 @@ class Migration(migrations.Migration):
                 ('last_seen_at', models.DateTimeField(blank=True, null=True)),
                 ('detect_credential_formats', models.BooleanField(default=False)),
                 ('identity_key', models.CharField(max_length=256)),
-                ('server_wrapped_keyring', models.TextField(null=True)),
-                ('server_wrapped_recovery', models.TextField(null=True)),
+                ('server_wrapped_keyring', models.TextField(blank=True, null=True)),
+                ('server_wrapped_recovery', models.TextField(blank=True, null=True)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('deleted_at', models.DateTimeField(blank=True, null=True)),
@@ -176,7 +176,7 @@ class Migration(migrations.Migration):
                 ('deleted_at', models.DateTimeField(blank=True, null=True)),
                 ('expires_at', models.DateTimeField(blank=True, null=True)),
                 ('last_used_at', models.DateTimeField(blank=True, null=True)),
-                ('created_by', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='agent_tokens_created', to='api.organisationmember')),
+                ('created_by', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='agent_tokens_created', to='api.organisationmember')),
             ],
         ),
         migrations.CreateModel(
@@ -368,5 +368,36 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='agentworkflowmembership',
             constraint=models.UniqueConstraint(condition=models.Q(('deleted_at__isnull', True)), fields=('workflow', 'agent_membership'), name='unique_active_workflow_member'),
+        ),
+        migrations.CreateModel(
+            name='AgentEnvironmentKey',
+            fields=[
+                ('id', models.TextField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
+                ('identity_key', models.CharField(max_length=256)),
+                ('wrapped_seed', models.CharField(max_length=256)),
+                ('wrapped_salt', models.CharField(max_length=256)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('updated_at', models.DateTimeField(auto_now=True)),
+                ('agent', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='environment_keys', to='api.agent')),
+                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to='api.organisationmember')),
+                ('environment', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='agent_keys', to='api.environment')),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('agent', 'environment'), name='unique_agent_environment_key')],
+            },
+        ),
+        migrations.CreateModel(
+            name='AgentHandler',
+            fields=[
+                ('id', models.TextField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
+                ('wrapped_keyring', models.TextField()),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('updated_at', models.DateTimeField(auto_now=True)),
+                ('agent', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='handlers', to='api.agent')),
+                ('member', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='agent_handlers', to='api.organisationmember')),
+            ],
+            options={
+                'constraints': [models.UniqueConstraint(fields=('agent', 'member'), name='unique_agent_handler')],
+            },
         ),
     ]

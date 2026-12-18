@@ -424,12 +424,19 @@ def _server_keyring(value, identity_key):
     raise GraphQLError("serverWrappedKeyring does not hold this Agent's key")
 
 
+_HOLDS_ENVIRONMENT_KEYS = (
+    "This Agent can use end-to-end encrypted apps. Revoke its access to them "
+    "first, then grant it again once server-side key management is on."
+)
+
+
 def _handler_members(organisation, member_ids):
     return {
         str(member.id): member
-        for member in OrganisationMember.objects.select_related("role").filter(
-            id__in=member_ids, organisation=organisation, deleted_at__isnull=True
-        )
+        for member in OrganisationMember.objects.select_for_update(of=("self",))
+        .select_related("role")
+        .filter(id__in=member_ids, organisation=organisation, deleted_at__isnull=True)
+        .order_by("id")
         if member.identity_key
     }
 
@@ -476,13 +483,13 @@ class CreateAgentMutation(graphene.Mutation):
         if harness_type not in dict(Agent.HARNESS_CHOICES):
             raise GraphQLError("Unsupported Agent harness type")
         identity_key = _agent_identity_key(identity_key)
-        copies = _new_agent_handlers(organisation, member, handlers)
         if server_wrapped_keyring is not None:
             if not role_has_global_access(member.role):
                 raise GraphQLError(_SERVER_KEYS_NOT_ALLOWED)
             _server_keyring(server_wrapped_keyring, identity_key)
         try:
             with transaction.atomic():
+                copies = _new_agent_handlers(organisation, member, handlers)
                 agent, workflow = create_agent_with_default_workflow(
                     organisation=organisation,
                     name=_text(name, "name"),
@@ -1009,6 +1016,8 @@ class EnableAgentServerSideKeyManagementMutation(graphene.Mutation):
         with transaction.atomic():
             agent = _lock_active_agent(initial.id)
             was_enabled = bool(agent.server_wrapped_keyring)
+            if not was_enabled and agent.environment_keys.exists():
+                raise GraphQLError(_HOLDS_ENVIRONMENT_KEYS)
             agent.server_wrapped_keyring = server_wrapped_keyring
             agent.save(update_fields=["server_wrapped_keyring", "updated_at"])
         if not was_enabled:
@@ -2597,7 +2606,6 @@ class CreateAgentTokenMutation(graphene.Mutation):
         token_digest = graphene.String(required=True)
         identity_key = graphene.String(required=True)
         wrapped_key_share = graphene.String(required=True)
-        signature = graphene.String(required=True)
         pin_session_id = graphene.ID(required=False)
         pin_session_key = graphene.String(required=False)
 
@@ -2611,7 +2619,6 @@ class CreateAgentTokenMutation(graphene.Mutation):
         token_digest,
         identity_key,
         wrapped_key_share,
-        signature,
         **arguments,
     ):
         token, _ = MintAgentTokenMutation.mint(
@@ -2620,7 +2627,6 @@ class CreateAgentTokenMutation(graphene.Mutation):
                 "token_digest": token_digest,
                 "identity_key": identity_key,
                 "wrapped_key_share": wrapped_key_share,
-                "signature": signature,
             },
             **arguments,
         )

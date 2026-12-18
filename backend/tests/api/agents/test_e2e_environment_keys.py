@@ -315,16 +315,16 @@ def test_the_agent_a_key_names_is_ignored_on_a_grant(lab):
     assert _held(lab.other_agent) == []
 
 
-def test_a_copy_given_again_replaces_the_one_held(lab):
+def test_a_copy_given_again_leaves_the_one_held(lab):
     connection = _connection(lab, [lab.dev])
-    first = _grant(lab, connection, environment_keys=_keys(lab, [lab.dev]))
-    again = _keys(lab, [lab.dev])
+    held = _keys(lab, [lab.dev])
+    first = _grant(lab, connection, environment_keys=held)
 
-    second = _grant(lab, connection, grant_id=first.id, environment_keys=again)
+    second = _grant(lab, connection, grant_id=first.id, environment_keys=_keys(lab, [lab.dev]))
 
     assert str(second.id) == str(first.id)
     [copy] = AgentEnvironmentKey.objects.all()
-    assert copy.wrapped_seed == again[0]["wrapped_seed"]
+    assert copy.wrapped_seed == held[0]["wrapped_seed"]
 
 
 def test_changing_a_grants_expiry_needs_no_new_copy(lab):

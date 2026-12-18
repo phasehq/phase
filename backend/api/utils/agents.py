@@ -33,7 +33,6 @@ from api.utils.crypto import (
     ed25519_to_kx,
     random_hex,
     split_secret_hex,
-    verify_ed25519_signature,
     wrap_share_hex,
 )
 from api.utils.webauth import device_for_session
@@ -453,8 +452,7 @@ def create_agent_with_default_workflow(
 
 
 _TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
-# Hex that fits AgentToken.wrapped_key_share.
-_KEY_SHARE = re.compile(r"(?:[0-9a-fA-F]{2}){1,203}")
+_KEY_SHARE = re.compile(r"[0-9a-fA-F]{208}")
 
 
 def _checked_token_material(workflow, material):
@@ -469,11 +467,6 @@ def _checked_token_material(workflow, material):
             _TOKEN_DIGEST.fullmatch(digest)
             and _KEY_SHARE.fullmatch(share)
             and identity_key == ed25519_pk_to_kx(agent.identity_key)
-            and verify_ed25519_signature(
-                f"{workflow.id}:{digest}:{identity_key}:{share}".encode("utf-8"),
-                material["signature"],
-                agent.identity_key,
-            )
         )
     except (KeyError, TypeError, ValueError, RuntimeError):
         valid = False

@@ -342,7 +342,8 @@ def _require_environment_key(agent, environment, call):
     else:
         message = (
             f"This Agent has no copy of the key for the secrets of {label}. A "
-            "member can give it one by granting this access again in the Console."
+            "member can give it one in the Console by revoking this access and "
+            "granting it again."
         )
     call["refused"] = True
     raise AgentSecretsRefusal(

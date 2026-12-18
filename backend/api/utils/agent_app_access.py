@@ -676,6 +676,11 @@ def store_agent_environment_keys(connection, member, copies):
             ).values_list("environment_id", flat=True)
         }
     )
+    named = [(str(agent.id), str(key.get("environment_id"))) for agent, key in copies]
+    if len(named) != len(set(named)):
+        raise AppAccessError(
+            "An environment key is listed twice.", code="invalid_environment_key"
+        )
     for agent, key in copies:
         environment = covered.get(str(key.get("environment_id")))
         if environment is None:
@@ -697,7 +702,7 @@ def store_agent_environment_keys(connection, member, copies):
                 f"The key supplied for '{environment.name}' is not valid.",
                 code="invalid_environment_key",
             )
-        AgentEnvironmentKey.objects.update_or_create(
+        AgentEnvironmentKey.objects.get_or_create(
             agent=agent,
             environment=environment,
             defaults={
