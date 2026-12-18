@@ -11,6 +11,7 @@ from django.db import transaction
 from graphql import GraphQLError
 
 from api.models import (
+    AgentMembership,
     AgentToken,
     AuditEvent,
     DynamicSecretLease,
@@ -150,6 +151,14 @@ class DeleteAccountMutation(graphene.Mutation):
                     role__managed_key=OWNER_ROLE_KEY,
                     deleted_at=None,
                 ).values_list("id", flat=True)
+            )
+            # Agent memberships before members, as an Agent key refresh locks
+            # them, so the two cannot deadlock.
+            list(
+                AgentMembership.objects.select_for_update()
+                .filter(member_id__in=member_ids, deleted_at__isnull=True)
+                .order_by("id")
+                .values_list("id", flat=True)
             )
             # Deterministic lock order so concurrent deletions can't deadlock.
             list(

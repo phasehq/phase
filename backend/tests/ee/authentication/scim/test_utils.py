@@ -341,6 +341,11 @@ class TestProvisionScimUser:
 
 class TestDeactivateScimUser:
 
+    @pytest.fixture(autouse=True)
+    def _no_database(self):
+        with patch(f"{_P}.transaction"), patch(f"{_P}.AgentHandler"):
+            yield
+
     def _empty_qs(self):
         """Return a MagicMock that behaves like an empty queryset (iterable + .delete())."""
         qs = MagicMock()
@@ -373,6 +378,35 @@ class TestDeactivateScimUser:
         assert scim_user.org_member.deleted_at is not None
         scim_user.org_member.retire_agent_access.assert_called_once_with()
         scim_user.org_member.save.assert_called()
+
+    @patch(f"{_P}.revoke_team_environment_keys")
+    @patch(f"{_P}.TeamMembership")
+    def test_locks_the_member_before_retiring_agent_access(self, MockTM, mock_revoke):
+        """A key refresh locks the member too, so it sees the removal."""
+        from ee.authentication.scim.utils import deactivate_scim_user
+
+        scim_user = make_mock_scim_user()
+        MockTM.objects.filter.return_value.select_related.return_value = self._empty_qs()
+
+        calls = []
+        with patch(f"{_P}.transaction") as transaction, patch(
+            f"{_P}.AgentHandler"
+        ) as handlers:
+            transaction.atomic.return_value.__exit__.side_effect = (
+                lambda *exc: calls.append("commit")
+            )
+            member = scim_user.org_member
+            member.lock_for_removal.side_effect = lambda: calls.append("lock")
+            member.retire_agent_access.side_effect = lambda: calls.append("retire")
+            member.save.side_effect = lambda **kwargs: calls.append("save")
+            # Again once the update has waited for an Agent creation.
+            handlers.objects.filter.return_value.delete.side_effect = (
+                lambda: calls.append("delete copies")
+            )
+
+            deactivate_scim_user(scim_user)
+
+        assert calls == ["lock", "retire", "save", "delete copies", "commit"]
 
     @patch(f"{_P}.revoke_team_environment_keys")
     @patch(f"{_P}.TeamMembership")

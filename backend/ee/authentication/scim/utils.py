@@ -1,9 +1,11 @@
 import logging
 import uuid
 
+from django.db import transaction
 from django.utils import timezone
 
 from api.models import (
+    AgentHandler,
     CustomUser,
     OrganisationMember,
     Role,
@@ -161,35 +163,41 @@ def deactivate_scim_user(scim_user):
                 "Transfer ownership in Phase before deprovisioning."
             )
 
-    scim_user.active = False
-    scim_user.save(update_fields=["active"])
+    with transaction.atomic():
+        scim_user.active = False
+        scim_user.save(update_fields=["active"])
 
-    if scim_user.org_member:
-        scim_user.org_member.retire_agent_access()
+        if scim_user.org_member:
+            # As removing a member does: a key refresh then sees the removal.
+            scim_user.org_member.lock_for_removal()
+            scim_user.org_member.retire_agent_access()
 
-        # Revoke team environment keys for all teams
-        team_memberships = TeamMembership.objects.filter(
-            org_member=scim_user.org_member,
-            team__deleted_at__isnull=True,
-        ).select_related("team")
+            # Revoke team environment keys for all teams
+            team_memberships = TeamMembership.objects.filter(
+                org_member=scim_user.org_member,
+                team__deleted_at__isnull=True,
+            ).select_related("team")
 
-        for tm in team_memberships:
-            revoke_team_environment_keys(tm.team, member=scim_user.org_member)
+            for tm in team_memberships:
+                revoke_team_environment_keys(tm.team, member=scim_user.org_member)
 
-        # Remove team memberships so reactivation doesn't restore stale teams.
-        # The IdP's group push will re-add the user to the correct teams.
-        team_memberships.delete()
+            # Remove team memberships so reactivation doesn't restore stale teams.
+            # The IdP's group push will re-add the user to the correct teams.
+            team_memberships.delete()
 
-        # Wipe crypto material so user must redo key ceremony if reactivated
-        scim_user.org_member.identity_key = ""
-        scim_user.org_member.wrapped_keyring = ""
-        scim_user.org_member.wrapped_recovery = ""
+            # Wipe crypto material so user must redo key ceremony if reactivated
+            scim_user.org_member.identity_key = ""
+            scim_user.org_member.wrapped_keyring = ""
+            scim_user.org_member.wrapped_recovery = ""
 
-        # Soft-delete the org member
-        scim_user.org_member.deleted_at = timezone.now()
-        scim_user.org_member.save(update_fields=[
-            "identity_key", "wrapped_keyring", "wrapped_recovery", "deleted_at",
-        ])
+            # Soft-delete the org member
+            scim_user.org_member.deleted_at = timezone.now()
+            scim_user.org_member.save(update_fields=[
+                "identity_key", "wrapped_keyring", "wrapped_recovery", "deleted_at",
+            ])
+            # The update waits for the creation of an organisation's first
+            # Agent if it locked the member; delete the copy it gave them.
+            AgentHandler.objects.filter(member_id=scim_user.org_member.pk).delete()
 
 
 def reactivate_scim_user(scim_user):

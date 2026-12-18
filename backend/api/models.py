@@ -463,15 +463,42 @@ class OrganisationMember(models.Model):
             retired_at=retired_at,
         )
 
+    def lock_for_removal(self):
+        """Lock the member's Agent memberships, then the member, in the order
+        an Agent key refresh locks them, so a removal and a refresh wait for
+        each other. Call inside a transaction, before anything is retired."""
+
+        if not Agent.objects.filter(
+            organisation_id=self.organisation_id, deleted_at__isnull=True
+        ).exists():
+            return
+        list(
+            AgentMembership.objects.select_for_update()
+            .filter(member_id=self.pk, deleted_at__isnull=True)
+            .order_by("id")
+            .values_list("id", flat=True)
+        )
+        # The lock the removal's own update takes: it does not hold up rows
+        # that refer to the member.
+        list(
+            OrganisationMember.objects.select_for_update(no_key=True)
+            .filter(pk=self.pk)
+            .values_list("id", flat=True)
+        )
+
     @transaction.atomic
     def delete(self, *args, **kwargs):
         """
         Soft delete the object by setting the 'deleted_at' field.
         """
         now = timezone.now()
+        self.lock_for_removal()
         self.retire_agent_access(retired_at=now)
         self.deleted_at = now
         self.save(update_fields=["deleted_at", "updated_at"])
+        # The update waits for the creation of an organisation's first Agent
+        # if it locked the member; delete the copy it gave them.
+        AgentHandler.objects.filter(member_id=self.pk).delete()
 
 
 def _lock_organisation_seats(organisation):
