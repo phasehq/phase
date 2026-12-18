@@ -130,6 +130,24 @@ describe("a member's copy of an Agent's keyring", () => {
       )
   })
 
+  test("does not open as a key whose seed half is another key's", async () => {
+    const other = await newAgentKeyring()
+    // The public half still matches, so only the seed half gives it away
+    const swapped = await wrapAgentKeyring(
+      { publicKey: agent.publicKey, privateKey: other.privateKey.slice(0, 64) + agent.publicKey },
+      member.publicKey
+    )
+    const malformed = await wrapAgentKeyring(
+      { publicKey: agent.publicKey, privateKey: agent.publicKey },
+      member.publicKey
+    )
+
+    for (const copy of [swapped, malformed])
+      await expect(unwrapAgentKeyring(copy, member, agent.publicKey)).rejects.toThrow(
+        UNUSABLE_AGENT_KEY
+      )
+  })
+
   test('holds the keyring as JSON with its public and private key', async () => {
     const wrapped = await wrapAgentKeyring(agent, member.publicKey)
     const { publicKey, privateKey } = await kxKeys(member)

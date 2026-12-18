@@ -28,6 +28,20 @@ export const wrapAgentKeyringForServer = (keyring: AgentKeyring, serverPublicKey
 export const UNUSABLE_AGENT_KEY =
   "Your copy of this Agent's key cannot be used. Ask an Owner or Admin to share it with you again."
 
+/** Whether the private key is the one its seed half derives, public half included. */
+const isKeyPairOf = (publicKey: unknown, privateKey: unknown) => {
+  if (typeof publicKey !== 'string' || typeof privateKey !== 'string') return false
+  try {
+    const derived = _sodium.crypto_sign_seed_keypair(_sodium.from_hex(privateKey).slice(0, 32))
+    return (
+      _sodium.to_hex(derived.privateKey) === privateKey &&
+      _sodium.to_hex(derived.publicKey) === publicKey
+    )
+  } catch {
+    return false
+  }
+}
+
 export const unwrapAgentKeyring = async (
   wrappedKeyring: string,
   userKeyring: OrganisationKeyring,
@@ -41,10 +55,7 @@ export const unwrapAgentKeyring = async (
       await getUserKxPublicKey(userKeyring.publicKey)
     )
   )
-  if (
-    publicKey !== agentIdentityKey ||
-    _sodium.to_hex(_sodium.crypto_sign_ed25519_sk_to_pk(_sodium.from_hex(privateKey))) !== publicKey
-  )
+  if (publicKey !== agentIdentityKey || !isKeyPairOf(publicKey, privateKey))
     throw new Error(UNUSABLE_AGENT_KEY)
   return { publicKey, privateKey }
 }
