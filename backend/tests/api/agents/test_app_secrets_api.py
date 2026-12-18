@@ -961,10 +961,17 @@ def test_app_access_lists_what_the_workflow_can_use_now(lab):
     assert entry["connectionName"] == "Orders"
     assert entry["grantId"] == str(grant.id)
     assert entry["app"] == {"id": str(lab.app.id), "name": "orders-service"}
-    assert entry["environments"] == [
+    assert entry["encryption"] == "SSE"
+    assert [
+        {name: environment[name] for name in ("id", "name", "envType")}
+        for environment in entry["environments"]
+    ] == [
         {"id": str(lab.dev.id), "name": "Development", "envType": "dev"},
         {"id": str(lab.staging.id), "name": "Staging", "envType": "staging"},
     ]
+    # Each with the copy of its key the server sealed to the Agent.
+    for environment in entry["environments"]:
+        assert {"identityKey", "wrappedSalt", "wrappedSeed"} <= set(environment)
     assert entry["access"]["read"] == {"effect": "allow"}
     assert entry["access"]["create"]["effect"] == "allow"
     assert entry["access"]["create"]["until"] == grant.temporary_allows[0]["expiresAt"]

@@ -450,8 +450,11 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
         created_secrets = []
 
+        # One transaction for every write, so a call that answers an error
+        # leaves nothing written: an exception rolls it back by itself.
         # Defer per-secret sync triggering (trigger_sync=False); trigger once below.
-        try:
+        with transaction.atomic():
+            _create_batch_folders(request_body["secrets"], env.id)
             for secret in request_body["secrets"]:
 
                 # Check that all encrypted fields are valid
@@ -461,12 +464,14 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
                 for encrypted_field in encrypted_fields:
                     if not validate_encrypted_string(encrypted_field):
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "Invalid ciphertext format"}, status=400
                         )
 
                 tags, err = _resolve_secret_tags(secret.get("tags") or [], env.app.organisation)
                 if err is not None:
+                    transaction.set_rollback(True)
                     return err
 
                 try:
@@ -503,9 +508,11 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                         user=request.auth["org_member"],
                         value=secret["override"]["value"],
                     )
-        finally:
-            if created_secrets:
-                env.save()
+
+        # Saving the environment queues its syncs, so it runs only once the
+        # writes are committed.
+        if created_secrets:
+            env.save()
 
         self._log_events(
             request, created_secrets, SecretEvent.CREATE, ip_address, user_agent
@@ -570,12 +577,16 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
         updated_secrets = []
 
+        # One transaction for every write, so a call that answers an error
+        # leaves nothing written: an exception rolls it back by itself.
         # Defer per-secret sync triggering (trigger_sync=False); trigger once below.
-        try:
+        with transaction.atomic():
+            _create_batch_folders(request_body["secrets"], env.id)
             for secret, secret_obj in zip(request_body["secrets"], secret_objects):
 
                 tags, err = _resolve_secret_tags(secret.get("tags") or [], env.app.organisation)
                 if err is not None:
+                    transaction.set_rollback(True)
                     return err
 
                 if "key" not in secret:
@@ -583,6 +594,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                     try:
                         secret["keyDigest"] = secret_obj.key_digest
                     except:
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "A key was supplied without a digest"}, status=400
                         )
@@ -600,12 +612,14 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
                 for encrypted_field in encrypted_fields:
                     if not validate_encrypted_string(encrypted_field):
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "Invalid ciphertext format"}, status=400
                         )
 
                 # Enforce seal permanence
                 if secret_obj.type == "sealed" and secret.get("type") is not None and secret.get("type") != "sealed":
+                    transaction.set_rollback(True)
                     return JsonResponse(
                         {"error": "Sealed secrets cannot be unsealed. Delete and recreate the secret instead."},
                         status=400,
@@ -658,9 +672,11 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                             "updated_at": timezone.now(),
                         },
                     )
-        finally:
-            if updated_secrets:
-                env.save()
+
+        # Saving the environment queues its syncs, so it runs only once the
+        # writes are committed.
+        if updated_secrets:
+            env.save()
 
         self._log_events(
             request, updated_secrets, SecretEvent.UPDATE, ip_address, user_agent

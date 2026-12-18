@@ -33,7 +33,7 @@ from .agent_keys import (
     token_client,
     wrap_for_server,
 )
-from .app_secrets import app_connection
+from .app_secrets import app_connection, sse_app
 from .custom_connections import SERVER_KEYPAIR, info, use_test_server_keypair
 from .test_token_retirement_concurrency import (  # noqa: F401
     _Side,
@@ -143,6 +143,22 @@ def test_the_server_is_not_given_the_key_of_an_agent_that_holds_environment_keys
     AgentEnvironmentKey.objects.filter(agent=lab.agent).delete()
     grant.delete()
     enable()
+    lab.agent.refresh_from_db()
+    assert lab.agent.server_wrapped_keyring
+
+
+def test_copies_of_server_side_encrypted_environments_do_not_keep_the_server_from_the_key(lab):
+    app, [environment] = sse_app(lab, name="orders", environments=["Development"])
+    _grant(lab, app_connection(lab, [environment], app=app, policy=ALLOW_ALL))
+    assert AgentEnvironmentKey.objects.filter(agent=lab.agent).exists()
+
+    EnableAgentServerSideKeyManagementMutation.mutate(
+        None,
+        lab.info,
+        agent_id=lab.agent.id,
+        server_wrapped_keyring=wrap_for_server(lab.keyring),
+    )
+
     lab.agent.refresh_from_db()
     assert lab.agent.server_wrapped_keyring
 

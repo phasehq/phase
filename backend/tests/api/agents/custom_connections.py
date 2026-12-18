@@ -44,6 +44,7 @@ _SERVER_KEYPAIR_USERS = (
     "api.utils.service_accounts",
     "api.utils.agent_connection_values",
     "api.utils.agent_credentials",
+    "api.utils.keys",
     "api.utils.syncing.auth",
 )
 

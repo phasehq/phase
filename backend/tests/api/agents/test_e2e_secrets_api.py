@@ -211,28 +211,37 @@ def test_the_agents_key_is_the_one_its_members_hold(lab):
     )
 
 
-def test_an_app_with_server_side_encryption_is_listed_without_keys(lab):
+def test_an_app_with_server_side_encryption_is_listed_with_the_servers_copies(lab):
     app, [environment] = sse_app(lab, name="orders", environments=["Development"])
     connection = app_connection(lab, [environment], app=app, policy=ALLOW_ALL)
     AgentWorkflowGrant.objects.create(
         organisation=lab.organisation, workflow=lab.workflow, connection=connection
-    )
-    # A copy left from before the app had server-side encryption.
-    AgentEnvironmentKey.objects.create(
-        agent=lab.agent,
-        environment=environment,
-        identity_key="ab" * 32,
-        wrapped_seed="ph:v1:" + "ab" * 32 + ":seed",
-        wrapped_salt="ph:v1:" + "ab" * 32 + ":salt",
     )
 
     listing = _listing(lab.client)
 
     [entry] = listing["apps"]
     assert entry["encryption"] == "SSE"
-    assert entry["environments"] == [
-        {"id": str(environment.id), "name": "Development", "envType": "dev"}
-    ]
+    [listed] = entry["environments"]
+    assert set(listed) == {"id", "name", "envType"} | KEY_FIELDS
+    assert listed["identityKey"] == environment.identity_key
+    # The token opens the server's copy as it opens one a member made.
+    assert _open(lab, listing, listed["wrappedSeed"]) == environment.seed
+    assert _open(lab, listing, listed["wrappedSalt"]) == environment.salt
+
+
+def test_the_server_makes_no_copy_for_an_end_to_end_encrypted_app(lab):
+    connection = app_connection(lab, [lab.dev], app=lab.app, policy=ALLOW_ALL)
+    AgentWorkflowGrant.objects.create(
+        organisation=lab.organisation, workflow=lab.workflow, connection=connection
+    )
+
+    listing = _listing(lab.client)
+    refusal(lab.client.get(_url(lab.app, "Development")), 409, KEY_MISSING)
+
+    assert listing["apps"][0]["encryption"] == "E2E"
+    assert not KEY_FIELDS & set(_environment(listing, "Development"))
+    assert not AgentEnvironmentKey.objects.exists()
 
 
 def test_an_environment_the_agent_holds_no_copy_of_carries_no_key(lab):
@@ -694,38 +703,35 @@ def test_the_grant_is_decided_before_the_key_is_looked_for(lab):
     refusal(lab.client.get(_url(lab.app, "Development")), 403, "agent_grant_missing")
 
 
-def test_an_app_with_server_side_encryption_is_not_served_here(lab):
+def test_an_app_with_server_side_encryption_is_served_here_too(lab):
     app, [environment] = sse_app(lab, name="orders", environments=["Development"])
     connection = app_connection(lab, [environment], app=app, policy=ALLOW_ALL)
     AgentWorkflowGrant.objects.create(
         organisation=lab.organisation, workflow=lab.workflow, connection=connection
     )
-    # Even with a copy left from before the app had server-side encryption.
-    AgentEnvironmentKey.objects.create(
-        agent=lab.agent,
-        environment=environment,
-        identity_key="ab" * 32,
-        wrapped_seed="ph:v1:" + "ab" * 32 + ":seed",
-        wrapped_salt="ph:v1:" + "ab" * 32 + ":salt",
-    )
     url = _url(app, "Development")
 
-    body = refusal(lab.client.get(url), 409, KEY_MISSING)
-    refusal(
-        lab.client.post(
-            url,
-            {"secrets": [{"key": "ph:v1:" + "ab" * 32 + ":k", "keyDigest": "d",
-                          "value": "ph:v1:" + "ab" * 32 + ":v", "comment": ""}]},
-            format="json",
-        ),
-        409,
-        KEY_MISSING,
+    written = lab.client.post(
+        url, {"secrets": [sealed_secret(environment, "API_KEY", "v")]}, format="json"
     )
+    read = lab.client.get(url)
 
-    assert "public secrets API" in body["error"]
-    assert not Secret.objects.filter(environment=environment).exists()
-    # The plaintext API serves it.
-    assert lab.client.get(f"/v1/secrets/?app_id={app.id}&env=Development").status_code == 200
+    assert written.status_code == 200, written.content
+    assert read.status_code == 200, read.content
+    [item] = read.json()
+    assert decrypt_asymmetric(
+        item["value"], environment.private_key, environment.identity_key
+    ) == "v"
+    # Its copy was made on first use, for a grant made without one.
+    assert AgentEnvironmentKey.objects.filter(
+        agent=lab.agent, environment=environment
+    ).exists()
+    # The plaintext API still serves it.
+    plain = lab.client.get(f"/v1/secrets/?app_id={app.id}&env=Development")
+    assert plain.status_code == 200, plain.content
+    assert [(secret["key"], secret["value"]) for secret in plain.json()] == [
+        ("API_KEY", "v")
+    ]
 
 
 def test_a_personal_override_is_refused(lab):

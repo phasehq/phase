@@ -4,8 +4,10 @@ The Console decides each Agent token call from the active grants, so a revocatio
 applies to the next call.
 """
 
+import logging
 from dataclasses import dataclass
 
+from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -38,7 +40,10 @@ from api.utils.agent_config.access_policy import (
     validate_policy,
 )
 from api.utils.crypto import validate_encrypted_string
+from api.utils.keys import server_wrap_env_key_for_member
 
+
+logger = logging.getLogger(__name__)
 
 APP_CLASSES = ("read", "create", "update", "delete")
 WRITE_CLASSES = ("create", "update", "delete")
@@ -246,16 +251,21 @@ def app_access_entries(workflow, now=None, *, keys=False):
     return entries
 
 
-def _add_environment_keys(workflow, grants, entries, now):
-    copies = {
+def _agent_copies(workflow):
+    return {
         str(copy.environment_id): copy
         for copy in AgentEnvironmentKey.objects.filter(agent_id=workflow.agent_id)
     }
+
+
+def _add_environment_keys(workflow, grants, entries, now):
+    copies = _agent_copies(workflow)
+    if _seal_missing_server_copies(workflow, grants, entries, copies, now):
+        copies = _agent_copies(workflow)
     readable = readable_environment_ids(workflow, now)
     for grant, entry in zip(grants, entries):
-        end_to_end = not grant.connection.app.sse_enabled
-        entry["encryption"] = "E2E" if end_to_end else "SSE"
-        for environment in entry["environments"] if end_to_end else ():
+        entry["encryption"] = "SSE" if grant.connection.app.sse_enabled else "E2E"
+        for environment in entry["environments"]:
             copy = copies.get(environment["id"])
             if copy is None:
                 continue
@@ -263,6 +273,44 @@ def _add_environment_keys(workflow, grants, entries, now):
             environment["wrapped_salt"] = copy.wrapped_salt
             if environment["id"] in readable:
                 environment["wrapped_seed"] = copy.wrapped_seed
+
+
+def _seal_missing_server_copies(workflow, grants, entries, copies, now):
+    """Make the copies the Agent lacks of the environments of server-side
+    encrypted apps it is granted, as for a grant made before the server made
+    copies. Returns whether it made any."""
+
+    wanted = {
+        str(grant.id): {environment["id"] for environment in entry["environments"]}
+        - set(copies)
+        for grant, entry in zip(grants, entries)
+        if grant.connection.app.sse_enabled
+    }
+    # One without a server key gets no copy; the others still do.
+    keyed = Environment.objects.in_bulk(
+        list(
+            ServerEnvironmentKey.objects.filter(
+                environment_id__in=set().union(*wanted.values()),
+                deleted_at__isnull=True,
+            ).values_list("environment_id", flat=True)
+        )
+    )
+    if not keyed:
+        return False
+    try:
+        seal_server_copies_under_grants(
+            workflow.agent,
+            {
+                grant_id: [keyed[key] for key in missing if key in keyed]
+                for grant_id, missing in wanted.items()
+            },
+            now,
+        )
+    except Exception:
+        # The listing still serves every copy the Agent holds.
+        logger.exception("Could not make an Agent's environment key copies")
+        return False
+    return True
 
 
 def _expired_grants(workflow, now):
@@ -655,7 +703,8 @@ def _sealed(value):
 
 
 def store_agent_environment_keys(connection, member, copies):
-    """Store the environment key copies a member's browser made."""
+    """Store the environment key copies a member's browser made. Those for an
+    app with server-side encryption are ignored: the server makes its own."""
 
     app = connection.app
     if app is None or app.sse_enabled or not copies:
@@ -714,10 +763,98 @@ def store_agent_environment_keys(connection, member, copies):
         )
 
 
-def require_agent_environment_keys(app, agents, environments):
-    """Refuse unless each Agent holds a copy of each environment's key."""
+def _seal_server_copies(agent, environments, member=None):
+    """Seal each environment's seed and salt to the Agent from the server's own
+    copy, where the Agent holds none. Call inside a transaction."""
+
+    # Locked as require locks them, so a prune running meanwhile is seen.
+    held = {
+        str(environment_id)
+        for environment_id in AgentEnvironmentKey.objects.select_for_update()
+        .filter(agent=agent, environment__in=environments)
+        .order_by("id")
+        .values_list("environment_id", flat=True)
+    }
+    for environment in environments:
+        if str(environment.id) in held:
+            continue
+        try:
+            wrapped_seed, wrapped_salt = server_wrap_env_key_for_member(
+                environment, agent.identity_key
+            )
+        except ServerEnvironmentKey.DoesNotExist as exc:
+            raise AppAccessError(
+                f"The environment '{environment.name}' has no server-side key.",
+                code="sse_required",
+            ) from exc
+        AgentEnvironmentKey.objects.get_or_create(
+            agent=agent,
+            environment=environment,
+            defaults={
+                "identity_key": environment.identity_key,
+                "wrapped_seed": wrapped_seed,
+                "wrapped_salt": wrapped_salt,
+                "created_by": member,
+            },
+        )
+
+
+def seal_server_copies_under_grants(agent, wanted, now=None):
+    """Make an Agent's missing copies of server-side encrypted environments'
+    keys. ``wanted`` maps grant ids to the environments each covers; a copy is
+    made only under a grant still in force, which stays locked until commit so
+    a revoke prunes after it. Returns the ids of those grants."""
+
+    with transaction.atomic():
+        # The Agent before its grants, as deleting it locks them.
+        if not list(
+            Agent.objects.select_for_update(no_key=True)
+            .filter(id=agent.id, deleted_at__isnull=True)
+            .values_list("id", flat=True)
+        ):
+            return set()
+        live = {
+            str(grant_id)
+            for grant_id in AgentWorkflowGrant.objects.select_for_update(of=("self",))
+            .active(now or timezone.now())
+            .filter(id__in=list(wanted))
+            .order_by("id")
+            .values_list("id", flat=True)
+        }
+        environments = {
+            str(environment.id): environment
+            for grant_id, covered in wanted.items()
+            if str(grant_id) in live
+            for environment in covered
+        }
+        if environments:
+            _seal_server_copies(
+                agent, [environments[key] for key in sorted(environments)]
+            )
+    return live
+
+
+def seal_server_environment_key(workflow, environment, now=None):
+    """Give the Workflow's Agent a copy of a server-side encrypted
+    environment's key under a grant in force. False if no grant covers it."""
+
+    now = now or timezone.now()
+    covering = {
+        str(grant.id): [environment]
+        for grant in _covering(app_grants(workflow, now), environment)
+    }
+    return bool(
+        covering and seal_server_copies_under_grants(workflow.agent, covering, now)
+    )
+
+
+def require_agent_environment_keys(app, agents, environments, member=None):
+    """Refuse unless each Agent holds a copy of each environment's key. For an
+    app with server-side encryption the server makes the missing copies."""
 
     if app.sse_enabled:
+        for agent in sorted(agents, key=lambda agent: str(agent.id)):
+            _seal_server_copies(agent, environments, member)
         return
     held = {
         (str(agent_id), str(environment_id))
@@ -747,7 +884,9 @@ def ensure_agent_environment_keys(connection, agent, member, keys):
     store_agent_environment_keys(
         connection, member, [(agent, key) for key in keys or ()]
     )
-    require_agent_environment_keys(app, [agent], connection_environments(connection))
+    require_agent_environment_keys(
+        app, [agent], connection_environments(connection), member
+    )
 
 
 def change_connection_environments(connection, environments, added, member, keys):
@@ -777,30 +916,36 @@ def change_connection_environments(connection, environments, added, member, keys
             )
         copies.append((agent, key))
     store_agent_environment_keys(connection, member, copies)
-    require_agent_environment_keys(connection.app, list(agents.values()), added)
+    require_agent_environment_keys(
+        connection.app, list(agents.values()), added, member
+    )
     prune_agent_environment_keys(workflow_ids)
 
 
-def prune_agent_environment_keys(workflow_ids):
-    """Remove the key copies no grant in force covers. Call inside a transaction."""
+def prune_agent_environment_keys(workflow_ids=None, *, limit=None):
+    """Remove the key copies no grant in force covers: those of the
+    Workflows' Agents, or of every Agent when none are named. Call inside a
+    transaction. Returns how many it removed, at most ``limit``."""
 
     covering = AgentWorkflowGrant.objects.active().filter(
         workflow__agent_id=OuterRef("agent_id"),
         workflow__deleted_at__isnull=True,
         connection__app_environments__environment_id=OuterRef("environment_id"),
     )
-    uncovered = AgentEnvironmentKey.objects.filter(
-        ~Exists(covering),
-        agent_id__in=AgentWorkflow.objects.filter(id__in=list(workflow_ids)).values(
-            "agent_id"
-        ),
-    )
+    uncovered = AgentEnvironmentKey.objects.filter(~Exists(covering))
+    if workflow_ids is not None:
+        uncovered = uncovered.filter(
+            agent_id__in=AgentWorkflow.objects.filter(
+                id__in=list(workflow_ids)
+            ).values("agent_id")
+        )
     # Locked, then checked again, so a grant relying on a copy is seen.
-    stale = list(
-        uncovered.select_for_update().order_by("id").values_list("id", flat=True)
-    )
-    if stale:
-        uncovered.filter(id__in=stale).delete()
+    stale = uncovered.select_for_update().order_by("id").values_list("id", flat=True)
+    stale = list(stale[:limit] if limit else stale)
+    if not stale:
+        return 0
+    removed, _ = uncovered.filter(id__in=stale).delete()
+    return removed
 
 
 def has_default_policy(stored_policy):

@@ -465,22 +465,20 @@ def test_a_member_without_global_access_cannot_grant_an_environment_they_lack(la
     assert not AgentEnvironmentKey.objects.exists()
 
 
-def test_an_app_with_server_side_encryption_takes_no_copy(lab):
+def test_an_app_with_server_side_encryption_takes_the_servers_copy_not_the_browsers(lab):
     app, [environment] = sse_app(lab, name="orders", environments=["Development"])
     connection = app_connection(lab, [environment], app=app)
-    environment.seed, environment.salt = "ab" * 32, "cd" * 32
-    give_environment_key(lab.owner, environment)
+    forged = {**environment_key(environment, lab.agent), "wrapped_seed": "forged"}
 
     without = _grant(lab, connection)
-    with_keys = _grant(
-        lab,
-        connection,
-        workflow=lab.second,
-        environment_keys=[environment_key(environment, lab.agent)],
-    )
+    AgentEnvironmentKey.objects.all().delete()
+    with_keys = _grant(lab, connection, workflow=lab.second, environment_keys=[forged])
 
     assert without.is_active and with_keys.is_active
-    assert not AgentEnvironmentKey.objects.exists()
+    [copy] = AgentEnvironmentKey.objects.filter(agent=lab.agent)
+    assert copy.identity_key == environment.identity_key
+    assert _opens(lab, copy) == (environment.seed, environment.salt)
+    assert str(copy.created_by_id) == str(lab.owner.id)
 
 
 def test_other_connections_are_granted_as_before(lab):

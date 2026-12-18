@@ -861,7 +861,10 @@ def _set_membership_workflows(membership, workflows, assigned_by):
 
 def _membership_target(organisation, member_id):
     try:
-        target = OrganisationMember.objects.select_related("role").get(
+        # Locked as removing a member locks them, so a removal is seen.
+        target = OrganisationMember.objects.select_for_update(
+            of=("self",), no_key=True
+        ).select_related("role").get(
             id=member_id,
             organisation=organisation,
             deleted_at__isnull=True,
@@ -1051,7 +1054,12 @@ class EnableAgentServerSideKeyManagementMutation(graphene.Mutation):
         with transaction.atomic():
             agent = _lock_active_agent(initial.id)
             was_enabled = bool(agent.server_wrapped_keyring)
-            if not was_enabled and agent.environment_keys.exists():
+            if (
+                not was_enabled
+                and agent.environment_keys.filter(
+                    environment__app__sse_enabled=False
+                ).exists()
+            ):
                 raise GraphQLError(_HOLDS_ENVIRONMENT_KEYS)
             agent.server_wrapped_keyring = server_wrapped_keyring
             agent.save(update_fields=["server_wrapped_keyring", "updated_at"])

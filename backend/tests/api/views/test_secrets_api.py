@@ -425,6 +425,8 @@ class TestE2EESecretsPutEnvScoping:
         self.env = _make_env()
         self.view = E2EESecretsView.as_view()
 
+    # The writes run in a transaction.
+    @pytest.mark.django_db
     def test_same_env_update_succeeds(self, principal):
         secret_id = str(uuid.uuid4())
         secret = _make_secret(secret_id, self.env)
