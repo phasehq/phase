@@ -690,11 +690,17 @@ export function WebAuthApproval({
           expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
           ...pin,
         }
-        if (route === 'client' && agent.wrappedKeyring && keyring) {
-          const { pssAgent, mutationPayload } = await generateAgentToken(
-            await unwrapAgentKeyring(agent.wrappedKeyring, keyring),
-            workflow.id
-          )
+        const agentKeyring =
+          route === 'client' && agent.wrappedKeyring && keyring
+            ? await unwrapAgentKeyring(agent.wrappedKeyring, keyring, agent.identityKey).catch(
+                (error) => {
+                  if (!agent.serverSideKeyManagementEnabled) throw error
+                  return null
+                }
+              )
+            : null
+        if (agentKeyring) {
+          const { pssAgent, mutationPayload } = await generateAgentToken(agentKeyring)
           const { data } = await createAgentToken({
             variables: { ...variables, ...mutationPayload },
           })
@@ -702,7 +708,7 @@ export function WebAuthApproval({
           if (!id) throw new NotDone()
           made = { kind, id }
           pss = pssAgent
-        } else if (route === 'server') {
+        } else if (route) {
           const { data } = await mintAgentToken({ variables })
           const minted = data?.mintAgentToken?.minted
           if (!minted?.fullToken) throw new NotDone()

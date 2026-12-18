@@ -205,7 +205,7 @@ export const RoleSelector = (props: {
         agentId: agent.id,
         memberId: member.id,
         wrappedKeyring: await wrapAgentKeyring(
-          await unwrapAgentKeyring(agent.wrappedKeyring!, keyring!),
+          await unwrapAgentKeyring(agent.wrappedKeyring!, keyring!, agent.identityKey),
           member.identityKey!
         ),
       }))

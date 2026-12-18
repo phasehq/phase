@@ -437,6 +437,7 @@ function AgentCard({
           {agent.canMintToken && agent.workflows.length > 0 && (
             <MintAgentTokenDialog
               agentId={agent.id}
+              identityKey={agent.identityKey}
               wrappedKeyring={agent.wrappedKeyring}
               serverSideKeyManagementEnabled={agent.serverSideKeyManagementEnabled}
               workflows={agent.workflows}

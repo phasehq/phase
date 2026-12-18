@@ -144,7 +144,7 @@ describe('pinning a new token to the device behind a request', () => {
     expect(create).toContain('pinSessionId: $pinSessionId')
     expect(create).toContain('pinSessionKey: $pinSessionKey')
     expect(create).not.toMatch(/offlineAccess/)
-    for (const sent of ['tokenDigest', 'identityKey', 'wrappedKeyShare', 'signature'])
+    for (const sent of ['tokenDigest', 'identityKey', 'wrappedKeyShare'])
       expect(create).toContain(`$${sent}: String!`)
     expect(create).not.toMatch(/\$token\b|fullToken|wrapKey/)
     // The id of the token it made, so a failed login can remove it

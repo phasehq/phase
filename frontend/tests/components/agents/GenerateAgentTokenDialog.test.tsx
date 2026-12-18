@@ -8,7 +8,12 @@ import { KeyringContext } from '@/contexts/keyringContext'
 import { CreateAgentTokenOp, MintAgentTokenOp } from '@/graphql/mutations/agents/manageAgents.gql'
 import { generateAgentName } from '@/utils/agents/names'
 import { OrganisationKeyring, getUserKxPublicKey } from '@/utils/crypto'
-import { AgentKeyring, newAgentKeyring, wrapAgentKeyring } from '@/utils/crypto/agents'
+import {
+  AgentKeyring,
+  newAgentKeyring,
+  UNUSABLE_AGENT_KEY,
+  wrapAgentKeyring,
+} from '@/utils/crypto/agents'
 import { translatePage } from '@/tests/helpers/pageTranslation'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
@@ -157,7 +162,11 @@ describe('MintAgentTokenDialog', () => {
   // An Agent whose key the server holds, as every test below that is not about keys uses
   const renderDialog = async (
     harnessType = 'codex',
-    custody: { wrappedKeyring?: string | null; serverSideKeyManagementEnabled?: boolean } = {
+    custody: {
+      identityKey?: string
+      wrappedKeyring?: string | null
+      serverSideKeyManagementEnabled?: boolean
+    } = {
       serverSideKeyManagementEnabled: true,
     },
     keyring: OrganisationKeyring | null = null
@@ -337,7 +346,7 @@ describe('MintAgentTokenDialog', () => {
     const generate = () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!
 
     test('a member who holds the key makes it in the browser, and only its digest is sent', async () => {
-      await renderDialog('codex', { wrappedKeyring: copy }, member)
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
       await submit()
 
       expect(generateToken).not.toHaveBeenCalled()
@@ -349,7 +358,6 @@ describe('MintAgentTokenDialog', () => {
         'expiresAt',
         'identityKey',
         'name',
-        'signature',
         'tokenDigest',
         'workflowId',
         'wrappedKeyShare',
@@ -370,16 +378,6 @@ describe('MintAgentTokenDialog', () => {
       expect(variables.tokenDigest).toBe(
         _sodium.to_hex(_sodium.crypto_generichash(32, _sodium.from_string(value), null))
       )
-      // Signed by the Agent's key for this Workflow
-      expect(
-        _sodium.crypto_sign_verify_detached(
-          _sodium.from_hex(variables.signature),
-          _sodium.from_string(
-            `workflow-1:${variables.tokenDigest}:${variables.identityKey}:${variables.wrappedKeyShare}`
-          ),
-          _sodium.from_hex(agent.publicKey)
-        )
-      ).toBe(true)
       // Neither the token nor what unwraps its key share leaves the browser
       const sent = JSON.stringify(variables)
       for (const secret of [value, share, wrapKey]) expect(sent).not.toContain(secret)
@@ -397,7 +395,11 @@ describe('MintAgentTokenDialog', () => {
     test('the browser comes first when the member and the server both hold the key', async () => {
       await renderDialog(
         'codex',
-        { wrappedKeyring: copy, serverSideKeyManagementEnabled: true },
+        {
+          identityKey: agent.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
         member
       )
       await submit()
@@ -410,7 +412,11 @@ describe('MintAgentTokenDialog', () => {
     test('with the keyring locked, the server makes it if it holds the key', async () => {
       await renderDialog(
         'codex',
-        { wrappedKeyring: copy, serverSideKeyManagementEnabled: true },
+        {
+          identityKey: agent.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
         null
       )
       await submit()
@@ -443,7 +449,7 @@ describe('MintAgentTokenDialog', () => {
     })
 
     test('a member who can generate one is told nothing about the key', async () => {
-      await renderDialog('codex', { wrappedKeyring: copy }, member)
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
       await openDialog()
 
       expect(container.textContent).not.toContain('You do not hold')
@@ -451,7 +457,7 @@ describe('MintAgentTokenDialog', () => {
     })
 
     test('a held key with the keyring locked asks for the keyring, and makes nothing', async () => {
-      await renderDialog('codex', { wrappedKeyring: copy }, null)
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, null)
       await submit()
 
       expect(createToken).not.toHaveBeenCalled()
@@ -462,7 +468,7 @@ describe('MintAgentTokenDialog', () => {
 
     test('a token the server did not record is not shown', async () => {
       createToken.mockResolvedValue({ data: { createAgentToken: null } })
-      await renderDialog('codex', { wrappedKeyring: copy }, member)
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
       await submit()
 
       expect(shownToken()).toBeNull()
@@ -472,18 +478,46 @@ describe('MintAgentTokenDialog', () => {
 
     test('a token the server refused is not shown', async () => {
       createToken.mockRejectedValue(new Error('Invalid Agent token material'))
-      await renderDialog('codex', { wrappedKeyring: copy }, member)
+      await renderDialog('codex', { identityKey: agent.publicKey, wrappedKeyring: copy }, member)
       await submit()
 
       expect(shownToken()).toBeNull()
       expect(toast.error).toHaveBeenCalledWith('Invalid Agent token material')
     })
 
+    test("a copy that is another Agent's key makes nothing in the browser", async () => {
+      const other = await newAgentKeyring()
+      await renderDialog('codex', { identityKey: other.publicKey, wrappedKeyring: copy }, member)
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).not.toHaveBeenCalled()
+      expect(shownToken()).toBeNull()
+      expect(toast.error).toHaveBeenCalledWith(UNUSABLE_AGENT_KEY)
+    })
+
+    test('the server makes it when the copy cannot be used and it holds the key', async () => {
+      const other = await newAgentKeyring()
+      await renderDialog(
+        'codex',
+        {
+          identityKey: other.publicKey,
+          wrappedKeyring: copy,
+          serverSideKeyManagementEnabled: true,
+        },
+        member
+      )
+      await submit()
+
+      expect(createToken).not.toHaveBeenCalled()
+      expect(generateToken).toHaveBeenCalledTimes(1)
+    })
+
     test("a copy of the key that is not the member's makes nothing", async () => {
       const stranger = _sodium.crypto_sign_keypair()
       await renderDialog(
         'codex',
-        { wrappedKeyring: copy },
+        { identityKey: agent.publicKey, wrappedKeyring: copy },
         {
           publicKey: _sodium.to_hex(stranger.publicKey),
           privateKey: _sodium.to_hex(stranger.privateKey),

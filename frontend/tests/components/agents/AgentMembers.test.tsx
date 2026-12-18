@@ -405,7 +405,11 @@ describe('AgentMembers', () => {
 
     // An Agent whose key the server holds, unless a test says who holds it
     const openDialog = async (
-      custody: { wrappedKeyring?: string | null; serverSideKeyManagementEnabled?: boolean } = {
+      custody: {
+        identityKey?: string
+        wrappedKeyring?: string | null
+        serverSideKeyManagementEnabled?: boolean
+      } = {
         serverSideKeyManagementEnabled: true,
       },
       keyring: OrganisationKeyring | null = null
@@ -515,22 +519,28 @@ describe('AgentMembers', () => {
       const sent = (call: number) => assignMember.mock.calls[call][0].variables
 
       test('a member who holds the key gives each assigned member a copy only they can open', async () => {
-        await openDialog({ wrappedKeyring: mine }, me)
+        await openDialog({ identityKey: agent.publicKey, wrappedKeyring: mine }, me)
         await addMayaAndJordan()
         await click(button('Assign 2 members'))
         await settle(() => assignMember.mock.calls.length === 2)
 
         expect(sent(0)).toMatchObject({ memberId: 'maya', workflowIds: ['workflow-1'] })
         expect(sent(1)).toMatchObject({ memberId: 'jordan' })
-        expect(await unwrapAgentKeyring(sent(0).wrappedKeyring, maya)).toEqual(agent)
-        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, jordan)).toEqual(agent)
-        await expect(unwrapAgentKeyring(sent(0).wrappedKeyring, jordan)).rejects.toBeDefined()
+        expect(await unwrapAgentKeyring(sent(0).wrappedKeyring, maya, agent.publicKey)).toEqual(
+          agent
+        )
+        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, jordan, agent.publicKey)).toEqual(
+          agent
+        )
+        await expect(
+          unwrapAgentKeyring(sent(0).wrappedKeyring, jordan, agent.publicKey)
+        ).rejects.toBeDefined()
         // The member's own copy is never passed on as it is
         expect(sent(0).wrappedKeyring).not.toBe(mine)
       })
 
       test('a member who has not set up their account keys cannot be assigned to an end-to-end Agent', async () => {
-        await openDialog({ wrappedKeyring: mine }, me)
+        await openDialog({ identityKey: agent.publicKey, wrappedKeyring: mine }, me)
 
         expect(pickerPanel().textContent).toContain('Maya Chen')
         expect(pickerPanel().textContent).not.toContain('Priya Pending')
@@ -538,7 +548,14 @@ describe('AgentMembers', () => {
       })
 
       test('they can be where the server holds the key, and get no copy', async () => {
-        await openDialog({ wrappedKeyring: mine, serverSideKeyManagementEnabled: true }, me)
+        await openDialog(
+          {
+            identityKey: agent.publicKey,
+            wrappedKeyring: mine,
+            serverSideKeyManagementEnabled: true,
+          },
+          me
+        )
         expect(document.body.textContent).not.toContain(NO_ACCOUNT_KEYS)
         await pick('Priya Pending')
         await click(button('Add another member'))
@@ -552,7 +569,9 @@ describe('AgentMembers', () => {
           workflowIds: ['workflow-1'],
         })
         // A member with account keys still gets a copy, to make tokens in their own browser
-        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, maya)).toEqual(agent)
+        expect(await unwrapAgentKeyring(sent(1).wrappedKeyring, maya, agent.publicKey)).toEqual(
+          agent
+        )
       })
 
       test('a member who does not hold the key cannot assign anyone to an end-to-end Agent', async () => {

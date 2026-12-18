@@ -105,7 +105,12 @@ describe("giving the server a copy of an Agent's key", () => {
   ) => {
     const detail = {
       team: 'acme',
-      agent: { id: 'agent-1', name: 'Deploy bot', wrappedKeyring: copy },
+      agent: {
+        id: 'agent-1',
+        name: 'Deploy bot',
+        identityKey: agent.publicKey,
+        wrappedKeyring: copy,
+      },
       agentActive: true,
       permissions: { canUpdate, canDelete: false },
     } as unknown as AgentDetail

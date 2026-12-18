@@ -151,10 +151,18 @@ describe("changing a member's role", () => {
     deployAgent = await newAgentKeyring()
     reviewAgent = await newAgentKeyring()
     heldAgents = [
-      { id: 'agent-deploy', wrappedKeyring: await wrapAgentKeyring(deployAgent, me.publicKey) },
+      {
+        id: 'agent-deploy',
+        identityKey: deployAgent.publicKey,
+        wrappedKeyring: await wrapAgentKeyring(deployAgent, me.publicKey),
+      },
       // Its key is held by the server only: the active user has no copy to pass on
       { id: 'agent-server', wrappedKeyring: null },
-      { id: 'agent-review', wrappedKeyring: await wrapAgentKeyring(reviewAgent, me.publicKey) },
+      {
+        id: 'agent-review',
+        identityKey: reviewAgent.publicKey,
+        wrappedKeyring: await wrapAgentKeyring(reviewAgent, me.publicKey),
+      },
       null,
     ]
   })
@@ -246,9 +254,15 @@ describe("changing a member's role", () => {
       ['agent-review', 'member-them'],
     ])
     // Each copy opens for the promoted member, and no longer for the one who made it
-    expect(await unwrapAgentKeyring(handlers[0].wrappedKeyring, them)).toEqual(deployAgent)
-    expect(await unwrapAgentKeyring(handlers[1].wrappedKeyring, them)).toEqual(reviewAgent)
-    await expect(unwrapAgentKeyring(handlers[0].wrappedKeyring, me)).rejects.toBeDefined()
+    expect(
+      await unwrapAgentKeyring(handlers[0].wrappedKeyring, them, deployAgent.publicKey)
+    ).toEqual(deployAgent)
+    expect(
+      await unwrapAgentKeyring(handlers[1].wrappedKeyring, them, reviewAgent.publicKey)
+    ).toEqual(reviewAgent)
+    await expect(
+      unwrapAgentKeyring(handlers[0].wrappedKeyring, me, deployAgent.publicKey)
+    ).rejects.toBeDefined()
     // The role comes first: a copy goes only to a member who can already reach the Agent
     expect(order).toEqual(['role', 'agent keys'])
     expect(reported()).toEqual(['Updated role!'])
@@ -300,7 +314,9 @@ describe("changing a member's role", () => {
       'agent-deploy',
       'agent-review',
     ])
-    expect(await unwrapAgentKeyring(handlers[1].wrappedKeyring, them)).toEqual(reviewAgent)
+    expect(
+      await unwrapAgentKeyring(handlers[1].wrappedKeyring, them, reviewAgent.publicKey)
+    ).toEqual(reviewAgent)
     expect(reported()).toEqual([NOT_SHARED])
     expect(shownRole()).toBe('Admin')
   })

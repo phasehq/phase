@@ -2,6 +2,9 @@
  * @jest-environment node
  */
 
+import { createHash } from 'crypto'
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import _sodium from 'libsodium-wrappers-sumo'
 import * as environments from '@/utils/crypto/environments'
 import {
@@ -19,6 +22,7 @@ import {
   AgentKeyring,
   agentTokenRoute,
   generateAgentToken,
+  UNUSABLE_AGENT_KEY,
   newAgentKeyring,
   unwrapAgentKeyring,
   wrapAgentKeyring,
@@ -104,7 +108,26 @@ describe("a member's copy of an Agent's keyring", () => {
 
     expect(wrapped).toMatch(SEALED)
     expect(wrapped).not.toContain(agent.privateKey)
-    expect(await unwrapAgentKeyring(wrapped, member)).toEqual(agent)
+    expect(await unwrapAgentKeyring(wrapped, member, agent.publicKey)).toEqual(agent)
+  })
+
+  test("does not open as another Agent's key, or as a key that does not match its public key", async () => {
+    const other = await newAgentKeyring()
+    const wrapped = await wrapAgentKeyring(agent, member.publicKey)
+    const mixed = await wrapAgentKeyring(
+      { publicKey: agent.publicKey, privateKey: other.privateKey },
+      member.publicKey
+    )
+
+    for (const [copy, identityKey] of [
+      [wrapped, other.publicKey],
+      [wrapped, null],
+      [wrapped, undefined],
+      [mixed, agent.publicKey],
+    ] as const)
+      await expect(unwrapAgentKeyring(copy, member, identityKey)).rejects.toThrow(
+        UNUSABLE_AGENT_KEY
+      )
   })
 
   test('holds the keyring as JSON with its public and private key', async () => {
@@ -118,7 +141,9 @@ describe("a member's copy of an Agent's keyring", () => {
 
   test('does not open for another member', async () => {
     const wrapped = await wrapAgentKeyring(agent, member.publicKey)
-    await expect(unwrapAgentKeyring(wrapped, await newMember())).rejects.toBeDefined()
+    await expect(
+      unwrapAgentKeyring(wrapped, await newMember(), agent.publicKey)
+    ).rejects.toBeDefined()
   })
 
   test('is a different ciphertext each time', async () => {
@@ -131,10 +156,13 @@ describe("a member's copy of an Agent's keyring", () => {
     const other = await newMember()
     const mine = await wrapAgentKeyring(agent, member.publicKey)
 
-    const theirs = await wrapAgentKeyring(await unwrapAgentKeyring(mine, member), other.publicKey)
+    const theirs = await wrapAgentKeyring(
+      await unwrapAgentKeyring(mine, member, agent.publicKey),
+      other.publicKey
+    )
 
-    expect(await unwrapAgentKeyring(theirs, other)).toEqual(agent)
-    await expect(unwrapAgentKeyring(theirs, member)).rejects.toBeDefined()
+    expect(await unwrapAgentKeyring(theirs, other, agent.publicKey)).toEqual(agent)
+    await expect(unwrapAgentKeyring(theirs, member, agent.publicKey)).rejects.toBeDefined()
   })
 })
 
@@ -153,7 +181,6 @@ describe("the server's copy of an Agent's keyring", () => {
 })
 
 describe('generateAgentToken', () => {
-  const WORKFLOW_ID = '0b9f6f0e-3c0a-4d43-9d0e-6a5b7c1d2e3f'
   let agent: AgentKeyring
 
   beforeAll(async () => {
@@ -161,7 +188,7 @@ describe('generateAgentToken', () => {
   })
 
   test("the token is pss_agent:v1 with the Agent's key exchange public key", async () => {
-    const { pssAgent, mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
+    const { pssAgent, mutationPayload } = await generateAgentToken(agent)
 
     const parts = pssAgent.split(':')
     expect(parts).toHaveLength(6)
@@ -178,7 +205,7 @@ describe('generateAgentToken', () => {
     // hashlib.blake2b(("ab" * 32).encode(), digest_size=32).hexdigest()
     jest.spyOn(environments, 'newEnvToken').mockResolvedValue('ab'.repeat(32))
 
-    const { pssAgent, mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
+    const { pssAgent, mutationPayload } = await generateAgentToken(agent)
 
     expect(pssAgent.split(':')[2]).toBe('ab'.repeat(32))
     expect(mutationPayload.tokenDigest).toBe(
@@ -186,14 +213,13 @@ describe('generateAgentToken', () => {
     )
     expect(Object.keys(mutationPayload).sort()).toEqual([
       'identityKey',
-      'signature',
       'tokenDigest',
       'wrappedKeyShare',
     ])
   })
 
   test('nothing sent to the server holds the token, its wrap key or its key share', async () => {
-    const { pssAgent, mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
+    const { pssAgent, mutationPayload } = await generateAgentToken(agent)
     const [, , token, , shareA, wrapKey] = pssAgent.split(':')
 
     const sent = JSON.stringify(mutationPayload)
@@ -205,52 +231,12 @@ describe('generateAgentToken', () => {
     )
   })
 
-  test("the Agent's key signs the Workflow, digest, identity key and wrapped share", async () => {
-    const { mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
-    const { tokenDigest, identityKey, wrappedKeyShare, signature } = mutationPayload
-
-    expect(signature).toMatch(/^[0-9a-f]{128}$/)
-    expect(
-      verifies(
-        signature,
-        `${WORKFLOW_ID}:${tokenDigest}:${identityKey}:${wrappedKeyShare}`,
-        agent.publicKey
-      )
-    ).toBe(true)
-  })
-
-  test('the signature holds for nothing else', async () => {
-    const { mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
-    const { tokenDigest, identityKey, wrappedKeyShare, signature } = mutationPayload
-    const other = await newAgentKeyring()
-    const text = (
-      workflowId: string,
-      digest = tokenDigest,
-      key = identityKey,
-      share = wrappedKeyShare
-    ) => `${workflowId}:${digest}:${key}:${share}`
-
-    expect(verifies(signature, text('another-workflow'), agent.publicKey)).toBe(false)
-    expect(verifies(signature, text(WORKFLOW_ID, 'ff'.repeat(32)), agent.publicKey)).toBe(false)
-    expect(
-      verifies(signature, text(WORKFLOW_ID, tokenDigest, 'ff'.repeat(32)), agent.publicKey)
-    ).toBe(false)
-    expect(
-      verifies(
-        signature,
-        text(WORKFLOW_ID, tokenDigest, identityKey, `${wrappedKeyShare}00`),
-        agent.publicKey
-      )
-    ).toBe(false)
-    expect(verifies(signature, text(WORKFLOW_ID), other.publicKey)).toBe(false)
-  })
-
   test("the token's share and the wrapped share rebuild the Agent's key exchange private key", async () => {
-    const { pssAgent, mutationPayload } = await generateAgentToken(agent, WORKFLOW_ID)
+    const { pssAgent, mutationPayload } = await generateAgentToken(agent)
     const [, , , , shareA, wrapKey] = pssAgent.split(':')
 
     expect(mutationPayload.wrappedKeyShare).toMatch(/^[0-9a-f]+$/)
-    expect(mutationPayload.wrappedKeyShare.length).toBeLessThanOrEqual(406)
+    expect(mutationPayload.wrappedKeyShare).toHaveLength(208)
     const shareB = _sodium.to_string(
       await decryptRaw(_sodium.from_hex(mutationPayload.wrappedKeyShare), _sodium.from_hex(wrapKey))
     )
@@ -259,8 +245,8 @@ describe('generateAgentToken', () => {
   })
 
   test('each token has its own value, wrap key and shares', async () => {
-    const first = await generateAgentToken(agent, WORKFLOW_ID)
-    const second = await generateAgentToken(agent, WORKFLOW_ID)
+    const first = await generateAgentToken(agent)
+    const second = await generateAgentToken(agent)
     const [, , tokenA, , shareA, wrapA] = first.pssAgent.split(':')
     const [, , tokenB, , shareB, wrapB] = second.pssAgent.split(':')
 
@@ -294,7 +280,7 @@ describe("an Agent's copy of an environment's key", () => {
     const agent = await newAgentKeyring()
     const seed = await newEnvSeed()
     const { wrappedSeed } = await wrapEnvSecretsForAgent({ seed, salt: 'aa' }, agent.publicKey)
-    const { pssAgent, mutationPayload } = await generateAgentToken(agent, 'workflow-1')
+    const { pssAgent, mutationPayload } = await generateAgentToken(agent)
     const [, , , identityKey, shareA, wrapKey] = pssAgent.split(':')
 
     const shareB = _sodium.to_string(
@@ -348,8 +334,15 @@ describe('agentTokenRoute', () => {
 
 // The backend and the CLI open this same file in their own tests.
 describe('the fixture the backend and the CLI open', () => {
+  test('is the same file', () => {
+    const file = readFileSync(join(__dirname, 'fixtures/agentKeys.json'))
+    expect(createHash('sha256').update(file).digest('hex')).toBe(
+      'd4901034f94f45c20955c672e449b4c15272807aa0f8d73426e9b518fda8d194'
+    )
+  })
+
   const agent = fixture.agentKeyring
-  const { tokenDigest, identityKey, wrappedKeyShare, signature } = fixture.tokenMaterial
+  const { tokenDigest, identityKey, wrappedKeyShare } = fixture.tokenMaterial
   const [prefix, version, token, tokenIdentityKey, shareA, wrapKey] = fixture.token.split(':')
 
   // As the CLI rebuilds it, from the token and the share the server keeps
@@ -363,7 +356,7 @@ describe('the fixture the backend and the CLI open', () => {
 
   test("the member's and the server's copies open to the Agent's keyring", async () => {
     const member = { ...fixture.member, symmetricKey: '00'.repeat(32) }
-    expect(await unwrapAgentKeyring(fixture.memberCopy, member)).toEqual(agent)
+    expect(await unwrapAgentKeyring(fixture.memberCopy, member, agent.publicKey)).toEqual(agent)
     expect(
       JSON.parse(
         await decryptAsymmetric(
@@ -375,20 +368,13 @@ describe('the fixture the backend and the CLI open', () => {
     ).toEqual(agent)
   })
 
-  test("the token material is the token's digest and the Agent's signature for the Workflow", async () => {
+  test("the token material is the token's digest and the Agent's key exchange public key", async () => {
     expect([prefix, version]).toEqual(['pss_agent', 'v1'])
     expect(identityKey).toBe(await getUserKxPublicKey(agent.publicKey))
     expect(tokenIdentityKey).toBe(identityKey)
     expect(tokenDigest).toBe(
       _sodium.to_hex(_sodium.crypto_generichash(32, _sodium.from_string(token), null))
     )
-    expect(
-      verifies(
-        signature,
-        `${fixture.workflowId}:${tokenDigest}:${identityKey}:${wrappedKeyShare}`,
-        agent.publicKey
-      )
-    ).toBe(true)
   })
 
   test("the token and the wrapped share rebuild the Agent's key exchange private key", async () => {

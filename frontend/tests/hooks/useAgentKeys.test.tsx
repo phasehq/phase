@@ -144,11 +144,13 @@ describe('Agent keys made in the browser', () => {
         ['memberId', 'wrappedKeyring'],
       ])
       expect(handlers.map((handler) => handler.memberId)).toEqual(['member-me', 'member-admin'])
-      const mine = await unwrapAgentKeyring(handlers[0].wrappedKeyring, me)
+      const mine = await unwrapAgentKeyring(handlers[0].wrappedKeyring, me, identityKey)
       expect(mine.publicKey).toBe(identityKey)
-      expect(await unwrapAgentKeyring(handlers[1].wrappedKeyring, admin)).toEqual(mine)
+      expect(await unwrapAgentKeyring(handlers[1].wrappedKeyring, admin, identityKey)).toEqual(mine)
       // Each copy opens only for its own member
-      await expect(unwrapAgentKeyring(handlers[1].wrappedKeyring, me)).rejects.toBeDefined()
+      await expect(
+        unwrapAgentKeyring(handlers[1].wrappedKeyring, me, identityKey)
+      ).rejects.toBeDefined()
     })
 
     test('a member who has not set up their account keys gets no copy', async () => {
@@ -174,7 +176,9 @@ describe('Agent keys made in the browser', () => {
 
       const { identityKey, handlers } = await run(() => newAgentKeys('org-1'))
 
-      expect((await unwrapAgentKeyring(handlers[0].wrappedKeyring, me)).publicKey).toBe(identityKey)
+      expect(
+        (await unwrapAgentKeyring(handlers[0].wrappedKeyring, me, identityKey)).publicKey
+      ).toBe(identityKey)
     })
 
     test('each Agent gets a key of its own', async () => {

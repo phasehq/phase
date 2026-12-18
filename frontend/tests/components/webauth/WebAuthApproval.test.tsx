@@ -852,10 +852,12 @@ describe('the CLI login approval form', () => {
       }
 
       beforeAll(async () => {
+        const heldKeyring = await newAgentKeyring()
         held = {
           ...base,
+          identityKey: heldKeyring.publicKey,
           serverSideKeyManagementEnabled: false,
-          wrappedKeyring: await wrapAgentKeyring(await newAgentKeyring(), userKeyring.publicKey),
+          wrappedKeyring: await wrapAgentKeyring(heldKeyring, userKeyring.publicKey),
         }
       })
 
@@ -1606,6 +1608,7 @@ describe('the CLI login approval form', () => {
           name: 'Deploy Agent',
           harnessType: 'CLAUDE_CODE',
           status: 'ACTIVE',
+          identityKey: agentKeyring.publicKey,
           serverSideKeyManagementEnabled: false,
           wrappedKeyring: await wrapAgentKeyring(agentKeyring, userKeyring.publicKey),
           workflows: [
@@ -1895,7 +1898,6 @@ describe('the CLI login approval form', () => {
         'name',
         'pinSessionId',
         'pinSessionKey',
-        'signature',
         'tokenDigest',
         'workflowId',
         'wrappedKeyShare',
@@ -1912,8 +1914,7 @@ describe('the CLI login approval form', () => {
       expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
       expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
 
-      // The CLI is sealed the token made here: the backend was sent only its digest, signed by
-      // the Agent's key for the chosen Workflow
+      // The CLI is sealed the token made here: the backend was sent only its digest
       const { payload } = submitted()
       expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
       expect(payload.pinned).toBe(true)
@@ -1923,15 +1924,6 @@ describe('the CLI login approval form', () => {
       expect(variables.tokenDigest).toBe(
         _sodium.to_hex(_sodium.crypto_generichash(32, _sodium.from_string(value), null))
       )
-      expect(
-        _sodium.crypto_sign_verify_detached(
-          _sodium.from_hex(variables.signature),
-          _sodium.from_string(
-            `wf-2:${variables.tokenDigest}:${variables.identityKey}:${variables.wrappedKeyShare}`
-          ),
-          _sodium.from_hex(agentKeyring.publicKey)
-        )
-      ).toBe(true)
       const sent = JSON.stringify([
         variables,
         mutations.SubmitWebAuthTokenOp.mock.calls[0][0].variables,
@@ -1990,7 +1982,6 @@ describe('the CLI login approval form', () => {
         'expiresAt',
         'identityKey',
         'name',
-        'signature',
         'tokenDigest',
         'workflowId',
         'wrappedKeyShare',

@@ -125,7 +125,6 @@ mutation CreateAgentTokenOp(
   $tokenDigest: String!
   $identityKey: String!
   $wrappedKeyShare: String!
-  $signature: String!
   $pinSessionId: ID
   $pinSessionKey: String
 ) {
@@ -137,7 +136,6 @@ mutation CreateAgentTokenOp(
     tokenDigest: $tokenDigest
     identityKey: $identityKey
     wrappedKeyShare: $wrappedKeyShare
-    signature: $signature
     pinSessionId: $pinSessionId
     pinSessionKey: $pinSessionKey
   ) {

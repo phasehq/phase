@@ -299,6 +299,7 @@ type Assignment = { member: Member; workflowIds: string[] }
 function AddAgentMemberDialog({
   organisationId,
   agentId,
+  identityKey,
   wrappedKeyring,
   serverSideKeyManagementEnabled,
   workflows,
@@ -350,7 +351,9 @@ function AddAgentMemberDialog({
     try {
       if (wrappedKeyring && !keyring) throw new Error('Unlock your keyring to continue.')
       const agentKeyring =
-        wrappedKeyring && keyring ? await unwrapAgentKeyring(wrappedKeyring, keyring) : null
+        wrappedKeyring && keyring
+          ? await unwrapAgentKeyring(wrappedKeyring, keyring, identityKey)
+          : null
       // One at a time, so a failure leaves only the unassigned rows to retry.
       for (const { member, workflowIds } of assignments) {
         await assignMember({
@@ -600,6 +603,7 @@ export function useAgentGlobalAccessMembers(organisationId: string | undefined, 
 export function AgentMembers({
   organisationId,
   agentId,
+  identityKey,
   wrappedKeyring,
   serverSideKeyManagementEnabled,
   workflows,
@@ -653,6 +657,7 @@ export function AgentMembers({
           <AddAgentMemberDialog
             organisationId={organisationId}
             agentId={agentId}
+            identityKey={identityKey}
             wrappedKeyring={wrappedKeyring}
             serverSideKeyManagementEnabled={serverSideKeyManagementEnabled}
             workflows={workflows}

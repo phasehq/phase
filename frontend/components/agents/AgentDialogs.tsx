@@ -726,6 +726,7 @@ export function DeleteAgentDialog({
 
 export function MintAgentTokenDialog({
   agentId,
+  identityKey,
   wrappedKeyring,
   serverSideKeyManagementEnabled,
   workflows,
@@ -786,17 +787,21 @@ export function MintAgentTokenDialog({
     try {
       const variables = { agentId, workflowId, name: name.trim(), expiresAt: tokenExpiry() }
       let token: string | undefined
-      if (route === 'client' && wrappedKeyring && keyring) {
-        const { pssAgent, mutationPayload } = await generateAgentToken(
-          await unwrapAgentKeyring(wrappedKeyring, keyring),
-          workflowId
-        )
+      const agentKeyring =
+        route === 'client' && wrappedKeyring && keyring
+          ? await unwrapAgentKeyring(wrappedKeyring, keyring, identityKey).catch((error) => {
+              if (!serverSideKeyManagementEnabled) throw error
+              return null
+            })
+          : null
+      if (agentKeyring) {
+        const { pssAgent, mutationPayload } = await generateAgentToken(agentKeyring)
         const result = await createToken({
           variables: { ...variables, ...mutationPayload },
           refetchQueries: ['GetAgentDetail'],
         })
         if (result.data?.createAgentToken?.token?.id) token = pssAgent
-      } else if (route === 'server') {
+      } else if (route) {
         const result = await mint({ variables, refetchQueries: ['GetAgentDetail'] })
         token = result.data?.mintAgentToken?.minted.fullToken
       } else {

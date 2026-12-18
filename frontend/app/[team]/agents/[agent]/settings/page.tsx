@@ -64,7 +64,7 @@ export default function AgentSettingsPage() {
       variables: {
         agentId: agent.id,
         serverWrappedKeyring: await wrapAgentKeyringForServer(
-          await unwrapAgentKeyring(agent.wrappedKeyring, keyring),
+          await unwrapAgentKeyring(agent.wrappedKeyring, keyring, agent.identityKey),
           data.serverPublicKey
         ),
       },

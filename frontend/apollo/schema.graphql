@@ -2578,7 +2578,7 @@ type Mutation {
   """
   updateAgentSettings(defaultRequestDurationSeconds: Int, maxRequestDurationSeconds: Int, organisationId: ID!): UpdateAgentSettingsMutation
   mintAgentToken(agentId: ID!, expiresAt: String, name: String!, pinSessionId: ID, pinSessionKey: String, workflowId: ID!): MintAgentTokenMutation
-  createAgentToken(agentId: ID!, expiresAt: String, identityKey: String!, name: String!, pinSessionId: ID, pinSessionKey: String, signature: String!, tokenDigest: String!, workflowId: ID!, wrappedKeyShare: String!): CreateAgentTokenMutation
+  createAgentToken(agentId: ID!, expiresAt: String, identityKey: String!, name: String!, pinSessionId: ID, pinSessionKey: String, tokenDigest: String!, workflowId: ID!, wrappedKeyShare: String!): CreateAgentTokenMutation
   revokeAgentToken(tokenId: ID!): RevokeAgentTokenMutation
   resolveAgentRequest(approved: Boolean!, expectedRevision: String!, requestId: ID!, resolutionNote: String): ResolveAgentRequestMutation
 
