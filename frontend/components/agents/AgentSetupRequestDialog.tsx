@@ -36,7 +36,7 @@ type AgentIntegrationRequest = {
   kind: string
   status: string
   serviceType?: string | null
-  credentialProvider?: string | null
+  credentialProvider: string
   credentialName?: string | null
   revision: string
   /** How long the access this request ends in was asked to last. */
@@ -75,7 +75,7 @@ export function AgentSetupRequestDialog({
   const opened = useRef(false)
   const reviewedRevision = useRef(request.revision)
   const reviewing = useRef(false)
-  const providerId = request.credentialProvider || request.serviceType || ''
+  const providerId = request.credentialProvider
   const serviceLabel = humanizeAgentValue(request.serviceType || canonicalIntegrationId(providerId))
   const workflowName = request.workflow?.name
   // A setup request can arrive before its Connection exists.

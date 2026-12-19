@@ -99,10 +99,10 @@ describe('pinning a new token to the device behind a request', () => {
   ])('%s takes both pin arguments, and both are optional', (_name, path, field) => {
     const mutation = flat(read(...path))
     expect(mutation).toMatch(/\$pinSessionId: ID(?!!)/)
-    expect(mutation).toMatch(/\$pinSessionKey: String(?!!)/)
+    expect(mutation).toMatch(/\$pinLinkKey: String(?!!)/)
     const call = mutation.slice(mutation.indexOf(`${field}(`))
     expect(call).toContain('pinSessionId: $pinSessionId')
-    expect(call).toContain('pinSessionKey: $pinSessionKey')
+    expect(call).toContain('pinLinkKey: $pinLinkKey')
   })
 
   test('each of them returns the id of the token it made, so a failed login can remove it', () => {
@@ -127,7 +127,7 @@ describe('pinning a new token to the device behind a request', () => {
       mutations.indexOf('mutation RevokeAgentTokenOp')
     )
     expect(mint).toMatch(/pinSessionId: \$pinSessionId/)
-    expect(mint).toMatch(/pinSessionKey: \$pinSessionKey/)
+    expect(mint).toMatch(/pinLinkKey: \$pinLinkKey/)
     expect(mint).not.toMatch(/offlineAccess/)
   })
 
@@ -140,9 +140,9 @@ describe('pinning a new token to the device behind a request', () => {
       )
     )
     expect(create).toMatch(/\$pinSessionId: ID(?!!)/)
-    expect(create).toMatch(/\$pinSessionKey: String(?!!)/)
+    expect(create).toMatch(/\$pinLinkKey: String(?!!)/)
     expect(create).toContain('pinSessionId: $pinSessionId')
-    expect(create).toContain('pinSessionKey: $pinSessionKey')
+    expect(create).toContain('pinLinkKey: $pinLinkKey')
     expect(create).not.toMatch(/offlineAccess/)
     for (const sent of ['tokenDigest', 'identityKey', 'wrappedKeyShare'])
       expect(create).toContain(`$${sent}: String!`)

@@ -40,7 +40,6 @@ fragment AgentRequestFields on AgentRequestType {
   createdAt
   action
   appliedAction
-  approval
   actionReview
   appRestricted
   hiddenEnvironmentCount

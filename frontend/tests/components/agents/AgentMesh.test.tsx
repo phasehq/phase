@@ -672,15 +672,15 @@ describe('AgentMesh', () => {
               agentInput('claude', 'CLAUDE_CODE'),
               agentInput('codex', 'CODEX'),
               agentInput('second-codex', 'CODEX'),
-              agentInput('cursor', 'CURSOR'),
               agentInput('opencode', 'OPENCODE'),
+              agentInput('other', 'OTHER'),
             ],
             workflows: [
               workflow('claude', 'aws', 'aws'),
               workflow('codex', 'orders', 'postgres'),
               workflow('second-codex', 'aws', 'aws'),
-              workflow('cursor', 'aws', 'aws'),
               workflow('opencode', 'aws', 'aws'),
+              workflow('other', 'aws', 'aws'),
             ],
           })
         )
@@ -692,7 +692,7 @@ describe('AgentMesh', () => {
         // Every label it can show is laid out invisibly, so choosing never resizes the trigger.
         expect(
           Array.from(trigger.querySelectorAll('.invisible')).map((label) => label.textContent)
-        ).toEqual(['Harness', 'Claude Code+3', 'Codex+3', 'Grok Build+3', 'OpenCode+3'])
+        ).toEqual(['Harness', 'Claude Code+3', 'Codex+3', 'OpenCode+3', 'Other+3'])
         expect(rows('Harness')).toHaveLength(0)
 
         await act(async () => trigger.click())
@@ -700,8 +700,8 @@ describe('AgentMesh', () => {
         expect(rows('Harness').map((row) => row.textContent)).toEqual([
           'Claude Code1',
           'Codex2',
-          'Grok Build1',
           'OpenCode1',
+          'Other1',
         ])
         expect(reset()!.disabled).toBe(true)
 

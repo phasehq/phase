@@ -27,6 +27,9 @@ jest.mock('@/components/agents/AgentPresetPicker', () => ({
   ),
 }))
 jest.mock('@/graphql/queries/getApps.gql', () => ({ GetApps: Symbol('GetApps') }))
+jest.mock('@/graphql/queries/agents/getAgentMesh.gql', () => ({
+  GetAgentMesh: Symbol('GetAgentMesh'),
+}))
 jest.mock('@/graphql/queries/syncing/getProviders.gql', () => ({
   __esModule: true,
   default: Symbol('GetProviderList'),

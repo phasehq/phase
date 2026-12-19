@@ -87,9 +87,7 @@ const connectionHosts = (connection: any): string[] =>
   isAppConnection(connection.serviceType)
     ? []
     : isCustomConnection(connection.serviceType)
-      ? (parseHttpDefinition(connection.definition ?? connection.config)?.hosts ?? []).map(
-          describeHttpHost
-        )
+      ? (parseHttpDefinition(connection.definition)?.hosts ?? []).map(describeHttpHost)
       : configuredAgentHostRules(connection.config)
           .map((rule: unknown) => presentAgentHostRule(rule)?.endpoint)
           .filter((endpoint): endpoint is string => !!endpoint)
@@ -144,7 +142,7 @@ export default function AgentConnectionsPage() {
         agentServiceMeta(connection.serviceType).label,
         ...connectionHosts(connection),
         connection.app?.name ?? '',
-        ...(connection.environments ?? []).map((environment: any) => environment.name),
+        ...connection.environments.map((environment: any) => environment.name),
       ].some((text) => String(text).toLowerCase().includes(query))
     )
   }, [connections, search])
@@ -260,16 +258,14 @@ export default function AgentConnectionsPage() {
                   const appSecrets = isAppConnection(connection.serviceType)
                   // The viewer cannot access the app: it stays listed without its names.
                   const appRestricted = appSecrets && !!connection.appRestricted
-                  const hiddenEnvironments: number = connection.hiddenEnvironmentCount ?? 0
+                  const hiddenEnvironments: number = connection.hiddenEnvironmentCount
                   // The app was deleted: the Connection reaches nothing and can only be deleted.
                   const appGone = appSecrets && !connection.app && !appRestricted
-                  const environmentNames: string[] = (connection.environments ?? []).map(
+                  const environmentNames: string[] = connection.environments.map(
                     (environment: any) => environment.name
                   )
                   const environmentCount = environmentNames.length + hiddenEnvironments
-                  const definition = custom
-                    ? parseHttpDefinition(connection.definition ?? connection.config)
-                    : null
+                  const definition = custom ? parseHttpDefinition(connection.definition) : null
                   const showHostOverride =
                     !custom &&
                     !appSecrets &&
@@ -342,7 +338,7 @@ export default function AgentConnectionsPage() {
                             {/* "Credentials needed" already says why a Connection is pending. */}
                             {!active && credential && (
                               <AgentBadge tone="amber">
-                                {humanizeAgentValue(connection.state || 'pending_credentials')}
+                                {humanizeAgentValue(connection.state)}
                               </AgentBadge>
                             )}
                             {!custom && !appSecrets && !credential && (
@@ -475,7 +471,7 @@ export default function AgentConnectionsPage() {
                                     <DetailField label="Environments">
                                       <span className="break-words">
                                         <AppEnvironments
-                                          environments={connection.environments ?? []}
+                                          environments={connection.environments}
                                           hiddenEnvironmentCount={hiddenEnvironments}
                                         />
                                       </span>

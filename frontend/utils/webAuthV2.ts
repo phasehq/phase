@@ -331,9 +331,6 @@ export const WEBAUTH_TOKEN_KINDS: readonly {
 export const initialTokenKind = (requestedType: string | null | undefined): WebAuthTokenKind =>
   WEBAUTH_TOKEN_KINDS.find((kind) => kind.value === requestedType)?.value ?? 'personal'
 
-/** A token of any kind can be pinned when the CLI offered a device key. */
-export const canPinToken = (hasDevice: boolean): boolean => hasDevice
-
 type ServiceAccountLike = {
   serverSideKeyManagementEnabled?: boolean | null
   handlers?: readonly ({ wrappedKeyring: string; user: { self?: boolean | null } } | null)[] | null
@@ -483,8 +480,6 @@ export const describeWebAuthExpiry = (lifetime: number, now: number = Date.now()
   return timestamp === null ? 'Never expires' : `Expires ${formatWebAuthExpiryDate(timestamp, now)}`
 }
 
-export const summariseWebAuthExpiry = describeWebAuthExpiry
-
 // ---------------------------------------------------------------------------
 // The sealed answer
 // ---------------------------------------------------------------------------
@@ -499,26 +494,20 @@ export interface WebAuthPayload {
   pss: string
   /** The user's email, sealed. Personal access tokens only. */
   email?: string
-  pinned: boolean
-  /** The expiry chosen on the page, in seconds. `0` for Never. */
-  lifetime: number
 }
 
 /**
- * The JSON string handed to `submitWebAuthToken`. It holds `pss`, `email` for a personal access
- * token, `pinned` and `lifetime`, and nothing else.
+ * The JSON string handed to `submitWebAuthToken`. It holds `pss`, and `email` for a personal
+ * access token, and nothing else.
  */
 export const buildWebAuthPayload = (payload: WebAuthPayload): string => {
   if (!SEALED.test(payload.pss)) throw new Error('The token is not sealed')
   if (payload.email !== undefined && !SEALED.test(payload.email))
     throw new Error('The email is not sealed')
-  if (!isWebAuthLifetime(payload.lifetime)) throw new Error('The expiry is out of range')
 
   const wrapped = JSON.stringify({
     pss: payload.pss,
     ...(payload.email !== undefined ? { email: payload.email } : {}),
-    pinned: payload.pinned === true,
-    lifetime: payload.lifetime,
   })
   // Every character is ASCII, so the length is the size in bytes
   if (wrapped.length > WEBAUTH_PAYLOAD_MAX_BYTES) throw new Error('The sealed token is too large')
@@ -568,8 +557,7 @@ export interface WebAuthDeviceFact {
 
 /** The facts under the device's name. */
 export const webAuthDeviceFacts = (session: SessionLike): WebAuthDeviceFact[] => {
-  // Only the address: the CLI's version, terminal and user are not shown. Whether the request
-  // came from this browser's network is not a fact here either: the page warns when it did not.
+  // Only the address: the CLI's version, terminal and user are not shown.
   return [{ label: 'IP address', value: text(session.ipAddress) }].filter(
     (fact) => fact.value !== ''
   )

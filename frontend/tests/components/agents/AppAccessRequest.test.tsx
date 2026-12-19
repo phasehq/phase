@@ -61,7 +61,7 @@ const appRequest = (
   title: 'Read and write secrets in orders (Development, Staging, Production)',
   durationSeconds: 3600,
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: null,
   action: {
     type: 'agent_connection.app_access',
@@ -91,7 +91,7 @@ const appAllowRequest = (): AgentActionRequest => ({
   title: 'Allow create, update and delete secrets on orders secrets',
   durationSeconds: 3600,
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: { id: 'connection-1', name: 'orders secrets' },
   action: {
     type: 'agent_grant.allow',

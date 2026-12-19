@@ -91,7 +91,7 @@ mutation MintAgentTokenOp(
   $name: String!
   $expiresAt: String
   $pinSessionId: ID
-  $pinSessionKey: String
+  $pinLinkKey: String
 ) {
   mintAgentToken(
     agentId: $agentId
@@ -99,7 +99,7 @@ mutation MintAgentTokenOp(
     name: $name
     expiresAt: $expiresAt
     pinSessionId: $pinSessionId
-    pinSessionKey: $pinSessionKey
+    pinLinkKey: $pinLinkKey
   ) {
     minted {
       fullToken
@@ -126,7 +126,7 @@ mutation CreateAgentTokenOp(
   $identityKey: String!
   $wrappedKeyShare: String!
   $pinSessionId: ID
-  $pinSessionKey: String
+  $pinLinkKey: String
 ) {
   createAgentToken(
     agentId: $agentId
@@ -137,7 +137,7 @@ mutation CreateAgentTokenOp(
     identityKey: $identityKey
     wrappedKeyShare: $wrappedKeyShare
     pinSessionId: $pinSessionId
-    pinSessionKey: $pinSessionKey
+    pinLinkKey: $pinLinkKey
   ) {
     token {
       id

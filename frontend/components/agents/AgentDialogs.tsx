@@ -102,9 +102,7 @@ const authCommandForThisInstance = () => forThisInstance(AUTH_COMMAND)
 const CLI_HARNESS_FLAGS: Record<string, string> = {
   claude_code: 'claude-code',
   codex: 'codex',
-  cursor: 'cursor',
   opencode: 'opencode',
-  copilot: 'copilot',
 }
 
 const aiEnableCommand = (harnessType?: string) => {

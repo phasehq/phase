@@ -13,6 +13,8 @@ import { EnvironmentChecklist, environmentsProblem } from '@/components/agents/E
 import { PhaseAppMark } from '@/components/agents/AgentBrandIcons'
 import { organisationContext } from '@/contexts/organisationContext'
 import { GetApps } from '@/graphql/queries/getApps.gql'
+import { GetAgentMesh } from '@/graphql/queries/agents/getAgentMesh.gql'
+import type { GetAgentMeshQuery } from '@/apollo/graphql'
 import {
   CreateAgentAppConnectionOp,
   UpdateAgentAppConnectionOp,
@@ -21,6 +23,7 @@ import { HTTP_LIMITS } from '@/utils/agents/httpDefinition'
 import {
   defaultAppConnectionName,
   endToEndApp,
+  serverReadsLineFor,
   type AppRef,
   type EnvironmentRef,
   TOKEN_HOLDERS_LINE,
@@ -205,6 +208,19 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
     context: { suppressGlobalErrorToast: true },
   })
   const { wrapConnectionEnvironmentKeys, wrapping } = useAgentEnvironmentKeys()
+  const endToEnd = endToEndApp(connection.app)
+  const { data: mesh } = useQuery<GetAgentMeshQuery>(GetAgentMesh, {
+    variables: { organisationId: organisation?.id },
+    skip: !opened || !organisation?.id || !endToEnd,
+    fetchPolicy: 'cache-and-network',
+  })
+  const serverKeyed = new Map<string, string>()
+  for (const workflow of mesh?.agentWorkflows ?? [])
+    if (
+      workflow?.agent.serverSideKeyManagementEnabled &&
+      workflow.grants.some((grant) => grant.connection.id === connection.id)
+    )
+      serverKeyed.set(workflow.agent.id, workflow.agent.name)
   // Every environment of the app, not only the ones covered now.
   const { data } = useQuery(GetApps, {
     variables: { organisationId: organisation?.id, appId: connection.app?.id },
@@ -217,6 +233,9 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
   const sameEnvironments =
     environmentIds.length === opening.environmentIds.length &&
     environmentIds.every((environmentId) => opening.environmentIds.includes(environmentId))
+  const added = environmentIds.filter(
+    (environmentId) => !opening.environmentIds.includes(environmentId)
+  )
   const nameChanged = name.trim() !== opening.name
   const changed = nameChanged || !sameEnvironments
   const problem = !name.trim() ? 'Enter a name.' : environmentsProblem(environmentIds)
@@ -241,9 +260,6 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
     setFailure('')
     if (problem || !changed) return
     try {
-      const added = environmentIds.filter(
-        (environmentId) => !opening.environmentIds.includes(environmentId)
-      )
       const agentEnvironmentKeys =
         added.length && organisation && connection.app && endToEndApp(connection.app)
           ? await wrapConnectionEnvironmentKeys(
@@ -337,6 +353,11 @@ export function EditAppConnectionDialog({ connection }: { connection: AppConnect
         <p className="text-xs text-neutral-500">
           Workflows granted this Connection reach only these environments, from their next call.
         </p>
+        {endToEnd && added.length > 0 && serverKeyed.size > 0 && (
+          <p className="text-xs text-neutral-500">
+            {serverReadsLineFor(Array.from(serverKeyed.values()))}
+          </p>
+        )}
         {environmentsProblem(environmentIds) && (
           <p role="alert" className="text-xs text-red-600 dark:text-red-400">
             {environmentsProblem(environmentIds)}

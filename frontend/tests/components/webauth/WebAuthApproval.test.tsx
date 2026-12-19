@@ -224,7 +224,6 @@ const pendingSession = (extra: Record<string, unknown> = {}): any => ({
   tokenName: 'nimish@Nimishs-MacBook-Pro',
   requestedLifetime: null,
   ipAddress: '203.0.113.7',
-  sameAddress: true,
   status: 'pending',
   createdAt: '2026-12-09T12:00:00Z',
   expiresAt: '2026-12-09T12:10:00Z',
@@ -480,13 +479,6 @@ describe('the CLI login approval form', () => {
       expect(text()).toContain('203.0.113.7')
       // Of what the CLI says about itself, only the machine is shown
       expect(text()).not.toMatch(/iTerm|CLI version|Terminal|User|2\.5\.0/)
-      // The same network is not remarked on
-      expect(text()).not.toMatch(/Network|network/)
-    })
-
-    test('says nothing about the network the request came from', async () => {
-      await mount({ session: pendingSession({ sameAddress: false }) })
-      expect(text()).not.toMatch(/Network|network/)
     })
 
     test('the three ways to sign in, each with its line', async () => {
@@ -1196,7 +1188,7 @@ describe('the CLI login approval form', () => {
         orgId: 'org-1',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(variables.identityKey).toBe(await getUserKxPublicKey(userKeyring.publicKey))
       expect(variables.token).toMatch(/^[0-9a-f]{64}$/)
@@ -1217,7 +1209,6 @@ describe('the CLI login approval form', () => {
       await setValue(byId<HTMLSelectElement>('webauth-expiry')!, '0')
       await approve()
       expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.expiry).toBeNull()
-      expect(submitted().payload.lifetime).toBe(0)
     })
 
     test('the edited name and the chosen expiry are what the token gets', async () => {
@@ -1225,8 +1216,9 @@ describe('the CLI login approval form', () => {
       await setValue(byId<HTMLInputElement>('webauth-token-name')!, '  work-laptop  ')
       await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(7 * DAY))
       await approve()
-      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.name).toBe('work-laptop')
-      expect(submitted().payload.lifetime).toBe(7 * DAY)
+      const { name, expiry } = mutations.CreateNewUserToken.mock.calls[0][0].variables
+      expect(name).toBe('work-laptop')
+      expect(expiry).toBeLessThanOrEqual(Date.now() + 7 * DAY * 1000)
     })
 
     test('sends no pin arguments when the box is unticked', async () => {
@@ -1246,8 +1238,7 @@ describe('the CLI login approval form', () => {
       await approve()
       const { variables } = mutations.CreateNewUserToken.mock.calls[0][0]
       expect(variables).not.toHaveProperty('pinSessionId')
-      expect(variables).not.toHaveProperty('pinSessionKey')
-      expect(submitted().payload.pinned).toBe(false)
+      expect(variables).not.toHaveProperty('pinLinkKey')
     })
 
     test('offline access is on unless unticked', async () => {
@@ -1273,7 +1264,6 @@ describe('the CLI login approval form', () => {
       expect(mutations.CreateNewUserToken.mock.calls[0][0].variables).not.toHaveProperty(
         'pinSessionId'
       )
-      expect(submitted().payload.pinned).toBe(false)
     })
 
     test("seals the token and the email to the request's key", async () => {
@@ -1287,9 +1277,7 @@ describe('the CLI login approval form', () => {
       expect(variables).not.toHaveProperty('cliPublicKey')
       expect(payload.pss.startsWith('ph:xw1:')).toBe(true)
       expect(payload.email.startsWith('ph:xw1:')).toBe(true)
-      expect(Object.keys(payload).sort()).toEqual(['email', 'lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
-      expect(payload.lifetime).toBe(DAY)
+      expect(Object.keys(payload).sort()).toEqual(['email', 'pss'])
 
       const made = mutations.CreateNewUserToken.mock.calls[0][0].variables
       const token = await open(payload.pss)
@@ -1502,13 +1490,12 @@ describe('the CLI login approval form', () => {
         name: 'nimish@Nimishs-MacBook-Pro',
         identityKey: await getUserKxPublicKey(accountKeyring.publicKey),
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(variables.signature).toMatch(/^[0-9a-f]{128}$/)
 
       const { payload } = submitted()
-      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
+      expect(Object.keys(payload)).toEqual(['pss'])
       expect((await open(payload.pss)).startsWith(`pss_service:v2:${variables.token}:`)).toBe(true)
       expect(onDone.mock.calls[0][0]).toMatchObject({
         kind: 'service_account',
@@ -1527,7 +1514,7 @@ describe('the CLI login approval form', () => {
         serviceAccountId: 'sa-2',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(typeof variables.expiry).toBe('number')
       expect(await open(submitted().payload.pss)).toBe('pss_service:v2:server-made')
@@ -1701,7 +1688,6 @@ describe('the CLI login approval form', () => {
       ['CLAUDE_CODE', 'claude_code'],
       ['CODEX', 'codex'],
       ['OPENCODE', 'opencode'],
-      ['CURSOR', 'cursor'],
       ['SOMETHING_NEW', 'other'],
     ])("each Agent carries its own AI tool's mark: %s", async (harnessType, expected) => {
       queries.GetAgents = { agents: [{ ...agents[0], harnessType }] }
@@ -1896,8 +1882,8 @@ describe('the CLI login approval form', () => {
         'expiresAt',
         'identityKey',
         'name',
+        'pinLinkKey',
         'pinSessionId',
-        'pinSessionKey',
         'tokenDigest',
         'workflowId',
         'wrappedKeyShare',
@@ -1909,15 +1895,14 @@ describe('the CLI login approval form', () => {
         identityKey: await getUserKxPublicKey(agentKeyring.publicKey),
         // The request and the key from the link, never ones the backend names
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
       expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
 
       // The CLI is sealed the token made here: the backend was sent only its digest
       const { payload } = submitted()
-      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
+      expect(Object.keys(payload)).toEqual(['pss'])
       const token = await open(payload.pss)
       const [prefix, version, value, identityKey, share, wrapKey] = token.split(':')
       expect([prefix, version, identityKey]).toEqual(['pss_agent', 'v1', variables.identityKey])
@@ -1949,15 +1934,15 @@ describe('the CLI login approval form', () => {
         'agentId',
         'expiresAt',
         'name',
+        'pinLinkKey',
         'pinSessionId',
-        'pinSessionKey',
         'workflowId',
       ])
       expect(variables).toMatchObject({
         agentId: 'agent-4',
         workflowId: 'wf-4',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(await open(submitted().payload.pss)).toBe('pss_agent:v1:minted')
       expect(onDone.mock.calls[0][0]).toMatchObject({ kind: 'agent', signedInAs: 'Server Agent' })
@@ -1986,7 +1971,6 @@ describe('the CLI login approval form', () => {
         'workflowId',
         'wrappedKeyShare',
       ])
-      expect(submitted().payload.pinned).toBe(false)
       expect(onDone.mock.calls[0][0].pinnedTo).toBeNull()
     })
 
@@ -2010,7 +1994,6 @@ describe('the CLI login approval form', () => {
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await approve()
       expect(created().pinSessionId).toBeUndefined()
-      expect(submitted().payload.pinned).toBe(false)
     })
 
     test('Never makes a token without an expiry', async () => {

@@ -9,6 +9,7 @@ import {
 import { PolicyEditor } from '@/components/agents/AgentAccessPolicy'
 import { GrantTemporaryAllows } from '@/components/agents/AgentGrantExtras'
 import { GetAgentAssets } from '@/graphql/queries/agents/getAgentAssets.gql'
+import { GetAgentMesh } from '@/graphql/queries/agents/getAgentMesh.gql'
 import { draftFromPolicy } from '@/utils/agents/accessPolicy'
 import { buttonNamed, click, field, settle, type } from './customConnectionTestKit'
 
@@ -16,6 +17,9 @@ jest.mock('@/graphql/queries/agents/getAgentAssets.gql', () => ({
   GetAgentAssets: Symbol('GetAgentAssets'),
 }))
 jest.mock('@/graphql/queries/getApps.gql', () => ({ GetApps: Symbol('GetApps') }))
+jest.mock('@/graphql/queries/agents/getAgentMesh.gql', () => ({
+  GetAgentMesh: Symbol('GetAgentMesh'),
+}))
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   CreateAgentAppConnectionOp: 'create-app',
   UpdateAgentAppConnectionOp: 'update-app',
@@ -139,6 +143,7 @@ const appConnection = (overrides: Record<string, unknown> = {}) => ({
     { id: 'env-dev', name: 'Development', envType: 'dev' },
     { id: 'env-stg', name: 'Staging', envType: 'staging' },
   ],
+  hiddenEnvironmentCount: 0,
   updatedAt: '2026-11-17T00:00:00Z',
   hostRulesAuthoredBy: null,
   hostRulesApprovedBy: null,
@@ -523,6 +528,37 @@ describe('editing an app Connection', () => {
         expectedEnvironmentIds: ['env-dev', 'env-stg'],
         agentEnvironmentKeys: AGENT_KEYS,
       })
+    })
+
+    test("an added environment says Phase's servers can read it through an Agent whose key they hold", async () => {
+      const held = (serverSideKeyManagementEnabled: boolean) => ({
+        data: {
+          agentWorkflows: [
+            {
+              id: 'workflow-1',
+              agent: { id: 'agent-1', name: 'Deploy bot', serverSideKeyManagementEnabled },
+              grants: [{ id: 'grant-1', connection: { id: 'app-connection' } }],
+            },
+          ],
+        },
+      })
+      const holders = (serverSideKeyManagementEnabled: boolean) =>
+        (useQuery as jest.Mock).mockImplementation((document) =>
+          document === GetAgentMesh ? held(serverSideKeyManagementEnabled) : allEnvironments
+        )
+      const SERVER_READS =
+        "Server-side key management is on for Deploy bot, so Phase's servers can read this app's secrets through it."
+
+      holders(true)
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      expect(container.textContent).not.toContain(SERVER_READS)
+      await tick('Production')
+      expect(container.textContent).toContain(SERVER_READS)
+
+      holders(false)
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      expect(container.textContent).not.toContain(SERVER_READS)
     })
 
     test('with no Agent holding the Connection, no keys are sent', async () => {

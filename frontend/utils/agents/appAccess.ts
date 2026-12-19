@@ -111,6 +111,10 @@ export const listWords = (words: string[]): string =>
     ? words.join('')
     : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
 
+/** SERVER_READS_LINE where the Agents are not otherwise named. */
+export const serverReadsLineFor = (agents: string[]) =>
+  `Server-side key management is on for ${listWords(agents)}, so Phase's servers can read this app's secrets through ${agents.length > 1 ? 'them' : 'it'}.`
+
 const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** The classes in their usual order, with all three write classes said as "write". */

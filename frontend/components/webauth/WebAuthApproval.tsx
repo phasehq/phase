@@ -47,7 +47,7 @@ import {
   WebAuthSessionType,
 } from '@/apollo/graphql'
 import UnlockKeyringDialog from '@/components/auth/UnlockKeyringDialog'
-import { agentHarnessMeta, agentHarnessOptions } from '@/components/agents/AgentBrandIcons'
+import { AGENT_HARNESS_META, agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { CreateAgentDialog } from '@/components/agents/AgentDialogs'
 import { isAgentActive } from '@/components/agents/AgentEnums'
 import { AgentSelect } from '@/components/agents/AgentSelect'
@@ -109,7 +109,6 @@ import {
   WebAuthTokenKind,
   accountInitPathFor,
   buildWebAuthPayload,
-  canPinToken,
   defaultWebAuthOrganisation,
   chooseWebAuthExpiry,
   describeWebAuthExpiry,
@@ -126,7 +125,6 @@ import {
   sealForLogin,
   serviceAccountTokenRoute,
   shouldSaveWebAuthExpiry,
-  summariseWebAuthExpiry,
   webAuthExpiryOptions,
   webAuthErrorCode,
   webAuthExpiryTimestamp,
@@ -220,7 +218,7 @@ function MarkTile({ children, title }: { children: React.ReactNode; title?: stri
 
 // The AI tools an Agent can be made for. The generic entry is left out: its mark is the one a
 // service account has.
-const AGENT_MARKS = agentHarnessOptions('').filter((meta) => meta.value !== 'other')
+const AGENT_MARKS = AGENT_HARNESS_META.filter((meta) => meta.value !== 'other')
 
 /**
  * The harness of a new Agent for the AI tool the CLI says it runs under ("claude-code"), or
@@ -524,7 +522,7 @@ export function WebAuthApproval({
     open()
   }, [keyring])
 
-  const pinOffered = canPinToken(!!session.device)
+  const pinOffered = !!session.device
   const pinned = pinOffered && pinTicked
   // An Agent login is checked by the Console on every call, so it is never kept for offline use
   const offlineOffered = kind !== 'agent'
@@ -603,7 +601,7 @@ export function WebAuthApproval({
         return
       }
       const expiresAt = webAuthExpiryTimestamp(expiry.lifetime)
-      const pin = pinned ? { pinSessionId: link.sessionId, pinSessionKey: link.linkKey } : {}
+      const pin = pinned ? { pinSessionId: link.sessionId, pinLinkKey: link.linkKey } : {}
       let pss: string
       let email: string | undefined
       let signedInAs: string
@@ -730,8 +728,6 @@ export function WebAuthApproval({
         pss: await sealForLogin(pss, sessionKey, link, 'pss'),
         email:
           email === undefined ? undefined : await sealForLogin(email, sessionKey, link, 'email'),
-        pinned,
-        lifetime: expiry.lifetime,
       })
 
       const approved = () => {
@@ -742,7 +738,7 @@ export function WebAuthApproval({
           signedInAs,
           workflow: kind === 'agent' ? workflow?.name ?? null : null,
           tokenName,
-          expiry: summariseWebAuthExpiry(expiry.lifetime),
+          expiry: describeWebAuthExpiry(expiry.lifetime),
           pinnedTo: pinned ? pinnedDeviceLabel(session.device) : null,
         })
       }

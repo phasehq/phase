@@ -90,7 +90,6 @@ import {
   allowDraftProblem,
   allowEdited,
   allowFromDraft,
-  approvalLabel,
   editedAllowAction,
   editedAppAccessAction,
   editedContextAction,
@@ -121,7 +120,6 @@ export type AgentActionRequest = {
   access?: unknown
   action?: unknown
   appliedAction?: unknown
-  approval?: unknown
   actionReview?: unknown
   connection?: {
     id: string
@@ -133,7 +131,7 @@ export type AgentActionRequest = {
   workflow?: { name: string } | null
   agent: {
     name: string
-    identityKey?: string | null
+    identityKey: string
     serverSideKeyManagementEnabled?: boolean | null
   }
   /** A request about an app the viewer cannot fully access; its names are withheld. */
@@ -335,7 +333,6 @@ export function AgentActionReview({ request }: { request: AgentActionRequest }) 
   const applied = readActionSnapshot(request.appliedAction)
   const filed = readActionSnapshot(request.action)
   const type = requestActionType(request.action)
-  const assurance = approvalLabel(request.approval)
 
   if (!pending) {
     // The server adds what it granted to the applied action; that is not a reviewer's edit.
@@ -396,7 +393,6 @@ export function AgentActionReview({ request }: { request: AgentActionRequest }) 
         )}
         {type === REQUEST_ACTION_TYPES.appAccess && <AppliedAppAccess request={request} />}
         <AgentAccessSummary request={request} />
-        {assurance && <p className="text-xs text-neutral-500">Approved with {assurance}.</p>}
       </section>
     )
   }
@@ -768,7 +764,7 @@ export function AgentActionApproveDialog({
       // Write access ends on its own clock, which the reviewer set.
       if (writes && writeResult.seconds)
         inputs = { ...inputs, writeDurationSeconds: writeResult.seconds }
-      if (keyedApp && request.agent.identityKey)
+      if (keyedApp)
         inputs = {
           ...inputs,
           environmentKeys: await wrapEnvironmentKeys(keyedApp.id, keyedEnvironmentIds, [

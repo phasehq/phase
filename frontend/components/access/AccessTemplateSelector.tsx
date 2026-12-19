@@ -47,7 +47,7 @@ export const AccessTemplateSelector = ({
           },
         ]
       : []),
-    ...(fullAccessActions.length > 1
+    ...(fullAccessActions.some((action) => action !== 'read')
       ? [
           {
             name: 'Full access',

@@ -12,7 +12,13 @@ if (typeof globalThis.structuredClone === 'undefined') {
 
 const AGENT_ACTIONS = ['create', 'read', 'update', 'delete']
 
-const AgentAccessHarness = ({ initialActions = [] }: { initialActions?: string[] }) => {
+const AgentAccessHarness = ({
+  initialActions = [],
+  allowedActions = AGENT_ACTIONS,
+}: {
+  initialActions?: string[]
+  allowedActions?: string[]
+}) => {
   const [rolePolicy, setRolePolicy] = useState<PermissionPolicy | null>({
     permissions: { Agents: initialActions },
     app_permissions: {},
@@ -26,7 +32,7 @@ const AgentAccessHarness = ({ initialActions = [] }: { initialActions?: string[]
         resource="Agents"
         rolePolicy={rolePolicy!}
         setRolePolicy={setRolePolicy}
-        allowedActions={AGENT_ACTIONS}
+        allowedActions={allowedActions}
       />
       <output>{rolePolicy!.permissions.Agents.join(',')}</output>
     </>
@@ -72,6 +78,16 @@ describe('AccessTemplateSelector', () => {
 
   test('recognises the backend Agent action set as Full access', async () => {
     await act(async () => root.render(<AgentAccessHarness initialActions={AGENT_ACTIONS} />))
+
+    expect(container.querySelector('[aria-haspopup="listbox"]')?.textContent).toContain(
+      'Full access'
+    )
+  })
+
+  test('a resource whose only action is create shows it granted as Full access', async () => {
+    await act(async () =>
+      root.render(<AgentAccessHarness initialActions={['create']} allowedActions={['create']} />)
+    )
 
     expect(container.querySelector('[aria-haspopup="listbox"]')?.textContent).toContain(
       'Full access'

@@ -152,13 +152,11 @@ mutation FulfillAgentRequestOp(
 mutation ResolveAgentRequestOp(
   $requestId: ID!
   $expectedRevision: String!
-  $approved: Boolean!
   $resolutionNote: String
 ) {
   resolveAgentRequest(
     requestId: $requestId
     expectedRevision: $expectedRevision
-    approved: $approved
     resolutionNote: $resolutionNote
   ) {
     request {
@@ -264,7 +262,6 @@ mutation ApproveAgentRequestActionOp(
       resolutionNote
       resolvedAt
       appliedAction
-      approval
       access
       connection {
         id

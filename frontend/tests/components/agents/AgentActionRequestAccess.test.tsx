@@ -54,7 +54,7 @@ const base = {
   status: 'pending',
   revision: 'request-v1',
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: { id: 'connection-1', name: 'GitHub' },
 }
 

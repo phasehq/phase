@@ -601,9 +601,8 @@ export default function AgentRequestsPage(props: { params: Promise<{ team: strin
                         canDeny && (
                           <Alert variant="warning" icon size="sm">
                             <span className="text-xs">
-                              {actionType
-                                ? 'You can deny this request, but approving it requires more permissions than you have.'
-                                : 'This request carries an action this version of the Console cannot apply. You can deny it.'}
+                              You can deny this request, but approving it requires more permissions
+                              than you have.
                             </span>
                           </Alert>
                         )}
@@ -632,7 +631,6 @@ export default function AgentRequestsPage(props: { params: Promise<{ team: strin
                             variables: {
                               requestId: request.id,
                               expectedRevision: request.revision,
-                              approved: false,
                               resolutionNote: note || 'Denied in the Phase Console.',
                             },
                             refetchQueries: [

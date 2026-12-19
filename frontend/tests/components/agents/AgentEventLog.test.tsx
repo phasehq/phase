@@ -722,6 +722,7 @@ describe('AgentEventLog leak protection', () => {
       inventory_hits: 4,
       rule_redactions: 1,
       placeholder_count: 5,
+      replaced_count: 5,
       labels: 'aws_access_key_id',
       placeholders:
         'ph:secret:secret-1,ph:secret:secret-2,ph:secret:secret-3,ph:aws_access_key_id:1',
@@ -939,7 +940,7 @@ describe('AgentEventLog leak protection', () => {
     expect(row('blocked').textContent).not.toContain('severity')
     // With nothing to say about the tool, the row says what kind of event it is.
     expect(cells('calm')[3]).toBe(
-      'Removed secret values from a request to api.anthropic.comLeak protection'
+      'Checked a request to api.anthropic.com and removed nothingLeak protection'
     )
   })
 

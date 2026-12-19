@@ -286,12 +286,13 @@ export const readExpiredConnections = (value: unknown): ExpiredConnection[] =>
         typeof item === 'object' &&
         typeof item.connectionId === 'string' &&
         typeof item.connectionName === 'string' &&
+        typeof item.serviceType === 'string' &&
         typeof item.expiredAt === 'string'
           ? [
               {
                 connectionId: item.connectionId,
                 connectionName: item.connectionName,
-                serviceType: typeof item.serviceType === 'string' ? item.serviceType : '',
+                serviceType: item.serviceType,
                 expiredAt: item.expiredAt,
               },
             ]

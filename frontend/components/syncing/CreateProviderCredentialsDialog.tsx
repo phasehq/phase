@@ -9,7 +9,6 @@ import { ProviderType } from '@/apollo/graphql'
 export const CreateProviderCredentialsDialog = (props: {
   buttonVariant?: 'primary' | 'secondary'
   defaultOpen?: boolean
-  provider?: ProviderType | null
   initialProvider?: ProviderType | null
   initialName?: string
   /** The initial provider names the exact credential type, e.g. AWS access keys. */
@@ -20,7 +19,7 @@ export const CreateProviderCredentialsDialog = (props: {
   showButton?: boolean
 }) => {
   const [isOpen, setIsOpen] = useState<boolean>(props.defaultOpen || false)
-  const provider = props.initialProvider ?? props.provider ?? null
+  const provider = props.initialProvider ?? null
 
   const closeModal = () => {
     props.closeDialogCallback?.()

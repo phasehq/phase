@@ -27,7 +27,7 @@ describe('Agent permission namespace', () => {
     // Must match AGENT_PERMISSION_RESOURCES in backend/api/utils/access/roles.py.
     expect([...AGENT_PERMISSION_RESOURCES].sort()).toEqual([
       'AgentMemberships',
-      'AgentSessions',
+      'AgentRuntime',
       'AgentTokens',
       'AgentWorkflows',
     ])
@@ -37,7 +37,7 @@ describe('Agent permission namespace', () => {
     ['AgentWorkflows', false, 'agent_permissions'],
     ['AgentMemberships', false, 'agent_permissions'],
     ['AgentTokens', false, 'agent_permissions'],
-    ['AgentSessions', false, 'agent_permissions'],
+    ['AgentRuntime', false, 'agent_permissions'],
     // Lifecycle and org-wide assets stay organisation scoped, as Apps does.
     ['Agents', false, 'permissions'],
     ['AgentConnections', false, 'permissions'],
@@ -83,8 +83,8 @@ describe('Agent permission namespace', () => {
 
   test('a change confined to agent_permissions makes policies unequal', () => {
     // Otherwise the role editor would never enable Save for an Agent-only edit.
-    const before = policy({ agent_permissions: { AgentSessions: ['read'] } })
-    const after = policy({ agent_permissions: { AgentSessions: ['read', 'delete'] } })
+    const before = policy({ agent_permissions: { AgentTokens: ['read'] } })
+    const after = policy({ agent_permissions: { AgentTokens: ['read', 'delete'] } })
 
     expect(arePoliciesEqual(before, after)).toBe(false)
     expect(arePoliciesEqual(before, structuredClone(before))).toBe(true)
