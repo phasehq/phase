@@ -206,19 +206,24 @@ describe("changing a member's role", () => {
     })
   }
 
-  test.each(['Admin', 'Manager'])(
-    'after a change to %s the Agent keys are shared again, once the role is updated',
-    async (name) => {
-      await choose(name)
+  test('a member made an Admin is given the Agent keys, once the role is updated', async () => {
+    await choose('Admin')
 
-      expect(mockUpdateAgentHandlers).toHaveBeenCalledTimes(1)
-      expect(mockUpdateAgentHandlers).toHaveBeenCalledWith('org-1')
-      // The server lists who should hold each key under the new role
-      expect(order).toEqual(['role', 'agent keys'])
-      expect(reported()).toEqual(['Updated role!'])
-      expect(shownRole()).toBe(name)
-    }
-  )
+    expect(mockUpdateAgentHandlers).toHaveBeenCalledTimes(1)
+    expect(mockUpdateAgentHandlers).toHaveBeenCalledWith('org-1')
+    // The server lists who should hold each key under the new role
+    expect(order).toEqual(['role', 'agent keys'])
+    expect(reported()).toEqual(['Updated role!'])
+    expect(shownRole()).toBe('Admin')
+  })
+
+  test('a role without global access shares no Agent key', async () => {
+    await choose('Manager')
+
+    expect(updateRole).toHaveBeenCalledTimes(1)
+    expect(mockUpdateAgentHandlers).not.toHaveBeenCalled()
+    expect(reported()).toEqual(['Updated role!'])
+  })
 
   test('Agent keys the server did not take are reported, and the member keeps the role', async () => {
     mockUpdateAgentHandlers.mockRejectedValue(new Error('No'))
@@ -235,10 +240,10 @@ describe("changing a member's role", () => {
   test('a copy that does not open is reported, and the member keeps the role', async () => {
     mockUpdateAgentHandlers.mockResolvedValue({ skipped: ['agent-broken'] })
 
-    await choose('Manager')
+    await choose('Admin')
 
     expect(reported()).toEqual([NOT_SHARED])
-    expect(shownRole()).toBe('Manager')
+    expect(shownRole()).toBe('Admin')
   })
 
   test('no Agent key is shared when the role is not changed', async () => {

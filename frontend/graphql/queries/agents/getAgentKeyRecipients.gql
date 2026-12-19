@@ -3,7 +3,6 @@ query GetAgentKeyRecipients($organisationId: ID!) {
     id
     identityKey
     wrappedKeyring
-    missingKeyCopies
     keyRecipients {
       id
       identityKey

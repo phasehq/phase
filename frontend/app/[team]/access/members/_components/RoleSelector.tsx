@@ -240,19 +240,21 @@ export const RoleSelector = (props: {
       if (newRoleHasServiceAccountAccess) {
         await updateServiceAccountHandlers(organisationId, keyring!)
       }
-      // The role is updated by now, so the server lists whoever should hold Agent keys
-      try {
-        const { skipped } = await updateAgentHandlers(organisationId)
-        if (skipped.length > 0) throw new Error('An Agent key could not be shared')
-      } catch {
-        toast.update(toastId, {
-          render:
-            'The role was updated, but the Agent keys could not be shared. Choose the role again to retry.',
-          type: 'warning',
-          isLoading: false,
-          autoClose: 5000,
-        })
-        return
+      if (newRoleHasGlobalAccess) {
+        // The role is updated by now, so the server lists whoever should hold Agent keys
+        try {
+          const { skipped } = await updateAgentHandlers(organisationId)
+          if (skipped.length > 0) throw new Error('An Agent key could not be shared')
+        } catch {
+          toast.update(toastId, {
+            render:
+              'The role was updated, but the Agent keys could not be shared. Choose the role again to retry.',
+            type: 'warning',
+            isLoading: false,
+            autoClose: 5000,
+          })
+          return
+        }
       }
       toast.update(toastId, {
         render: 'Updated role!',

@@ -21,7 +21,6 @@ import { RoleLabel } from '../users/RoleLabel'
 import { Textarea } from '../common/TextArea'
 import { ColorPicker } from '../common/ColorPicker'
 import { updateServiceAccountHandlers } from '@/utils/crypto/service-accounts'
-import { useUpdateAgentHandlers } from '@/hooks/useAgentKeys'
 import { KeyringContext } from '@/contexts/keyringContext'
 import { arraysEqual } from '@/utils/crypto'
 import { isHandledGraphQLError } from '@/utils/errors'
@@ -49,7 +48,6 @@ export const ManageRoleDialog = ({ role, ownerRole }: { role: RoleType; ownerRol
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
   const [updateRole, { loading: updateIsPending }] = useMutation(UpdateRole)
-  const updateAgentHandlers = useUpdateAgentHandlers()
 
   const allowEdit =
     !role.isDefault && userHasPermission(organisation?.role?.permissions, 'Roles', 'update')
@@ -69,26 +67,20 @@ export const ManageRoleDialog = ({ role, ownerRole }: { role: RoleType; ownerRol
     }
 
     try {
-      const agentKeysShared = await handleUpdateRole()
-      if (agentKeysShared) toast.success('Updated role!')
-      else
-        toast.warning(
-          'The role was updated, but the Agent keys could not be shared. Open the Agents page to retry.'
-        )
+      await handleUpdateRole()
+      toast.success('Updated role!')
     } catch (error) {
       // The global errorLink surfaces the server error (e.g. grant-ceiling violations)
       if (!isHandledGraphQLError(error)) toast.error('Something went wrong')
     }
   }
 
-  /** Resolves to whether the Agent keys were shared, once the role is updated. */
   const handleUpdateRole = async () => {
     const existingRolePolicy: PermissionPolicy = JSON.parse(role.permissions)
     const mustUpdateServiceAccountHandlers = !arraysEqual(
       rolePolicy!.permissions!['ServiceAccounts'],
       existingRolePolicy.permissions['ServiceAccounts']
     )
-    const permissionsChanged = !arePoliciesEqual(rolePolicy!, parsePermissions(role.permissions)!)
 
     if (mustUpdateServiceAccountHandlers)
       await updateServiceAccountHandlers(organisation!.id, keyring!)
@@ -106,15 +98,6 @@ export const ManageRoleDialog = ({ role, ownerRole }: { role: RoleType; ownerRol
 
     if (updated.data.updateCustomRole.role.id) {
       if (dialogRef.current) dialogRef.current.closeModal()
-    }
-
-    if (!permissionsChanged) return true
-    // After the update, so the server lists whoever should hold Agent keys under it
-    try {
-      const { skipped } = await updateAgentHandlers(organisation!.id)
-      return skipped.length === 0
-    } catch {
-      return false
     }
   }
 

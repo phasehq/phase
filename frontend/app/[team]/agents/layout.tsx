@@ -5,7 +5,6 @@ import clsx from 'clsx'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { organisationContext } from '@/contexts/organisationContext'
-import { useShareMissingAgentKeys } from '@/hooks/useAgentKeys'
 import { userHasPermission } from '@/utils/access/permissions'
 import { activeAgentTab, agentsPath } from '@/utils/agents/routes'
 import { StageBadge } from '@/components/common/StageBadge'
@@ -18,7 +17,6 @@ export default function AgentsLayout(props: {
   const { children } = props
   const pathname = usePathname()
   const { activeOrganisation: organisation } = useContext(organisationContext)
-  useShareMissingAgentKeys(organisation)
   const permissions = organisation?.role?.permissions
   const tabs = useMemo(
     () =>
