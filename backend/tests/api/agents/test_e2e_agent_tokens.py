@@ -49,13 +49,13 @@ CREATE_TOKEN = """
 mutation(
   $agentId: ID!, $workflowId: ID!, $name: String!, $expiresAt: String,
   $tokenDigest: String!, $identityKey: String!, $wrappedKeyShare: String!,
-  $pinSessionId: ID, $pinSessionKey: String
+  $pinSessionId: ID, $pinLinkKey: String
 ) {
   createAgentToken(
     agentId: $agentId, workflowId: $workflowId, name: $name, expiresAt: $expiresAt,
     tokenDigest: $tokenDigest, identityKey: $identityKey,
     wrappedKeyShare: $wrappedKeyShare,
-    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
+    pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey
   ) {
     token { id name expiresAt workflow { id } device { id } }
   }
@@ -379,7 +379,7 @@ def test_a_browser_made_token_is_pinned_to_the_device_behind_the_login(lab):
     material = token_material(lab.keyring, lab.workflow.id)
 
     body = _create_in_browser(
-        lab, lab.developer, material, pinSessionId=session_id, pinSessionKey=LINK_KEY
+        lab, lab.developer, material, pinSessionId=session_id, pinLinkKey=LINK_KEY
     )
 
     assert "errors" not in body, body
@@ -396,7 +396,7 @@ def test_a_browser_made_token_is_pinned_to_the_device_behind_the_login(lab):
     "pin, code",
     [
         ({"pinSessionId": "x" * 22}, "WEBAUTH_PIN_ARGUMENTS"),
-        ({"pinSessionKey": LINK_KEY}, "WEBAUTH_PIN_ARGUMENTS"),
+        ({"pinLinkKey": LINK_KEY}, "WEBAUTH_PIN_ARGUMENTS"),
     ],
 )
 def test_a_pin_that_cannot_be_made_creates_no_token(lab, pin, code):
@@ -412,7 +412,7 @@ def test_a_pin_to_a_login_without_a_device_creates_no_token(lab):
     material = token_material(lab.keyring, lab.workflow.id)
 
     body = _create_in_browser(
-        lab, lab.developer, material, pinSessionId=_open(None), pinSessionKey=LINK_KEY
+        lab, lab.developer, material, pinSessionId=_open(None), pinLinkKey=LINK_KEY
     )
 
     assert body["errors"][0]["extensions"]["code"] == "WEBAUTH_NO_DEVICE"
@@ -429,7 +429,7 @@ def test_refused_material_makes_no_device_either(lab):
         material,
         identityKey="ab" * 32,
         pinSessionId=_open(DeviceKey()),
-        pinSessionKey=LINK_KEY,
+        pinLinkKey=LINK_KEY,
     )
 
     assert body["errors"][0]["message"] == ERROR

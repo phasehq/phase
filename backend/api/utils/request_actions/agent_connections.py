@@ -330,9 +330,7 @@ def _restrictions(policy):
             rule["effect"],
         )
         for rule in policy["rules"]
-        if isinstance(rule, Mapping)
-        and rule.get("effect") in ("block", "ask")
-        and ("class" in rule or "match" in rule)
+        if isinstance(rule, Mapping) and rule.get("effect") in ("block", "ask")
     ]
     if policy["default"] in ("block", "ask"):
         found.append((None, policy["default"]))

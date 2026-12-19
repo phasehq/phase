@@ -22,7 +22,6 @@ from api.models import (
     AgentEvent,
     AgentHandler,
     AgentMembership,
-    AgentOrganisationSettings,
     AgentRequest,
     AgentToken,
     AgentWorkflow,
@@ -38,8 +37,6 @@ from api.utils.access.permissions import (
     role_has_global_access,
 )
 from api.utils.agent_access import (
-    MAX_DURATION_SECONDS,
-    MIN_DURATION_SECONDS,
     DurationError,
     access_record,
     connection_takes_policy,
@@ -128,7 +125,6 @@ from backend.graphene.agents.types import (
     AgentConnectionType,
     AgentMembershipType,
     AgentRequestType,
-    AgentSettingsType,
     AgentTokenType,
     AgentType,
     AgentWorkflowGrantType,
@@ -147,11 +143,6 @@ from api.utils.agent_config import (
 )
 from api.utils.agent_config.http_definition import bound_hosts
 from api.views.agents.runtime import connection_host_rules_are_approved
-
-
-# How a request was approved. Only a signed-in session exists today; stronger
-# levels will be recorded in the same shape.
-_SESSION_APPROVAL = {"version": 1, "assurance": "session"}
 
 
 def _text(value, label, *, maximum=255, allow_empty=False):
@@ -206,12 +197,7 @@ def _parse_expiry(value):
 
 
 def _providers_for_service(service):
-    configured = service.get("credential_providers")
-    if configured:
-        return set(configured)
-    if service.get("service_type") == "aws":
-        return {"aws", "aws_assume_role"}
-    return {service["provider"]} if service.get("provider") else set()
+    return set(service["credential_providers"])
 
 
 def _credential_for_connection(organisation, credential_id, service, *, lock=False):
@@ -516,9 +502,9 @@ class CreateAgentMutation(graphene.Mutation):
             with transaction.atomic():
                 # Before the members, in the order service account and invite
                 # creation lock them.
-                organisation = Organisation.objects.select_for_update().get(
-                    pk=organisation.pk
-                )
+                organisation = Organisation.objects.select_for_update(
+                    no_key=True
+                ).get(pk=organisation.pk)
                 copies = _new_agent_handlers(organisation, member, handlers)
                 agent, workflow = create_agent_with_default_workflow(
                     organisation=organisation,
@@ -2461,65 +2447,6 @@ class SetAgentWorkflowContextMutation(graphene.Mutation):
         return cls(workflow=workflow)
 
 
-class UpdateAgentSettingsMutation(graphene.Mutation):
-    """Change the organisation's Agent settings. Needs ``update`` on AgentRequests.
-
-    Durations must be 300 to 2592000 seconds, with the default not above the maximum.
-    """
-
-    class Arguments:
-        organisation_id = graphene.ID(required=True)
-        max_request_duration_seconds = graphene.Int()
-        default_request_duration_seconds = graphene.Int()
-
-    settings = graphene.Field(AgentSettingsType, required=True)
-
-    @classmethod
-    def mutate(cls, root, info, organisation_id, **changes):
-        organisation, member = organisation_for(
-            info, organisation_id, "update", "AgentRequests"
-        )
-        fields = ("max_request_duration_seconds", "default_request_duration_seconds")
-        with transaction.atomic():
-            settings, _ = AgentOrganisationSettings.objects.select_for_update(
-                of=("self",)
-            ).get_or_create(organisation=organisation)
-            previous = {name: getattr(settings, name) for name in fields}
-            for name in fields:
-                value = changes.get(name)
-                if value is None:
-                    continue
-                if not MIN_DURATION_SECONDS <= value <= MAX_DURATION_SECONDS:
-                    raise GraphQLError(
-                        "Durations must be between "
-                        f"{MIN_DURATION_SECONDS} and {MAX_DURATION_SECONDS} seconds"
-                    )
-                setattr(settings, name, value)
-            if (
-                settings.default_request_duration_seconds
-                > settings.max_request_duration_seconds
-            ):
-                raise GraphQLError(
-                    "The default request duration must not exceed the maximum"
-                )
-            current = {name: getattr(settings, name) for name in fields}
-            if current != previous:
-                settings.updated_by = member
-                settings.save()
-        if current != previous:
-            _audit(
-                info,
-                organisation,
-                AuditEvent.UPDATE,
-                AuditEvent.ORGANISATION,
-                organisation,
-                "Updated the Agent request duration settings",
-                previous=previous,
-                **current,
-            )
-        return cls(settings=settings)
-
-
 class RevokeAgentWorkflowGrantMutation(graphene.Mutation):
     class Arguments:
         grant_id = graphene.ID(required=True)
@@ -2574,7 +2501,7 @@ class MintAgentTokenMutation(graphene.Mutation):
         # Both or neither: the pending CLI login whose device the token is
         # pinned to. Given only by the approval page of that login.
         pin_session_id = graphene.ID(required=False)
-        pin_session_key = graphene.String(required=False)
+        pin_link_key = graphene.String(required=False)
 
     minted = graphene.Field(MintedAgentTokenType, required=True)
 
@@ -2591,7 +2518,7 @@ class MintAgentTokenMutation(graphene.Mutation):
         name,
         expires_at=None,
         pin_session_id=None,
-        pin_session_key=None,
+        pin_link_key=None,
         material=None,
     ):
         """Returns ``(token, full_token)``; ``full_token`` is None for a token made in a browser."""
@@ -2615,7 +2542,7 @@ class MintAgentTokenMutation(graphene.Mutation):
         require_role(member, "create", "AgentTokens")
         # After the caller is known to be allowed, and before anything is
         # made: a pin that cannot be made makes no token.
-        pin_session = session_for_pin(pin_session_id, pin_session_key)
+        pin_session = session_for_pin(pin_session_id, pin_link_key)
         try:
             with transaction.atomic():
                 token, full_token, _ = mint_agent_token(
@@ -2655,7 +2582,7 @@ class CreateAgentTokenMutation(graphene.Mutation):
         identity_key = graphene.String(required=True)
         wrapped_key_share = graphene.String(required=True)
         pin_session_id = graphene.ID(required=False)
-        pin_session_key = graphene.String(required=False)
+        pin_link_key = graphene.String(required=False)
 
     token = graphene.Field(AgentTokenType, required=True)
 
@@ -2828,17 +2755,11 @@ class ResolveAgentRequestMutation(graphene.Mutation):
     class Arguments:
         request_id = graphene.ID(required=True)
         expected_revision = graphene.String(required=True)
-        approved = graphene.Boolean(required=True)
         resolution_note = graphene.String()
     request = graphene.Field(AgentRequestType, required=True)
 
     @classmethod
-    def mutate(cls, root, info, request_id, expected_revision, approved,
-               resolution_note=""):
-        if approved:
-            raise GraphQLError(
-                "Approve setup or credential updates with fulfillAgentRequest"
-            )
+    def mutate(cls, root, info, request_id, expected_revision, resolution_note=""):
         member, organisation_id = _request_management_member(info, request_id)
         note = _resolution_note(resolution_note)
         checked_at = timezone.now()
@@ -3080,7 +3001,6 @@ class FulfillAgentRequestMutation(graphene.Mutation):
             agent_request.credential_provider = credential.provider
             agent_request.credential_name = credential.name
             agent_request.grant = grant
-            agent_request.approval = dict(_SESSION_APPROVAL)
             agent_request.status = AgentRequest.APPROVED
             agent_request.resolution_note = note
             agent_request.resolved_by = member
@@ -3205,7 +3125,6 @@ class ApproveAgentRequestActionMutation(graphene.Mutation):
             except ActionError as exc:
                 raise GraphQLError(str(exc), extensions={"code": exc.code}) from exc
             agent_request.applied_action = applied.action
-            agent_request.approval = dict(_SESSION_APPROVAL)
             agent_request.status = AgentRequest.APPROVED
             agent_request.resolution_note = note
             agent_request.resolved_by = member
@@ -3230,7 +3149,6 @@ class ApproveAgentRequestActionMutation(graphene.Mutation):
             kind=agent_request.kind,
             status=agent_request.status,
             applied_action=agent_request.applied_action,
-            approval=agent_request.approval,
             **audit_extra,
             **applied.references,
             **applied.audit,

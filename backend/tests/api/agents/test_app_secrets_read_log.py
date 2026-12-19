@@ -1,4 +1,4 @@
-"""Where a fetch through the public secrets API is logged. An Agent's is one
+"""Where a fetch through the secrets API is logged. An Agent's is one
 secret event per secret, which names the Agent, its Workflow and its token.
 A member's is one row in the read log. The logs list and the log streams
 show both."""
@@ -16,11 +16,11 @@ from api.tasks import organisation_deletion, purge
 from ee.integrations.logs.streams.sources import get_source
 
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
-    secrets_url,
     token_client,
 )
 from .custom_connections import graphql
@@ -62,7 +62,7 @@ def fetched(lab):
         put_secret(lab.dev, "API_KEY", "key-value"),
     ]
     grant_app(lab, app_connection(lab, [lab.dev]))
-    lab.url = secrets_url(lab.app, "development")
+    lab.url = agent_secrets_url(lab.app, "development")
     lab.agent_client = token_client(lab)
     return lab
 

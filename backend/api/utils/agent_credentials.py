@@ -571,16 +571,17 @@ def _recheck_membership(caller, locked_token, locked_workflow):
         member,
         locked_workflow,
         "create",
-        resource="AgentSessions",
+        resource="AgentRuntime",
     ):
         raise CredentialResolutionError("Agent Workflow access has been revoked")
 
 
 @transaction.atomic
-def resolve_custom_connection(caller, grant, definition, *, sealed):
+def resolve_custom_connection(caller, grant, definition):
     """Release a custom Connection's value to the caller's proxy.
 
-    With ``sealed``, the ciphertext goes out under the Agent's wrapped key, behind the rechecks.
+    An Agent token gets the ciphertext under the Agent's wrapped key; a
+    member's login gets the value the server opens. Both behind the rechecks.
     """
 
     locked_token, locked_workflow, locked_grant = _recheck_bindings(
@@ -596,21 +597,23 @@ def resolve_custom_connection(caller, grant, definition, *, sealed):
 
     connection_id = locked_grant.connection_id
     try:
-        sealed_release = None
-        if sealed and locked_token is not None and locked_token.wrapped_key_share:
+        if locked_token is not None:
             sealed_release = sealed_material_for_agent(
                 connection_id, locked_workflow.agent_id
             )
-        if sealed_release is not None:
+            if sealed_release is None or not locked_token.wrapped_key_share:
+                raise CredentialResolutionError(
+                    "This Agent holds no copy of this Connection's key, so its "
+                    "value cannot be released to an Agent token"
+                )
             connection, sealed_material = sealed_release
         else:
             sealed_material = None
             server_copy = server_key_copy_for_release(connection_id)
             if server_copy is None:
                 raise CredentialResolutionError(
-                    "This Connection's value cannot be released to this client: "
-                    "the server holds no copy of its key and the client cannot "
-                    "open a sealed value"
+                    "This Connection's value cannot be released: the server "
+                    "holds no copy of its key"
                 )
             connection = server_copy.connection
         # A change committed since the caller read the definition would pair

@@ -58,10 +58,6 @@ DEFAULT_POLICY = {
     "default": "allow",
     "rules": [{"class": name, "effect": "ask"} for name in WRITE_CLASSES],
 }
-SSE_REQUIRED_MESSAGE = (
-    "This app is end-to-end encrypted, so this API cannot serve its secrets in "
-    "plain text. The Phase CLI reads them through the end-to-end secrets API."
-)
 _EFFECT_ORDER = ("block", "ask", "allow")
 
 
@@ -277,8 +273,8 @@ def _add_environment_keys(workflow, grants, entries, now):
 
 def _seal_missing_server_copies(workflow, grants, entries, copies, now):
     """Make the copies the Agent lacks of the environments of server-side
-    encrypted apps it is granted, as for a grant made before the server made
-    copies. Returns whether it made any."""
+    encrypted apps it is granted, such as one restored to a grant. Returns
+    whether it made any."""
 
     wanted = {
         str(grant.id): {environment["id"] for environment in entry["environments"]}

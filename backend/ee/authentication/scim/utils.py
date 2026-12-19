@@ -5,7 +5,6 @@ from django.db import transaction
 from django.utils import timezone
 
 from api.models import (
-    AgentHandler,
     CustomUser,
     OrganisationMember,
     Role,
@@ -196,8 +195,8 @@ def deactivate_scim_user(scim_user):
                 "identity_key", "wrapped_keyring", "wrapped_recovery", "deleted_at",
             ])
             # The update waits for the creation of an organisation's first
-            # Agent if it locked the member; delete the copy it gave them.
-            AgentHandler.objects.filter(member_id=scim_user.org_member.pk).delete()
+            # Agent if it locked the member; retire what it gave them.
+            scim_user.org_member.retire_agent_access()
 
 
 def reactivate_scim_user(scim_user):

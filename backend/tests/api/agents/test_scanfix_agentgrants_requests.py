@@ -780,7 +780,7 @@ def test_a_member_still_assigned_makes_the_grant(space):
 
 _MINTER_PERMISSIONS = {
     "AgentWorkflows": ["read"],
-    "AgentSessions": ["create", "read"],
+    "AgentRuntime": ["create"],
     "AgentTokens": ["create", "read"],
 }
 

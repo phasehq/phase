@@ -27,6 +27,8 @@ from api.tasks.organisation_deletion import _delete_organisation
 from api.utils.agent_config import get_config_registry
 from api.utils.agents import create_agent_with_default_workflow, mint_agent_token
 
+from .agent_keys import server_held_keys
+
 _ACTIONS = ["create", "read", "update", "delete"]
 
 
@@ -42,7 +44,7 @@ def lifecycle(db):
             "permissions": {"Agents": _ACTIONS, "AgentConnections": _ACTIONS},
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
                 "AgentTokens": _ACTIONS,
             },
         },
@@ -58,6 +60,7 @@ def lifecycle(db):
         name="Lifecycle agent",
         harness_type=Agent.CODEX,
         created_by=member,
+        **server_held_keys(),
     )
     credential = ProviderCredentials.objects.create(
         organisation=organisation, provider="aws", name="AWS", credentials={}
@@ -152,7 +155,6 @@ def test_organisation_purge_batches_agent_runtime_rows(lifecycle, monkeypatch):
         organisation=organisation,
         agent=lifecycle["agent"],
         grant=grant,
-        kind="secret_access_key",
         field_name="secret_access_key",
         decoy_value="PHX-purge-decoy",
     )
@@ -209,7 +211,6 @@ def test_organisation_purge_leaves_no_agent_row_of_any_kind(lifecycle):
         organisation=organisation,
         agent=lifecycle["agent"],
         grant=grant,
-        kind="secret_access_key",
         field_name="secret_access_key",
         decoy_value="PHX-purge-decoy",
     )

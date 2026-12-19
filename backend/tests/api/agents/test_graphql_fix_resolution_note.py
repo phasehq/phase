@@ -64,7 +64,6 @@ def test_denying_with_a_credential_in_the_note_is_refused(setup_request):
     arguments = {
         "request_id": space.request.id,
         "expected_revision": str(space.request.revision),
-        "approved": False,
     }
 
     with pytest.raises(GraphQLError, match=REFUSAL):

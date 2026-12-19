@@ -5,7 +5,6 @@ from graphql import GraphQLError
 
 from api.models import AgentToken, ServiceAccountToken, UserToken
 from api.utils import webauth
-from api.utils.access.ip import get_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +53,6 @@ class WebAuthSessionType(graphene.ObjectType):
     token_name = graphene.String()
     requested_lifetime = graphene.Int()
     ip_address = graphene.String()
-    same_address = graphene.Boolean()
     client = graphene.Field(WebAuthSessionClientType)
     status = graphene.String()
     created_at = graphene.DateTime()
@@ -142,9 +140,6 @@ def resolve_web_auth_session(root, info, session_id, link_key):
         token_name=session["tokenName"],
         requested_lifetime=session["requestedLifetime"],
         ip_address=session["ipAddress"],
-        same_address=webauth.same_address(
-            session["ipAddress"], get_client_ip(info.context)
-        ),
         client=WebAuthSessionClientType(
             cli_version=client["cliVersion"],
             os=client["os"],

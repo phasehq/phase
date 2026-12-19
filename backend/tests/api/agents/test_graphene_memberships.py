@@ -84,7 +84,7 @@ def management(db):
             "agent_permissions": {
                 "AgentWorkflows": ["create", "read", "update", "delete"],
                 "AgentTokens": ["create", "read", "delete"],
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
             }
         },
     )

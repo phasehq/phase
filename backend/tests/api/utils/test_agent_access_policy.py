@@ -16,7 +16,6 @@ from api.utils.agent_config.access_policy import (
     has_path_rules,
     managed_policies,
     method_effects,
-    requires_client_feature,
     validate_allow,
     validate_policy,
 )
@@ -173,21 +172,6 @@ def test_credential_minting_never_appears_in_a_stored_policy():
     for effect in ("allow", "ask", "block"):
         with pytest.raises(PolicyError, match="secret guard"):
             validate_policy(_rule(**{"class": "credential_minting", "effect": effect}))
-
-
-@pytest.mark.parametrize(
-    "policy,needed",
-    [
-        ({}, False),
-        (_rule(**{"class": "read", "effect": "allow"}), False),
-        (_rule(**{"class": "delete", "effect": "ask"}), True),
-        (_rule(match={"path": "/admin/*"}, effect="block"), True),
-        (_policy(default="ask"), True),
-        (_policy(default="block", rules=[{"class": "read", "effect": "allow"}]), True),
-    ],
-)
-def test_only_a_policy_that_can_stop_a_call_needs_an_enforcing_client(policy, needed):
-    assert requires_client_feature(validate_policy(policy)) is needed
 
 
 # Classes

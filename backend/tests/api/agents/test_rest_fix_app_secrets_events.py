@@ -4,14 +4,16 @@ wrote, and names the Agent, its token and its Workflow."""
 
 import pytest
 
-from api.models import AgentEvent, SecretEvent
+from api.models import AgentEvent, Secret, SecretEvent
+from api.utils.crypto import encrypt_asymmetric
 
+from .agent_keys import sealed_secret
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
-    secrets_url,
     token_client,
 )
 
@@ -23,13 +25,13 @@ ALLOW_ALL = {"version": 1, "default": "allow", "rules": []}
 def writer(lab):
     grant_app(lab, app_connection(lab, [lab.dev], policy=ALLOW_ALL))
     lab.client = token_client(lab)
-    lab.url = secrets_url(lab.app, "Development")
+    lab.url = agent_secrets_url(lab.app, "Development")
     return lab
 
 
 def _post(lab, value, key="NEW"):
     return lab.client.post(
-        lab.url, {"secrets": [{"key": key, "value": value}]}, format="json"
+        lab.url, {"secrets": [sealed_secret(lab.dev, key, value)]}, format="json"
     )
 
 
@@ -43,11 +45,12 @@ def _agent_events(lab):
 def test_the_apps_log_names_the_agent_for_each_kind_of_allowed_call(writer):
     created = _post(writer, "one")
     assert created.status_code == 200, created.content
-    secret_id = created.json()[0]["id"]
+    secret_id = str(Secret.objects.get(environment=writer.dev).id)
+    two = encrypt_asymmetric("two", writer.dev.identity_key)
     calls = [
         writer.client.get(writer.url),
         writer.client.put(
-            writer.url, {"secrets": [{"id": secret_id, "value": "two"}]}, format="json"
+            writer.url, {"secrets": [{"id": secret_id, "value": two}]}, format="json"
         ),
         writer.client.delete(writer.url, {"secrets": [secret_id]}, format="json"),
     ]
@@ -74,10 +77,17 @@ def test_an_allowed_call_the_secrets_api_fails_itself_leaves_no_agent_event(writ
     duplicate = _post(writer, "x", key="DUP")
     missing = writer.client.put(
         writer.url,
-        {"secrets": [{"id": "00000000-0000-0000-0000-000000000000", "value": "x"}]},
+        {
+            "secrets": [
+                {
+                    "id": "00000000-0000-0000-0000-000000000000",
+                    "value": encrypt_asymmetric("x", writer.dev.identity_key),
+                }
+            ]
+        },
         format="json",
     )
-    malformed = writer.client.post(writer.url, {"secrets": []}, format="json")
+    malformed = writer.client.post(writer.url, {"secrets": "x"}, format="json")
 
     assert (duplicate.status_code, missing.status_code, malformed.status_code) == (
         409,
@@ -93,7 +103,7 @@ def test_an_allowed_call_the_secrets_api_fails_itself_leaves_no_agent_event(writ
 def test_an_allowed_read_that_finds_nothing_leaves_no_agent_event(writer):
     put_secret(writer.dev, "KEPT", "v")
 
-    nothing = writer.client.get(f"{writer.url}&key=ABSENT")
+    nothing = writer.client.get(writer.url, HTTP_KEYDIGEST="absent")
 
     assert (nothing.status_code, nothing.json()) == (200, [])
     assert _agent_events(writer) == []
@@ -109,7 +119,7 @@ def test_an_ask_and_a_refusal_each_leave_an_agent_event(lab):
     }
     grant_app(lab, app_connection(lab, [lab.dev], policy=policy))
     client = token_client(lab)
-    url = secrets_url(lab.app, "Development")
+    url = agent_secrets_url(lab.app, "Development")
 
     asked = client.get(url)
     blocked = client.delete(url, {"secrets": ["x"]}, format="json")

@@ -1,4 +1,4 @@
-"""App secrets for Agent tokens on the public secrets API.
+"""App secrets for Agent tokens on the end-to-end secrets API.
 
 A call an Agent token makes that is asked about or refused leaves an Agent
 event naming the app, environment and class, never a key or value. An allowed
@@ -25,7 +25,6 @@ from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.agent_app_access import (
     METHOD_CLASSES,
-    SSE_REQUIRED_MESSAGE,
     AgentSecretsReader,
     AppAccessError,
     allow_request,
@@ -395,32 +394,29 @@ def _require_environment_key(workflow, environment, call):
     )
 
 
-def _check_written_values(request, workflow, environment, end_to_end, call):
+def _check_written_values(request, workflow, environment, call):
     """Refuse a write whose values hold too many references, or refer to an
     environment the Workflow cannot read. The server opens the keys and values
-    sent to the end-to-end API with its own copy of the environment's key, and
-    checks each key's digest as the plaintext API makes it."""
+    with its own copy of the environment's key, and checks each key's digest
+    as the plaintext API makes it."""
 
-    if not end_to_end:
-        secrets = _body_secrets(request)
-    else:
-        try:
-            secrets = _opened_secrets(request, environment)
-        except _Unreadable:
-            call["refused"] = True
-            raise AgentSecretsRefusal(
-                status.HTTP_400_BAD_REQUEST,
-                "invalid_ciphertext",
-                "A key, value or comment is not encrypted to the key of "
-                f"{_environment_label(environment)}.",
-            )
-        if _has_wrong_key_digest(request, secrets, environment):
-            call["refused"] = True
-            raise AgentSecretsRefusal(
-                status.HTTP_400_BAD_REQUEST,
-                "invalid_key_digest",
-                "A key is empty, or its keyDigest is not the digest of that key.",
-            )
+    try:
+        secrets = _opened_secrets(request, environment)
+    except _Unreadable:
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_ciphertext",
+            "A key, value or comment is not encrypted to the key of "
+            f"{_environment_label(environment)}.",
+        )
+    if _has_wrong_key_digest(request, secrets, environment):
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_key_digest",
+            "A key is empty, or its keyDigest is not the digest of that key.",
+        )
     if _holds_too_many_references(secrets):
         call["refused"] = True
         raise AgentSecretsRefusal(
@@ -438,11 +434,10 @@ def _check_written_values(request, workflow, environment, end_to_end, call):
         )
 
 
-def authorize_agent_secrets_call(request, *, end_to_end=False):
-    """Decide a call to a secrets API made with an Agent token.
+def authorize_agent_secrets_call(request):
+    """Decide a call to the end-to-end secrets API made with an Agent token.
 
     Allowed only under an active grant covering the environment, whose policy lets the class through.
-    ``end_to_end`` is the API that serves ciphertext.
     """
 
     auth = request.auth
@@ -456,8 +451,7 @@ def authorize_agent_secrets_call(request, *, end_to_end=False):
             f"{request.method} is not supported here.",
         )
     if any(
-        name in request.GET or (end_to_end and name in request.headers)
-        for name in _DYNAMIC_PARAMETERS
+        name in request.GET or name in request.headers for name in _DYNAMIC_PARAMETERS
     ):
         refuse_agent_dynamic_secrets(request)
     if (
@@ -493,10 +487,6 @@ def authorize_agent_secrets_call(request, *, end_to_end=False):
             "exists in this organisation.",
         )
     call["environment"] = environment
-    if not end_to_end and not environment.app.sse_enabled:
-        raise AgentSecretsRefusal(
-            status.HTTP_409_CONFLICT, "sse_required", SSE_REQUIRED_MESSAGE
-        )
 
     decision = decide(auth["workflow"], environment, access_class)
     call["decision"] = decision
@@ -538,8 +528,7 @@ def authorize_agent_secrets_call(request, *, end_to_end=False):
             connectionName=connection.name,
             **{"class": access_class},
         )
-    if end_to_end:
-        _require_environment_key(auth["workflow"], environment, call)
+    _require_environment_key(auth["workflow"], environment, call)
     if access_class in ("create", "update") and _body_has_override(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
@@ -547,11 +536,7 @@ def authorize_agent_secrets_call(request, *, end_to_end=False):
             "agent_override_unsupported",
             "Personal overrides belong to members; an Agent cannot set one.",
         )
-    if (
-        end_to_end
-        and access_class in ("create", "update")
-        and _has_unknown_type(request)
-    ):
+    if access_class in ("create", "update") and _has_unknown_type(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
             status.HTTP_400_BAD_REQUEST,
@@ -560,11 +545,9 @@ def authorize_agent_secrets_call(request, *, end_to_end=False):
         )
     if access_class == "update" and _makes_config_of_a_secret(request, environment):
         _refuse_config_of_a_secret(call)
-    if access_class in ("create", "update") and (
-        not end_to_end or environment.app.sse_enabled
-    ):
+    if access_class in ("create", "update") and environment.app.sse_enabled:
         # The CLI checks the values it writes to an end-to-end encrypted app.
-        _check_written_values(request, auth["workflow"], environment, end_to_end, call)
+        _check_written_values(request, auth["workflow"], environment, call)
     auth["environment"] = environment
     auth["app"] = environment.app
 

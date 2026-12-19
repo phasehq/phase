@@ -164,7 +164,7 @@ def _workflow_editor(space):
         permissions={"Agents": ["read"], "AgentConnections": ["read"]},
         agent_permissions={
             "AgentWorkflows": ["read", "update"],
-            "AgentSessions": ["create", "read"],
+            "AgentRuntime": ["create"],
         },
     )
     _assign(space, member)

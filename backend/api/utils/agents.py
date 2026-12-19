@@ -37,10 +37,7 @@ from api.utils.crypto import (
     wrap_share_hex,
 )
 from api.utils.webauth import device_for_session
-from api.utils.service_accounts import (
-    generate_server_managed_sa_keys,
-    unwrap_server_managed_sa_keyring,
-)
+from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 from backend.quotas import PLAN_CONFIG, can_add_agent, can_add_agent_workflow
 
 
@@ -264,7 +261,7 @@ def agent_key_recipients(organisation, agent_ids=None, *, lock=False):
         .order_by("id")
     )
     if lock:
-        members = members.select_for_update(of=("self",))
+        members = members.select_for_update(of=("self",), no_key=True)
     members = {str(member.id): member for member in members}
     reach_every_agent = {
         member_id: member
@@ -334,7 +331,7 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
             continue
         decided.add(key)
         if not account_can_access_workflow(
-            token.created_by, token.workflow, "create", resource="AgentSessions"
+            token.created_by, token.workflow, "create", resource="AgentRuntime"
         ):
             unusable.add(key)
     retired = 0
@@ -447,32 +444,26 @@ def create_agent_with_default_workflow(
     organisation,
     name,
     harness_type,
+    identity_key,
     created_by=None,
     default_workflow_name="Default",
-    identity_key=None,
     server_wrapped_keyring=None,
     handlers=(),
 ):
-    """Without ``identity_key`` the server makes and holds the keyring."""
-
     if created_by is None:
         raise ValueError("Agent creator is required")
     # Locked so two Agents created at once are counted one after the other.
-    organisation = Organisation.objects.select_for_update().get(pk=organisation.pk)
+    organisation = Organisation.objects.select_for_update(no_key=True).get(
+        pk=organisation.pk
+    )
     if not can_add_agent(organisation):
         raise AgentPlanLimitReached(agent_limit_message(organisation))
-    server_wrapped_recovery = None
-    if identity_key is None:
-        identity_key, server_wrapped_keyring, server_wrapped_recovery = (
-            generate_server_managed_sa_keys()
-        )
     agent = Agent(
         organisation=organisation,
         name=name,
         harness_type=harness_type,
         identity_key=identity_key,
         server_wrapped_keyring=server_wrapped_keyring,
-        server_wrapped_recovery=server_wrapped_recovery,
         created_by=created_by,
     )
     agent.full_clean()

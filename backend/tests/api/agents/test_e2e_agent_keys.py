@@ -20,7 +20,6 @@ from api.models import (
     OrganisationMember,
     Role,
 )
-from api.utils.agents import create_agent_with_default_workflow
 from api.utils.crypto import ed25519_pk_to_kx
 from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 from api.views.members import PublicMemberDetailView
@@ -144,7 +143,6 @@ def test_a_new_agent_has_the_browsers_key_and_the_server_holds_no_copy(org):
     agent = Agent.objects.get(id=created["id"])
     assert agent.identity_key == keyring.public_key
     assert agent.server_wrapped_keyring is None
-    assert agent.server_wrapped_recovery is None
     assert created["identityKey"] == keyring.public_key
     assert created["serverSideKeyManagementEnabled"] is False
     copies = _copies(agent)
@@ -172,7 +170,6 @@ def test_a_server_copy_given_at_creation_is_kept_once_it_opens_to_the_key(org):
     assert unwrap_server_managed_sa_keyring(
         agent.server_wrapped_keyring, agent.identity_key
     ) == {"publicKey": keyring.public_key, "privateKey": keyring.private_key}
-    assert agent.server_wrapped_recovery is None
     assert _created_event(agent).new_values == {"server_side_key_management": True}
 
 
@@ -421,26 +418,13 @@ def test_creating_an_agent_locks_the_organisation_before_any_member(org):
         assert _create(org.developer).errors is None
 
     locks = [
-        query["sql"] for query in queries.captured_queries if "FOR UPDATE" in query["sql"]
+        query["sql"]
+        for query in queries.captured_queries
+        if "FOR UPDATE" in query["sql"] or "FOR NO KEY UPDATE" in query["sql"]
     ]
     assert locks, "createAgent takes no row locks"
     assert 'FROM "api_organisation"' in locks[0], locks[0]
     assert any('FROM "api_organisationmember"' in sql for sql in locks[1:])
-
-
-def test_the_helper_still_makes_a_server_held_key_when_given_none(org):
-    agent, _ = create_agent_with_default_workflow(
-        organisation=org.organisation,
-        name="Server managed",
-        harness_type=Agent.OTHER,
-        created_by=org.owner,
-    )
-
-    assert unwrap_server_managed_sa_keyring(
-        agent.server_wrapped_keyring, agent.identity_key
-    )["publicKey"] == agent.identity_key
-    assert agent.server_wrapped_recovery
-    assert not AgentHandler.objects.filter(agent=agent).exists()
 
 
 # --- Copies follow reach (R2) -------------------------------------------------
@@ -1169,7 +1153,6 @@ def test_an_owner_or_admin_turns_server_side_key_management_on(shared, role):
     assert unwrap_server_managed_sa_keyring(
         shared.agent.server_wrapped_keyring, shared.agent.identity_key
     )["privateKey"] == shared.keyring.private_key
-    assert shared.agent.server_wrapped_recovery is None
     assert _audited(shared.agent).count() == 1
     # The server can now mint, and members keep their copies.
     minted = MintAgentTokenMutation.mutate(
@@ -1335,7 +1318,7 @@ def test_no_type_lists_key_copies(shared):
 CUSTODY = """
 query($org: ID!) {
   agents(organisationId: $org) {
-    id keyRecipients { id identityKey } missingKeyCopies
+    id keyRecipients { id identityKey }
   }
 }
 """
@@ -1370,39 +1353,7 @@ def test_a_holder_who_may_share_the_key_is_told_who_should_hold_it(shared):
     assert _recipients(first) == _keys(
         shared.developer, shared.owner, shared.admin, promoted
     )
-    assert first["missingKeyCopies"] == 1
     assert _recipients(second) == _keys(shared.owner, shared.admin, promoted, shared.other)
-    assert second["missingKeyCopies"] == 2
-
-
-def test_no_copy_is_missing_once_the_holder_has_shared_the_key(shared):
-    promoted = add_member(shared.organisation, "promoted", managed_key="admin")
-    assert _custody(shared.owner)[str(shared.agent.id)]["missingKeyCopies"] == 1
-
-    assert (
-        _update_handlers(
-            shared.owner,
-            [
-                *_full_set(
-                    shared.agent,
-                    shared.keyring,
-                    shared.developer,
-                    shared.owner,
-                    shared.admin,
-                    promoted,
-                ),
-                *_full_set(
-                    shared.second, shared.second_keyring, shared.owner, shared.admin, promoted
-                ),
-            ],
-        ).errors
-        is None
-    )
-
-    assert {
-        agent_id: agent["missingKeyCopies"]
-        for agent_id, agent in _custody(shared.owner).items()
-    } == {str(shared.agent.id): 0, str(shared.second.id): 0}
 
 
 @pytest.mark.parametrize(
@@ -1413,8 +1364,12 @@ def test_no_copy_is_missing_once_the_holder_has_shared_the_key(shared):
             "agent_permissions": {"AgentMemberships": ACTIONS},
         },
         {"permissions": {"Agents": ACTIONS}, "agent_permissions": {}},
+        {
+            "permissions": {"Agents": ACTIONS},
+            "agent_permissions": {"AgentMemberships": ["create", "update", "delete"]},
+        },
     ],
-    ids=["cannot update the Agent", "cannot add members"],
+    ids=["cannot update the Agent", "cannot add members", "cannot read members"],
 )
 def test_a_holder_who_may_not_share_the_key_is_told_nothing(shared, permissions):
     holder = _holder(shared, "holder", permissions)
@@ -1423,7 +1378,6 @@ def test_a_holder_who_may_not_share_the_key_is_told_nothing(shared, permissions)
     listed = _custody(holder)[str(shared.agent.id)]
 
     assert listed["keyRecipients"] == []
-    assert listed["missingKeyCopies"] == 0
 
 
 def test_a_member_who_holds_no_copy_is_told_nothing(shared):
@@ -1431,7 +1385,6 @@ def test_a_member_who_holds_no_copy_is_told_nothing(shared):
 
     for listed in _custody(newcomer).values():
         assert listed["keyRecipients"] == []
-        assert listed["missingKeyCopies"] == 0
 
 
 def test_telling_who_should_hold_keys_takes_no_more_queries_for_more_agents(shared):
@@ -1451,7 +1404,5 @@ def test_telling_who_should_hold_keys_takes_no_more_queries_for_more_agents(shar
     agents, grown = listed()
 
     assert len(agents) == 5
-    assert {agent_id: agent["missingKeyCopies"] for agent_id, agent in agents.items()} == {
-        agent_id: 6 if agent_id == str(shared.agent.id) else 3 for agent_id in agents
-    }
+    assert all(agent["keyRecipients"] for agent in agents.values())
     assert grown == baseline

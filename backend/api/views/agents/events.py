@@ -195,13 +195,13 @@ def _may_still_run(account, workflow):
     ]
     if not deleted:
         return account_can_access_workflow(
-            account, workflow, "create", resource="AgentSessions"
+            account, workflow, "create", resource="AgentRuntime"
         )
     if (
         account is None
         or account.deleted_at is not None
         or str(account.organisation_id) != str(workflow.organisation_id)
-        or not role_has_permission(account.role, "create", "AgentSessions")
+        or not role_has_permission(account.role, "create", "AgentRuntime")
     ):
         return False
     if role_has_global_access(account.role):

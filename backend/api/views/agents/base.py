@@ -247,7 +247,7 @@ def require_caller_access(caller):
         or workflow.deleted_at is not None
     ):
         raise _access_revoked("The Agent or its Workflow is no longer active.")
-    require_workflow_permission(caller, "create", "AgentSessions")
+    require_workflow_permission(caller, "create", "AgentRuntime")
 
 
 def _read_caller(

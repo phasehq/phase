@@ -23,6 +23,8 @@ from api.views.agents.base import AgentRuntimeError
 from api.views.agents.events import validate_event_batch
 from backend.schema import schema
 
+from ..agent_keys import server_held_keys
+
 
 _ACTIONS = ["create", "read", "update", "delete"]
 
@@ -43,7 +45,7 @@ def runtime(db):
             },
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
             },
         },
     )
@@ -58,6 +60,7 @@ def runtime(db):
         name="Events Agent",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(

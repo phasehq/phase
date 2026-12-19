@@ -582,20 +582,19 @@ def test_injections_compile_to_the_wire_list():
 def test_a_definition_compiles_to_the_shape_of_a_packaged_service():
     service = compile_service(validate_definition(_definition()))
 
-    # A custom Connection has no secret guard, and holds its own value rather
-    # than reading a stored credential.
-    manifest_only = {"secret_guard", "credential_fields"}
+    # A custom Connection has no secret guard, holds its own value rather
+    # than reading a stored credential, and lists its injections.
+    manifest_only = {"secret_guard", "credential_fields", "injection"}
     for packaged in get_config_registry().services.values():
         assert set(packaged) - manifest_only <= set(service)
     assert service["service_type"] == "http"
     assert service["protocol"] == "http"
     assert service["host_rules_mode"] == "required_endpoint"
-    assert service["on_refresh"] == "none"
-    assert service["injection"] == service["injections"][0]
+    assert "injection" not in service
     assert service["fields"] == {
-        "token": {"class": "secret", "delivery": "decoy"},
-        "password": {"class": "secret", "delivery": "decoy"},
-        "username": {"class": "identifier", "delivery": "real"},
+        "token": {"class": "secret"},
+        "password": {"class": "secret"},
+        "username": {"class": "identifier"},
     }
     assert service["identifier_values"] == {"username": "alice"}
     assert service["environment_bindings"] == [
@@ -608,7 +607,6 @@ def test_a_definition_compiles_to_the_shape_of_a_packaged_service():
             "system_managed": True,
         }
     ]
-    assert service["required_features"] == ["injection_list", "when_absent"]
     assert "{{ username }}" in service["context_template"]
     assert "api.example.com:443/v1/*" in service["context_template"]
 

@@ -1,9 +1,9 @@
 """An Agent reads and writes an app with server-side encryption through the
 end-to-end secrets API, as it does any other app. The server seals each
 environment's seed and salt to the Agent from its own copy when access is
-given, and makes a copy an older grant lacks when the Agent lists or uses its
-access. Writes are checked as on the plaintext API, against the values the
-server opens with its own key."""
+given, and makes any copy the Agent lacks, such as one of an environment
+restored to a grant, when the Agent lists or uses its access. Writes are
+checked against the values the server opens with its own key."""
 
 from datetime import timedelta
 
@@ -20,6 +20,7 @@ from api.models import (
     ServerEnvironmentKey,
 )
 from api.utils.agent_access import end_lapsed_access
+from api.utils.secrets import get_environment_keys
 from api.utils.crypto import (
     blake2b_digest,
     decrypt_asymmetric,
@@ -64,10 +65,6 @@ def _url(app, environment_name):
     """The end-to-end secrets API, as the CLI calls it."""
 
     return f"/secrets/?app_id={app.id}&env={environment_name}"
-
-
-def _plain_url(app, environment_name):
-    return f"/v1/secrets/?app_id={app.id}&env={environment_name}"
 
 
 def _held(agent):
@@ -294,7 +291,7 @@ def test_a_workflow_that_cannot_read_is_not_sent_the_seed(lab):
 
 
 @pytest.mark.django_db
-def test_a_grant_made_before_the_server_made_copies_gets_them_when_listed(lab):
+def test_a_grant_without_copies_gets_them_when_listed(lab):
     grant_app(lab, app_connection(lab, [lab.dev, lab.staging]))
     assert _held(lab.agent) == []
 
@@ -378,17 +375,16 @@ def test_an_agent_reads_and_writes_ciphertext_the_server_can_open(lab):
         == "first-value"
     )
     assert written.status_code == 200, written.content
-    # The plaintext API, and so every server-side reader, opens what it wrote.
-    plain = client.get(_plain_url(lab.app, "Development"))
-    assert plain.status_code == 200, plain.content
-    assert {secret["key"]: secret["value"] for secret in plain.json()} == {
-        "EXISTING": "first-value",
-        "WRITTEN": "second-value",
-    }
+    # Every server-side reader opens what it wrote.
+    public_key, private_key = get_environment_keys(lab.dev.id)
+    assert sorted(
+        decrypt_asymmetric(secret.value, private_key, public_key)
+        for secret in Secret.objects.filter(environment=lab.dev)
+    ) == ["first-value", "second-value"]
 
 
 @pytest.mark.django_db
-def test_a_grant_made_before_the_server_made_copies_gets_one_when_used(lab):
+def test_a_grant_without_a_copy_gets_one_when_used(lab):
     grant_app(lab, app_connection(lab, [lab.dev]))
 
     response = token_client(lab).get(_url(lab.app, "Development"))
@@ -407,7 +403,7 @@ def test_no_copy_is_made_for_a_call_the_grant_refuses(lab):
     assert _held(lab.agent) == []
 
 
-# --- Writes are checked as on the plaintext API -----------------------------------
+# --- Writes are checked against the values the server opens -------------------------
 
 
 @pytest.fixture
@@ -422,18 +418,6 @@ def writer(lab):
 
 def _references(count):
     return " ".join(f"${{KEY_{index}}}" for index in range(count))
-
-
-def _both_apis(lab, method, entry, plain_entry):
-    """The same write to the end-to-end API and to the plaintext one."""
-
-    sealed = getattr(lab.client, method)(
-        _url(lab.app, "Development"), {"secrets": [entry]}, format="json"
-    )
-    plain = getattr(lab.client, method)(
-        _plain_url(lab.app, "Development"), {"secrets": [plain_entry]}, format="json"
-    )
-    return sealed, plain
 
 
 def _events(lab, reason):
@@ -454,22 +438,19 @@ def _events(lab, reason):
     ],
     ids=["too many references", "unreadable environment", "through another secret"],
 )
-def test_a_value_is_refused_with_the_plaintext_apis_code_and_message(
-    writer, value, status, code
-):
+def test_a_value_is_refused_with_its_code_and_message(writer, value, status, code):
     put_secret(writer.dev, "HOP", "${Production.SHARED}")
     count = Secret.objects.filter(environment=writer.dev).count()
 
-    sealed, plain = _both_apis(
-        writer,
-        "post",
-        sealed_secret(writer.dev, "NEW", value),
-        {"key": "NEW", "value": value},
+    response = writer.client.post(
+        _url(writer.app, "Development"),
+        {"secrets": [sealed_secret(writer.dev, "NEW", value)]},
+        format="json",
     )
 
-    assert refusal(sealed, status, code) == refusal(plain, status, code)
+    refusal(response, status, code)
     assert Secret.objects.filter(environment=writer.dev).count() == count
-    assert len(_events(writer, code)) == 2
+    assert len(_events(writer, code)) == 1
 
 
 @pytest.mark.django_db
@@ -504,8 +485,8 @@ def _rename(environment, key):
 
 
 MOVES = {
-    "to another path": lambda lab: ({"path": "/moved"}, {"path": "/moved"}),
-    "to another name": lambda lab: (_rename(lab.dev, "RENAMED"), {"key": "RENAMED"}),
+    "to another path": lambda lab: {"path": "/moved"},
+    "to another name": lambda lab: _rename(lab.dev, "RENAMED"),
 }
 
 
@@ -513,18 +494,14 @@ MOVES = {
 @pytest.mark.parametrize("move", MOVES.values(), ids=MOVES)
 def test_moving_a_value_that_refers_out_of_reach_is_refused(writer, move):
     stored = put_secret(writer.dev, "HOP", "${Production.SHARED}")
-    sealed_change, plain_change = move(writer)
 
-    sealed, plain = _both_apis(
-        writer,
-        "put",
-        {"id": str(stored.id), **sealed_change},
-        {"id": str(stored.id), **plain_change},
+    response = writer.client.put(
+        _url(writer.app, "Development"),
+        {"secrets": [{"id": str(stored.id), **move(writer)}]},
+        format="json",
     )
 
-    assert refusal(sealed, 403, "agent_reference_not_readable") == refusal(
-        plain, 403, "agent_reference_not_readable"
-    )
+    refusal(response, 403, "agent_reference_not_readable")
     stored.refresh_from_db()
     assert (stored.path, stored.version) == ("/", 1)
 

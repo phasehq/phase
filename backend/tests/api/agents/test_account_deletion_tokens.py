@@ -20,11 +20,11 @@ from backend.graphene.agents.mutations import MintAgentTokenMutation
 from backend.graphene.mutations.account import DeleteAccountMutation
 
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
-    secrets_url,
 )
 from .custom_connections import generation, graphql, info
 
@@ -85,7 +85,7 @@ def test_deleting_an_account_keeps_its_agent_tokens_retired_and_named_in_the_sec
     put_secret(lab.dev, "DATABASE_URL", "postgres://dev")
     grant_app(lab, app_connection(lab, [lab.dev]))
     token, client, _ = _mint(lab, "deploy")
-    url = secrets_url(lab.app, "Development")
+    url = agent_secrets_url(lab.app, "Development")
     assert client.get(url).status_code == 200
     event = SecretEvent.objects.get(environment=lab.dev, agent_token=token)
     _activity(lab, token)
@@ -141,7 +141,7 @@ def test_a_token_without_a_creator_never_authenticates(lab):
     put_secret(lab.dev, "DATABASE_URL", "postgres://dev")
     grant_app(lab, app_connection(lab, [lab.dev]))
     token, client, authorization = _mint(lab, "laptop")
-    url = secrets_url(lab.app, "Development")
+    url = agent_secrets_url(lab.app, "Development")
     assert client.get(url).status_code == 200
 
     AgentToken.objects.filter(pk=token.pk).update(created_by=None)

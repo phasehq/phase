@@ -833,7 +833,7 @@ def test_an_agent_fetch_is_logged_per_secret_with_its_agent_workflow_and_token()
     ):
         secret_filter.return_value.prefetch_related.return_value = secrets
         serializer.return_value.data = []
-        response = PublicSecretsView.as_view()(request)
+        response = E2EESecretsView.as_view()(request)
 
     assert response.status_code == status.HTTP_200_OK
     log_per_secret.assert_called_once_with(

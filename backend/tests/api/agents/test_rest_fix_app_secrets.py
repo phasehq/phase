@@ -11,12 +11,13 @@ from api.utils.secrets import compute_key_digest, get_environment_keys
 
 from .app_secrets import (
     SERVER_KEYPAIR,
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
     refusal,
-    secrets_url,
+    sealed_entries,
     sse_app,
     token_client,
 )
@@ -42,14 +43,22 @@ def writer(lab, monkeypatch):
     grant_app(lab, app_connection(lab, [lab.dev], policy=ALLOW_ALL))
     grant_app(lab, app_connection(lab, [lab.staging]))
     lab.client = token_client(lab)
-    lab.url = secrets_url(lab.app, "Development")
+    lab.url = agent_secrets_url(lab.app, "Development")
     return lab
 
 
-def _post(lab, value, key="NEW"):
-    return lab.client.post(
-        lab.url, {"secrets": [{"key": key, "value": value}]}, format="json"
+def _created(key, value):
+    return {"key": key, "value": value, "comment": "", "path": "/"}
+
+
+def _write(lab, method, *entries):
+    return getattr(lab.client, method)(
+        lab.url, {"secrets": sealed_entries(lab.dev, *entries)}, format="json"
     )
+
+
+def _post(lab, value, key="NEW"):
+    return _write(lab, "post", _created(key, value))
 
 
 def _synced(environment, path="/"):
@@ -101,14 +110,12 @@ def test_a_reference_that_leads_out_of_reach_is_refused(writer, chain, method):
     existing = put_secret(writer.dev, "EXISTING", "before")
     count = _keys(writer.dev)
     body = (
-        {"key": "CHAINED", "value": "${Staging.VIA}"}
+        _created("CHAINED", "${Staging.VIA}")
         if method == "post"
         else {"id": str(existing.id), "value": "${Staging.VIA}"}
     )
 
-    response = getattr(writer.client, method)(
-        writer.url, {"secrets": [body]}, format="json"
-    )
+    response = _write(writer, method, body)
 
     assert set(refusal(response, 403, REFUSED)) == {"error", "code"}
     assert _keys(writer.dev) == count
@@ -176,9 +183,7 @@ CHANGES = {"move": {"path": "/synced"}, "rename": {"key": "RENAMED"}}
 
 
 def _change(lab, secret, **members):
-    return lab.client.put(
-        lab.url, {"secrets": [{"id": str(secret.id), **members}]}, format="json"
-    )
+    return _write(lab, "put", {"id": str(secret.id), **members})
 
 
 def _key_digest(secret):
@@ -275,15 +280,11 @@ def test_one_refused_change_refuses_the_whole_update(writer, change, plain_chang
     refused = put_secret(writer.dev, "OLD", "${Production.SHARED}", path="/unsynced")
     plain = put_secret(writer.dev, "PLAIN", "before", path="/unsynced")
 
-    response = writer.client.put(
-        writer.url,
-        {
-            "secrets": [
-                {"id": str(plain.id), **plain_change},
-                {"id": str(refused.id), **CHANGES[change]},
-            ]
-        },
-        format="json",
+    response = _write(
+        writer,
+        "put",
+        {"id": str(plain.id), **plain_change},
+        {"id": str(refused.id), **CHANGES[change]},
     )
 
     refusal(response, 403, REFUSED)
@@ -313,8 +314,7 @@ def test_a_value_the_workflow_can_read_to_its_end_is_moved_or_renamed(
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "members",
-    # Keys are stored upper-cased, so "old" names the stored key.
-    [{"comment": "x"}, {"path": "/unsynced"}, {"path": "unsynced/"}, {"key": "old"}],
+    [{"comment": "x"}, {"path": "/unsynced"}, {"path": "unsynced/"}, {"key": "OLD"}],
 )
 def test_an_update_that_moves_nothing_leaves_a_stored_reference_alone(writer, members):
     secret = put_secret(writer.dev, "OLD", "${Production.SHARED}", path="/unsynced")
@@ -328,9 +328,5 @@ def test_an_update_that_moves_nothing_leaves_a_stored_reference_alone(writer, me
 @pytest.mark.django_db
 def test_an_update_of_an_unknown_or_malformed_id_is_answered_by_the_view(writer):
     for identifier in ("00000000-0000-0000-0000-000000000000", "not-an-id", 7, None):
-        response = writer.client.put(
-            writer.url,
-            {"secrets": [{"id": identifier, "path": "/synced"}]},
-            format="json",
-        )
+        response = _write(writer, "put", {"id": identifier, "path": "/synced"})
         assert response.status_code == 404, response.content

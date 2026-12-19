@@ -8,7 +8,6 @@ from api.utils.agent_config import REGISTRY
 from api.utils.agent_config.registry import host_rules_overlap
 
 from ..custom_connections import (
-    CLIENT,
     bearer_definition,
     custom_connection,
     fetch_config,
@@ -22,9 +21,6 @@ from ..custom_connections import (
 from ..provider_rules import expected_wire
 
 
-WITHOUT_PROVIDER_RULES = [
-    feature for feature in CLIENT["features"] if feature != "provider_rules"
-]
 
 
 def _exact(value, **members):
@@ -249,21 +245,3 @@ def test_a_packaged_connections_rules_are_unchanged_beside_a_custom_one(space):
         "paths": expected_wire("github")["secretGuard"]["paths"]
     }
 
-
-def test_a_client_that_cannot_apply_a_guard_is_not_sent_the_guarded_custom_connection(
-    space,
-):
-    _custom(space, "other", [_exact("api.example.com", port=443)])
-    old_client = member_client(space)
-    served = fetch_config(old_client, space.workflow, features=WITHOUT_PROVIDER_RULES)
-    assert set(_by_name(served)) == {"other"}
-
-    _custom(space, "exact", [_exact("api.github.com", port=443)])
-
-    refusal = runtime_post(old_client, expect=400)["error"]
-    assert refusal["code"] == "client_capability_mismatch"
-    assert refusal["details"]["missingFeatures"] == ["provider_rules"]
-    assert set(_by_name(fetch_config(member_client(space), space.workflow))) == {
-        "other",
-        "exact",
-    }

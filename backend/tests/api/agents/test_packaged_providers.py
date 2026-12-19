@@ -245,7 +245,7 @@ def test_the_definition_loads_and_uses_the_providers_own_credential(provider):
         provider,
         [provider],
     )
-    assert (service["protocol"], service["proxy_only"]) == ("http", False)
+    assert service["protocol"] == "http"
     # The provider's public API hosts.
     assert service["hosts"] == expected["hosts"]
     assert service["host_rules_mode"] == expected["mode"]
@@ -257,7 +257,7 @@ def test_the_definition_loads_and_uses_the_providers_own_credential(provider):
         "when_absent": "attach",
         **({"value_formats": expected["formats"]} if "formats" in expected else {}),
     }
-    assert service["fields"]["token"] == {"class": "secret", "delivery": "decoy"}
+    assert service["fields"]["token"] == {"class": "secret"}
     assert set(service["decoy_format"]) == {"token"}
     assert [
         binding["name"]
@@ -319,7 +319,6 @@ def test_a_provider_connection_reaches_the_proxy(space, provider):
             "protocol",
             "hosts",
             "injection",
-            "onRefresh",
             "identifiers",
             "decoyMaterial",
             "agentEnv",
@@ -338,7 +337,6 @@ def test_a_provider_connection_reaches_the_proxy(space, provider):
         "protocol": "http",
         "hosts": expected["hosts"],
         "injection": _injection(provider),
-        "onRefresh": "none",
         "identifiers": expected.get("identifiers", {}),
         "decoyMaterial": {"token": decoy},
         # Every variable the provider's own tools read holds the decoy.
@@ -516,45 +514,6 @@ def test_only_the_github_connection_carries_other_value_formats(space):
             if "valueFormats" in injection
         ] == ["github"]
         assert "valueFormats" not in payload
-
-
-# Attaching when a request carries no credential
-
-
-def test_a_client_that_cannot_attach_is_not_sent_these_connections(space):
-    connection = live_packaged_connection(
-        space, "github", PROVIDERS["github"]["material"]
-    )
-    client = member_client(space)
-    # Started before the Connection was granted, by a client that would block
-    # a request carrying no credential instead of attaching to it.
-    assert fetch_config(client, space.workflow, features=[])["connections"] == []
-    grant(space, connection)
-
-    # Its refresh is refused as a start is.
-    refusal = runtime_post(client, expect=400)
-    assert refusal == fetch_config(
-        member_client(space), space.workflow, features=[], expect=400
-    )
-    assert "live-" not in str(refusal)
-    assert refusal["error"]["code"] == "client_capability_mismatch"
-    # GitHub's secret guard comes from its manifest as well.
-    assert refusal["error"]["details"]["missingFeatures"] == [
-        "provider_rules",
-        "when_absent",
-    ]
-    without_action = fetch_config(
-        member_client(space),
-        space.workflow,
-        actions=["aws_sigv4", "pg_handshake"],
-        expect=400,
-    )
-    assert without_action["error"]["details"]["missingInjectionActions"] == [
-        "set_header"
-    ]
-    assert _only(fetch_config(member_client(space), space.workflow))[
-        "injection"
-    ] == _injection("github")
 
 
 # Hosts that come from the credential

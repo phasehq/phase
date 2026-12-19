@@ -157,6 +157,17 @@ def new_agent_keys(member, *, server=True, keyring=None):
     }
 
 
+def server_held_keys():
+    """The key arguments of ``create_agent_with_default_workflow`` for a
+    keyring made here that the server also holds, so it can mint tokens."""
+
+    keyring = new_keyring()
+    return {
+        "identity_key": keyring.public_key,
+        "server_wrapped_keyring": wrap_for_server(keyring),
+    }
+
+
 def new_agent_variables(member, *, keyring=None):
     """``new_agent_keys`` as the variables of a ``createAgent`` document."""
 
@@ -300,7 +311,7 @@ AGENT_ROLE = {
     "app_permissions": {"Secrets": ACTIONS},
     "agent_permissions": {
         "AgentWorkflows": ACTIONS,
-        "AgentSessions": ACTIONS,
+        "AgentRuntime": ["create"],
         "AgentTokens": ACTIONS,
         "AgentMemberships": ACTIONS,
     },

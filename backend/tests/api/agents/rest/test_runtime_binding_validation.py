@@ -116,12 +116,13 @@ def test_required_credential_values_cannot_be_empty(empty_value, monkeypatch):
 
 
 def _client(**overrides):
+    """A client as the runtime views read it, after the camelCase parser."""
+
     client = {
         "name": "phase-cli",
-        "supportedSchemaVersions": [1],
+        "supported_schema_versions": [1],
         "protocols": ["http", "postgres"],
-        "injectionActions": ["aws_sigv4", "pg_handshake", "set_header"],
-        "features": ["provider_rules"],
+        "injection_actions": ["aws_sigv4", "pg_handshake", "set_header"],
     }
     client.update(overrides)
     return client
@@ -138,7 +139,7 @@ def _aws_grant():
     )
 
 
-def test_a_client_that_predates_source_negotiation_is_still_accepted():
+def test_the_packaged_binding_sources_are_accepted():
     """Every shipped binding source is in the schema-1 baseline."""
 
     negotiate_client(_client(), [_aws_grant(), _binding(
@@ -172,53 +173,11 @@ def test_a_source_added_after_schema_1_is_refused():
     assert failure.value.details["missingInjectionActions"] == []
 
 
-def test_a_client_that_advertises_the_new_source_is_accepted():
-    grant = _aws_grant()
-    grant["service"]["environment_bindings"].append(
-        {
-            "name": "PHASE_PROXY_URL",
-            "action": "set",
-            "source": "proxy",
-            "sensitive": False,
-            "system_managed": True,
-        }
-    )
-
-    negotiate_client(
-        _client(
-            environmentBindingSources=[
-                "connection_config",
-                "decoy",
-                "identifier",
-                "proxy",
-                "runtime",
-            ]
-        ),
-        [grant],
-    )
-
-
-def test_an_explicit_source_list_is_taken_at_face_value():
-    """Advertising narrowly is honoured, not silently widened to the baseline."""
-
-    with pytest.raises(AgentRuntimeError) as failure:
-        negotiate_client(
-            _client(environmentBindingSources=["identifier"]), [_aws_grant()]
-        )
-
-    assert failure.value.details["missingEnvironmentBindingSources"] == [
-        "connection_config",
-        "decoy",
-        "runtime",
-    ]
-
-
 @pytest.mark.parametrize(
     "field, value",
     [
         ("protocols", "http"),
-        ("injectionActions", [{"action": "aws_sigv4"}]),
-        ("environmentBindingSources", "decoy"),
+        ("injection_actions", [{"action": "aws_sigv4"}]),
     ],
 )
 def test_client_capabilities_must_be_lists_of_strings(field, value):

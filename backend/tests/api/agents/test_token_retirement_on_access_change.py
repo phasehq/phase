@@ -38,7 +38,7 @@ AGENT_PERMISSIONS = {
     "agent_permissions": {
         "AgentWorkflows": ["create", "read", "update", "delete"],
         "AgentTokens": ["create", "read", "delete"],
-        "AgentSessions": ["create", "read", "delete"],
+        "AgentRuntime": ["create"],
     },
 }
 
@@ -295,7 +295,7 @@ def test_a_role_that_loses_the_permission_retires_its_holders_tokens(setup):
         **AGENT_PERMISSIONS,
         "agent_permissions": {
             **AGENT_PERMISSIONS["agent_permissions"],
-            "AgentSessions": ["read"],
+            "AgentRuntime": [],
         },
     }
     role.save()
@@ -312,9 +312,8 @@ def test_a_role_that_loses_the_permission_retires_its_holders_tokens(setup):
 
 
 @pytest.mark.django_db
-@ROLE_UPDATES
 def test_a_role_update_that_leaves_out_agent_permissions_keeps_them_and_the_token(
-    setup, update_role
+    setup,
 ):
     AssignAgentMemberMutation.mutate(
         None,
@@ -326,7 +325,7 @@ def test_a_role_update_that_leaves_out_agent_permissions_keeps_them_and_the_toke
     )
     minted = _mint(setup.developer, setup.agent, setup.workflow)
 
-    update_role(
+    _update_role_over_rest(
         setup.owner,
         setup.developer_role,
         {

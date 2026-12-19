@@ -22,11 +22,11 @@ from backend.graphene.agents.queries import resolve_app_agent_access
 from backend.graphene.agents.types import AgentEventType
 
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     member,
-    secrets_url,
     token_client,
 )
 from .custom_connections import agent_client, approve, ask, filed, for_workflow, graphql, info
@@ -99,7 +99,7 @@ def scene(lab):
     for name in ("Development", "Staging"):
         # A write asks under the default rules, and so leaves an Agent event.
         asked = token.post(
-            secrets_url(lab.app, name),
+            agent_secrets_url(lab.app, name),
             {"secrets": [{"key": "NEW", "value": "v"}]},
             format="json",
         )

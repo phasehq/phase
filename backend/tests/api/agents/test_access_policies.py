@@ -579,47 +579,6 @@ def test_a_custom_connection_on_a_guarded_services_host_shows_the_secret_guard(s
     assert listed[str(space.connection.id)]["managedPolicies"] == []
 
 
-# Clients that do not enforce policies
-
-
-def test_a_restricted_connection_is_not_sent_to_a_client_without_the_feature(space):
-    """A refresh is checked as a start is, so the secret of a Connection that
-    gained rules stops reaching a client that cannot enforce them."""
-
-    old = member_client(space)
-    assert _only(fetch_config(old, space.workflow))["policy"] == unrestricted_policy()
-
-    _set_policy(space, {"version": 1, "rules": [{"class": "read", "effect": "allow"}]})
-    # A policy that cannot stop a call needs no enforcement.
-    assert _only(runtime_post(old))["serviceType"] == "http"
-
-    for policy in (ASK_DELETES, BLOCK_DELETES, {"version": 1, "default": "ask"}):
-        _set_policy(space, policy)
-        refusal = runtime_post(old, expect=400)["error"]
-        assert refusal["code"] == "client_capability_mismatch"
-        assert refusal["details"]["missingFeatures"] == ["access_policy"]
-        assert "secretMaterial" not in str(refusal)
-        assert "GitHub" not in runtime_post(old, "context")["markdown"]
-        assert _only(runtime_post(space.client))["policy"]["rules"] == (
-            policy.get("rules", [])
-        )
-    assert "GitHub" in runtime_post(space.client, "context")["markdown"]
-
-
-def test_a_client_without_the_feature_cannot_start_on_a_restricted_connection(space):
-    _set_policy(space, BLOCK_DELETES)
-
-    refusal = fetch_config(member_client(space), space.workflow, expect=400)
-
-    assert refusal["error"]["code"] == "client_capability_mismatch"
-    assert refusal["error"]["details"]["missingFeatures"] == ["access_policy"]
-    # The secret guard alone needs no feature.
-    _set_policy(space, None)
-    assert _only(fetch_config(member_client(space), space.workflow))["policy"][
-        "managed"
-    ] == [SECRET_GUARD]
-
-
 # The secret guard
 
 
@@ -897,27 +856,6 @@ def test_an_allow_a_block_rule_covers_is_refused(space):
         action=_allow_action(space, {"match": {"methods": ["POST"], "path": "/v1/refunds"}}),
     ).status_code == 201
     assert AgentRequest.objects.filter(workflow=space.workflow).count() == 1
-
-
-def test_an_approval_is_judged_on_the_rules_the_console_can_read(space):
-    _set_policy(space, ASK_DELETES)
-    agent_request = filed(ask(space.client, action=_allow_action(space)))
-    # A rule by AWS action stored before such rules were dropped.
-    by_action = {"operation": "ec2:TerminateInstances", "effect": "ask"}
-    AgentConnection.objects.filter(id=space.connection.id).update(
-        policy={"version": 1, "default": "block", "rules": [by_action]}
-    )
-
-    # Only the default of block is left to judge by, so the allow cannot help.
-    with pytest.raises(GraphQLError, match="never changes a block"):
-        approve(space, agent_request)
-
-    rules = [by_action, *ASK_DELETES["rules"]]
-    AgentConnection.objects.filter(id=space.connection.id).update(
-        policy={"version": 1, "default": "block", "rules": rules}
-    )
-    agent_request.refresh_from_db()
-    assert approve(space, agent_request).runtime_action == "retry"
 
 
 def test_an_allow_is_refused_at_approval_when_the_policy_now_blocks_it(space):

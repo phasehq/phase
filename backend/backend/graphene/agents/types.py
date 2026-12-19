@@ -316,6 +316,7 @@ def _key_custody(agent, info):
     if (
         member is None
         or not role_has_permission(member.role, "create", "AgentMemberships")
+        or not role_has_permission(member.role, "read", "AgentMemberships")
         or not role_has_permission(member.role, "update", "Agents")
     ):
         return None
@@ -359,7 +360,6 @@ class AgentType(DjangoObjectType):
     key_recipients = graphene.List(
         graphene.NonNull(AgentKeyRecipientType), required=True
     )
-    missing_key_copies = graphene.Int(required=True)
 
     class Meta:
         model = Agent
@@ -476,13 +476,6 @@ class AgentType(DjangoObjectType):
             AgentKeyRecipientType(id=member.id, identity_key=member.identity_key)
             for member in recipients.values()
         ]
-
-    def resolve_missing_key_copies(self, info):
-        custody = _key_custody(self, info)
-        if custody is None:
-            return 0
-        recipients, held_by = custody
-        return len(set(recipients) - held_by)
 
 
 class AgentConnectionAppType(graphene.ObjectType):
@@ -850,7 +843,6 @@ class AgentRequestType(DjangoObjectType):
     # The typed action as requested and, once approved, as applied.
     action = GenericScalar()
     applied_action = GenericScalar()
-    approval = GenericScalar()
     # The requested action set against its target as it is now.
     action_review = GenericScalar()
     # How long the access this request ends in was asked to last. Null for a
@@ -922,9 +914,6 @@ class AgentRequestType(DjangoObjectType):
 
     def resolve_applied_action(self, info):
         return _viewer_action(self, self.applied_action, info)
-
-    def resolve_approval(self, info):
-        return self.approval or None
 
     def resolve_access(self, info):
         return applied_access(self.applied_action)

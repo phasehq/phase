@@ -3,6 +3,7 @@ lease revocation, and the DeleteAccountMutation execution order."""
 
 import pytest
 from unittest.mock import MagicMock, patch, ANY
+from django.db.models import Q
 from graphql import GraphQLError
 
 
@@ -302,6 +303,7 @@ class TestDeleteAccountMutation:
             self._mutate(_make_info(user))
         user.delete.assert_not_called()
 
+    @patch("backend.graphene.mutations.account.Agent")
     @patch("backend.graphene.mutations.account.AgentMembership")
     @patch("backend.graphene.mutations.account.AgentToken")
     @patch("api.emails.send_account_deleted_email")
@@ -314,6 +316,7 @@ class TestDeleteAccountMutation:
         mock_email,
         mock_agent_token,
         mock_agent_membership,
+        mock_agent,
         mock_blockers,
         mock_fresh,
         mock_transaction,
@@ -357,9 +360,13 @@ class TestDeleteAccountMutation:
         )
         assert mock_nap.objects.filter.return_value.update.call_count == 2
         # Locked before the members, as an Agent key refresh locks them.
+        mock_agent.objects.select_for_update.return_value.filter.assert_called_once_with(
+            created_by_id__in=["member-1"]
+        )
         locked = mock_agent_membership.objects.select_for_update.return_value
         locked.filter.assert_called_once_with(
-            member_id__in=["member-1"], deleted_at__isnull=True
+            Q(member_id__in=["member-1"], deleted_at__isnull=True)
+            | Q(assigned_by_id__in=["member-1"])
         )
         membership.retire_agent_access.assert_called_once_with()
         mock_agent_token.objects.filter.assert_called_once_with(

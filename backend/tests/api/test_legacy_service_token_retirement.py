@@ -14,7 +14,7 @@ from rest_framework.test import APIRequestFactory
 
 from api.auth import PhaseTokenAuthentication, ServiceAccountUser
 from api.models import Environment, EnvironmentKey, SecretEvent, ServiceAccountToken, ServiceToken, UserToken
-from api.utils.rest import get_service_account_token, token_is_expired_or_deleted
+from api.utils.rest import get_live_token, get_service_account_token
 from backend.graphene.types import LegacyServiceTokenActorType
 from backend.schema import schema
 
@@ -68,7 +68,7 @@ def test_retired_token_lookup_cannot_load_legacy_or_current_rows():
         ServiceAccountToken, "objects"
     ) as current:
         assert get_service_account_token("Bearer Service retained-token") is None
-        assert token_is_expired_or_deleted("Bearer Service retained-token") is True
+        assert get_live_token("Bearer Service retained-token") is None
     assert not legacy.mock_calls
     assert not current.mock_calls
 

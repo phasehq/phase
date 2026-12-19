@@ -220,10 +220,6 @@ def _server_copy(connection):
     ).first()
 
 
-def server_readable(connection):
-    return _server_copy(connection) is not None
-
-
 def _open_server_wrapped_key(wrapped_key):
     server_public_key, server_private_key = get_server_keypair()
     private_key = _open(
@@ -271,20 +267,19 @@ def _set_value(connection, sealed_value, definition, member, *, private_key=None
     ciphertext = _ciphertext(sealed_value, "sealedValue", MAX_SEALED_VALUE_LENGTH)
     if not connection.encryption_public_key:
         raise SealedValueError("This Connection has no encryption key")
-    if private_key is None and server_readable(connection):
+    if private_key is None:
         private_key = _connection_private_key(connection)
-    if private_key is not None:
-        fields = _read_sealed_value(
-            ciphertext, private_key, connection.encryption_public_key, definition
-        )
-        # Checked on write only, so a value stored before still releases.
-        for name, value in fields.items():
-            if _UNSENDABLE.search(value):
-                raise SealedValueError(
-                    f"Secret field {name} must not contain line breaks or control "
-                    "characters"
-                )
-        _refuse_agent_visible_secrets(fields, definition)
+    fields = _read_sealed_value(
+        ciphertext, private_key, connection.encryption_public_key, definition
+    )
+    # Checked on write only, so a value stored before still releases.
+    for name, value in fields.items():
+        if _UNSENDABLE.search(value):
+            raise SealedValueError(
+                f"Secret field {name} must not contain line breaks or control "
+                "characters"
+            )
+    _refuse_agent_visible_secrets(fields, definition)
     connection.sealed_value = ciphertext
     connection.value_revision += 1
     connection.value_updated_at = timezone.now()

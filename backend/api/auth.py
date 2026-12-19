@@ -426,7 +426,7 @@ class PhaseTokenAuthentication(authentication.BaseAuthentication):
                 agent_token.created_by,
                 workflow,
                 "create",
-                resource="AgentSessions",
+                resource="AgentRuntime",
             )
         ):
             raise exceptions.AuthenticationFailed("Agent token is no longer active")

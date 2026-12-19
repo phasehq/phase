@@ -30,7 +30,7 @@ from api.utils.agents import (
 from backend.schema import schema
 from ee.licensing.utils import organisation_has_valid_license
 
-from .agent_keys import new_agent_variables
+from .agent_keys import new_agent_variables, server_held_keys
 
 
 def _organisation(plan=Organisation.FREE_PLAN, name="Agent limits org"):
@@ -58,6 +58,7 @@ def _agent(organisation, member, name="Agent"):
         name=name,
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     return agent
 

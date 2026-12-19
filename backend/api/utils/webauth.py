@@ -389,14 +389,6 @@ def address_key(address):
     return str(parsed)
 
 
-def same_address(first, second):
-    """True when both addresses are known and count as the same caller."""
-    if not first or not second:
-        return False
-    first_key, second_key = address_key(first), address_key(second)
-    return first_key != "unknown" and first_key == second_key
-
-
 def _increment(key, ttl):
     """Count one under `key`, keeping the window's life. Returns the count."""
     if cache.add(key, 1, timeout=ttl):
@@ -592,9 +584,7 @@ def _sealed(value):
 
 def clean_wrapped_payload(wrapped_payload):
     """The sealed payload as it is kept for the CLI: a JSON object with a
-    sealed `pss`, and optionally a sealed `email`, a boolean `pinned` and a
-    whole-number `lifetime` (0 for never, or 60 to 315360000 seconds).
-    Anything else is refused."""
+    sealed `pss`, and optionally a sealed `email`. Anything else is refused."""
     if (
         not isinstance(wrapped_payload, str)
         or len(wrapped_payload.encode("utf-8", "surrogatepass"))
@@ -605,12 +595,7 @@ def clean_wrapped_payload(wrapped_payload):
         payload = json.loads(wrapped_payload)
     except (ValueError, RecursionError):
         raise _payload_not_valid()
-    if not isinstance(payload, dict) or set(payload) - {
-        "pss",
-        "email",
-        "pinned",
-        "lifetime",
-    }:
+    if not isinstance(payload, dict) or set(payload) - {"pss", "email"}:
         raise _payload_not_valid()
     # An optional field given as null is the same as leaving it out.
     payload = {
@@ -623,19 +608,6 @@ def clean_wrapped_payload(wrapped_payload):
         raise _payload_not_valid()
     if "email" in payload and not _sealed(payload["email"]):
         raise _payload_not_valid()
-    if "pinned" in payload and not isinstance(payload["pinned"], bool):
-        raise _payload_not_valid()
-    if "lifetime" in payload:
-        lifetime = payload["lifetime"]
-        if (
-            isinstance(lifetime, bool)
-            or not isinstance(lifetime, int)
-            or not (
-                lifetime == 0
-                or MIN_LIFETIME_SECONDS <= lifetime <= MAX_LIFETIME_SECONDS
-            )
-        ):
-            raise _payload_not_valid()
 
     # Written out again, so exactly the checked fields reach the CLI.
     return json.dumps(payload, separators=(",", ":"))
@@ -693,17 +665,17 @@ def complete_session(session_id):
 # ---------------------------------------------------------------------------
 
 
-def session_for_pin(pin_session_id, pin_session_key):
+def session_for_pin(pin_session_id, pin_link_key):
     """The pending request a new token is to be pinned to, or None when no
     pin was asked for. Both arguments must be given, or neither."""
-    if pin_session_id is None and pin_session_key is None:
+    if pin_session_id is None and pin_link_key is None:
         return None
-    if not pin_session_id or not pin_session_key:
+    if not pin_session_id or not pin_link_key:
         raise WebAuthError(
             "WEBAUTH_PIN_ARGUMENTS",
-            "To pin a token, give both pinSessionId and pinSessionKey.",
+            "To pin a token, give both pinSessionId and pinLinkKey.",
         )
-    session = _session_for_link(pin_session_id, pin_session_key)
+    session = _session_for_link(pin_session_id, pin_link_key)
     _require_pending(session["id"])
     if not session.get("device"):
         raise WebAuthError(

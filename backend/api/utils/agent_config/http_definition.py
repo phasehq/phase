@@ -40,9 +40,6 @@ INJECTION_TYPES = frozenset({"header", "basic", "query"})
 WHEN_ABSENT_MODES = frozenset({"attach", "block"})
 PRESETS = frozenset({"bearer", "basic", "headers", "query"})
 
-# What a client must list in ``client.features`` to enforce any custom Connection.
-REQUIRED_CLIENT_FEATURES = ("injection_list", "when_absent")
-
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9]{0,31}$")
 # A JavaScript client finds this name on every plain object, so a map keyed by
 # field name would answer with a function where no field was set. It is the
@@ -771,10 +768,7 @@ def compile_service(definition: Mapping[str, Any]) -> dict[str, Any]:
     environment_bindings = []
     for field in definition["fields"]:
         secret = field["kind"] == "secret"
-        fields[field["name"]] = {
-            "class": field["kind"],
-            "delivery": "decoy" if secret else "real",
-        }
+        fields[field["name"]] = {"class": field["kind"]}
         if secret:
             decoy_format[field["name"]] = (
                 f"{field.get('decoyPrefix', '')}{_DECOY_RANDOM_MACRO}"
@@ -800,8 +794,6 @@ def compile_service(definition: Mapping[str, Any]) -> dict[str, Any]:
         "hosts": [],
         "host_rules_mode": "required_endpoint",
         "config_schema": [],
-        # Clients that predate the list still validate the singular key.
-        "injection": injections[0],
         "injections": injections,
         "fields": fields,
         "decoy_format": decoy_format,
@@ -809,10 +801,7 @@ def compile_service(definition: Mapping[str, Any]) -> dict[str, Any]:
         "credential_providers": [],
         "client_matchers": [],
         "context_template": _context_template(definition),
-        "proxy_only": False,
-        "on_refresh": "none",
         "identifier_values": identifier_values(definition),
-        "required_features": list(REQUIRED_CLIENT_FEATURES),
         # Unless set, the proxy never puts the value on a plain-HTTP request.
         "allow_plain_http": bool(definition.get("allowPlainHttp", False)),
         # The Connection's own fields are what its tools read credentials from.

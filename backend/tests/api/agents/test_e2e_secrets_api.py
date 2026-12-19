@@ -1,6 +1,6 @@
 """An Agent token on the end-to-end secrets API, and the keys its access
-listing carries. The Console decides every call as it does on the plaintext
-API, and serves ciphertext only an Agent with its own copy of the
+listing carries. The Console decides every call from the token's Workflow
+grants, and serves ciphertext only an Agent with its own copy of the
 environment's key can open."""
 
 from datetime import timedelta
@@ -530,7 +530,7 @@ def test_a_workflow_that_cannot_read_is_answered_with_the_ids_of_what_it_wrote(l
     refusal(lab.client.get(url), 403, "agent_access_blocked")
 
 
-# --- Refusals: the same decision as the plaintext API ----------------------------
+# --- Refusals ---------------------------------------------------------------------
 
 
 def test_the_environment_is_named_by_app_and_environment_name_only(lab):
@@ -658,12 +658,6 @@ def test_an_app_without_server_side_encryption_is_not_refused_for_that(lab):
     _give(lab, [lab.dev])
 
     assert lab.client.get(_url(lab.app, "Development")).status_code == 200
-    # The plaintext API still is.
-    refusal(
-        lab.client.get(f"/v1/secrets/?app_id={lab.app.id}&env=Development"),
-        409,
-        "sse_required",
-    )
 
 
 def test_an_agent_without_its_own_copy_of_the_key_is_served_nothing(lab):
@@ -726,12 +720,6 @@ def test_an_app_with_server_side_encryption_is_served_here_too(lab):
     assert AgentEnvironmentKey.objects.filter(
         agent=lab.agent, environment=environment
     ).exists()
-    # The plaintext API still serves it.
-    plain = lab.client.get(f"/v1/secrets/?app_id={app.id}&env=Development")
-    assert plain.status_code == 200, plain.content
-    assert [(secret["key"], secret["value"]) for secret in plain.json()] == [
-        ("API_KEY", "v")
-    ]
 
 
 def test_a_personal_override_is_refused(lab):
@@ -889,20 +877,6 @@ def test_dynamic_secrets_are_refused_by_query_and_by_header(lab, ask):
         url = f"{url}&{ask['query']}"
 
     refusal(lab.client.get(url, **ask.get("header", {})), 403, "agent_dynamic_unsupported")
-
-
-def test_a_header_does_not_ask_the_plaintext_api_for_dynamic_secrets(lab):
-    app, [environment] = sse_app(lab, name="orders", environments=["Development"])
-    connection = app_connection(lab, [environment], app=app, policy=ALLOW_ALL)
-    AgentWorkflowGrant.objects.create(
-        organisation=lab.organisation, workflow=lab.workflow, connection=connection
-    )
-
-    response = lab.client.get(
-        f"/v1/secrets/?app_id={app.id}&env=Development", HTTP_DYNAMIC="true"
-    )
-
-    assert response.status_code == 200, response.content
 
 
 def test_values_are_not_read_for_references_here(lab, monkeypatch):

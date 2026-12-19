@@ -343,7 +343,7 @@ class TestDeactivateScimUser:
 
     @pytest.fixture(autouse=True)
     def _no_database(self):
-        with patch(f"{_P}.transaction"), patch(f"{_P}.AgentHandler"):
+        with patch(f"{_P}.transaction"):
             yield
 
     def _empty_qs(self):
@@ -376,7 +376,7 @@ class TestDeactivateScimUser:
         deactivate_scim_user(scim_user)
 
         assert scim_user.org_member.deleted_at is not None
-        scim_user.org_member.retire_agent_access.assert_called_once_with()
+        assert scim_user.org_member.retire_agent_access.call_count == 2
         scim_user.org_member.save.assert_called()
 
     @patch(f"{_P}.revoke_team_environment_keys")
@@ -389,9 +389,7 @@ class TestDeactivateScimUser:
         MockTM.objects.filter.return_value.select_related.return_value = self._empty_qs()
 
         calls = []
-        with patch(f"{_P}.transaction") as transaction, patch(
-            f"{_P}.AgentHandler"
-        ) as handlers:
+        with patch(f"{_P}.transaction") as transaction:
             transaction.atomic.return_value.__exit__.side_effect = (
                 lambda *exc: calls.append("commit")
             )
@@ -399,14 +397,11 @@ class TestDeactivateScimUser:
             member.lock_for_removal.side_effect = lambda: calls.append("lock")
             member.retire_agent_access.side_effect = lambda: calls.append("retire")
             member.save.side_effect = lambda **kwargs: calls.append("save")
-            # Again once the update has waited for an Agent creation.
-            handlers.objects.filter.return_value.delete.side_effect = (
-                lambda: calls.append("delete copies")
-            )
 
             deactivate_scim_user(scim_user)
 
-        assert calls == ["lock", "retire", "save", "delete copies", "commit"]
+        # Again once the update has waited for an Agent creation.
+        assert calls == ["lock", "retire", "save", "retire", "commit"]
 
     @patch(f"{_P}.revoke_team_environment_keys")
     @patch(f"{_P}.TeamMembership")

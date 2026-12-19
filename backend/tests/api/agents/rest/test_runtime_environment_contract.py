@@ -21,6 +21,8 @@ from api.utils.agent_config import get_config_registry
 from api.utils.agents import create_agent_with_default_workflow
 from api.utils.crypto import encrypt_asymmetric, get_server_keypair
 
+from ..agent_keys import server_held_keys
+
 
 _ACTIONS = ["create", "read", "update", "delete"]
 _PG_HOST = "db.internal.example"
@@ -72,7 +74,7 @@ def runtime(db):
             },
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
             }
         },
     )
@@ -88,6 +90,7 @@ def runtime(db):
         name="Runtime Agent",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
 
     registry = get_config_registry()

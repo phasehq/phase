@@ -497,8 +497,8 @@ class OrganisationMember(models.Model):
         self.deleted_at = now
         self.save(update_fields=["deleted_at", "updated_at"])
         # The update waits for the creation of an organisation's first Agent
-        # if it locked the member; delete the copy it gave them.
-        AgentHandler.objects.filter(member_id=self.pk).delete()
+        # if it locked the member; retire what it gave them.
+        self.retire_agent_access(retired_at=now)
 
 
 def _lock_organisation_seats(organisation):
@@ -2228,13 +2228,11 @@ class Agent(models.Model):
 
     CLAUDE_CODE = "claude_code"
     CODEX = "codex"
-    CURSOR = "cursor"
     OPENCODE = "opencode"
     OTHER = "other"
     HARNESS_CHOICES = [
         (CLAUDE_CODE, "Claude Code"),
         (CODEX, "Codex"),
-        (CURSOR, "Cursor"),
         (OPENCODE, "OpenCode"),
         (OTHER, "Other"),
     ]
@@ -2263,7 +2261,6 @@ class Agent(models.Model):
     # with server-side key management; members hold theirs in AgentHandler.
     identity_key = models.CharField(max_length=256)
     server_wrapped_keyring = models.TextField(null=True, blank=True)
-    server_wrapped_recovery = models.TextField(null=True, blank=True)
     created_by = models.ForeignKey(
         OrganisationMember,
         on_delete=models.SET_NULL,
@@ -2307,13 +2304,11 @@ class Agent(models.Model):
         self.deleted_at = now
         self.status = self.DISABLED
         self.server_wrapped_keyring = None
-        self.server_wrapped_recovery = None
         self.save(
             update_fields=[
                 "deleted_at",
                 "status",
                 "server_wrapped_keyring",
-                "server_wrapped_recovery",
                 "updated_at",
             ]
         )
@@ -2827,12 +2822,9 @@ class AgentConnectionKeyCopy(models.Model):
 
     SERVER = "server"
     AGENT = "agent"
-    MEMBER = "member"
     READER_CHOICES = [
         (SERVER, "Server"),
         (AGENT, "Agent"),
-        # Reserved: no member copy is written yet.
-        (MEMBER, "Member"),
     ]
 
     id = models.TextField(default=uuid4, primary_key=True, editable=False)
@@ -2846,13 +2838,6 @@ class AgentConnectionKeyCopy(models.Model):
         null=True,
         blank=True,
         related_name="connection_key_copies",
-    )
-    member = models.ForeignKey(
-        OrganisationMember,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="agent_connection_key_copies",
     )
     key_version = models.PositiveIntegerField()
     wrapped_key = models.TextField()
@@ -2871,11 +2856,6 @@ class AgentConnectionKeyCopy(models.Model):
                 fields=["connection", "agent"],
                 condition=models.Q(agent__isnull=False),
                 name="unique_agent_connection_agent_key_copy",
-            ),
-            models.UniqueConstraint(
-                fields=["connection", "member"],
-                condition=models.Q(member__isnull=False),
-                name="unique_agent_connection_member_key_copy",
             ),
         ]
 
@@ -3137,7 +3117,6 @@ class AgentDecoy(models.Model):
     grant = models.ForeignKey(
         AgentWorkflowGrant, on_delete=models.CASCADE, related_name="decoys"
     )
-    kind = models.CharField(max_length=64)
     field_name = models.CharField(max_length=128)
     decoy_value = models.TextField(unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -3218,8 +3197,6 @@ class AgentRequest(models.Model):
     # Neither ever holds a secret.
     action = models.JSONField(default=dict, blank=True)
     applied_action = models.JSONField(default=dict, blank=True)
-    # How the request was approved, e.g. {"version": 1, "assurance": "session"}.
-    approval = models.JSONField(default=dict, blank=True)
     # How long the access a request ends in was asked to last. What was
     # granted is recorded under ``access`` in ``applied_action``.
     duration_seconds = models.PositiveIntegerField(null=True, blank=True)

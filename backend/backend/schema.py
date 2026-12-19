@@ -151,7 +151,6 @@ from .graphene.agents.mutations import (
     UpdateAgentHandlersMutation,
     UpdateAgentMemberWorkflowsMutation,
     UpdateAgentMutation,
-    UpdateAgentSettingsMutation,
     UpdateAgentWorkflowMutation,
     UpdateCustomAgentConnectionMutation,
 )
@@ -2005,7 +2004,6 @@ class Mutation(graphene.ObjectType):
     set_agent_connection_policy = SetAgentConnectionPolicyMutation.Field()
     remove_agent_workflow_grant_allow = RemoveAgentWorkflowGrantAllowMutation.Field()
     set_agent_workflow_context = SetAgentWorkflowContextMutation.Field()
-    update_agent_settings = UpdateAgentSettingsMutation.Field()
     mint_agent_token = MintAgentTokenMutation.Field()
     create_agent_token = CreateAgentTokenMutation.Field()
     revoke_agent_token = RevokeAgentTokenMutation.Field()

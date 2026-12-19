@@ -52,7 +52,7 @@ class TestNamespaceRouting:
             ("AgentWorkflows", False, "agent_permissions"),
             ("AgentMemberships", False, "agent_permissions"),
             ("AgentTokens", False, "agent_permissions"),
-            ("AgentSessions", False, "agent_permissions"),
+            ("AgentRuntime", False, "agent_permissions"),
             # Lifecycle and org-wide assets stay organisation scoped, as Apps does.
             ("Agents", False, "permissions"),
             ("AgentConnections", False, "permissions"),
@@ -123,7 +123,7 @@ class TestCustomRoleValidation:
                 {
                     "permissions": {"Agents": ["read"], "AgentRequests": ["read"]},
                     "app_permissions": {"Secrets": ["read"]},
-                    "agent_permissions": {"AgentSessions": ["create", "read"]},
+                    "agent_permissions": {"AgentRuntime": ["create"]},
                 }
             )
             is None
@@ -150,6 +150,7 @@ class TestCustomRoleValidation:
         [
             ({"Agents": ["read"]}, "Unknown agent permission class: 'Agents'"),
             ({"AgentTokens": ["approve"]}, "Unknown action 'approve' for agent"),
+            ({"AgentRuntime": ["read"]}, "Unknown action 'read' for agent"),
             ({"AgentTokens": "read"}, "Actions for 'AgentTokens' must be an array."),
             (["AgentTokens"], "agent_permissions must be a JSON object."),
         ],

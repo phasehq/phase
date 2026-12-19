@@ -80,12 +80,12 @@ def test_a_good_proof_is_accepted(key, device):
     assert _check(device, key.proof("GET", URL, TOKEN)) is None
 
 
-def test_the_refusal_is_a_401_that_keeps_its_detail(key, device):
+def test_the_refusal_is_a_401_that_names_the_dpop_scheme(key, device):
     with pytest.raises(DeviceProofRejected) as refused:
         require_device_proof(_request(), device, TOKEN)
 
     assert refused.value.status_code == 401
-    assert refused.value.keep_detail is True
+    assert refused.value.proof_challenge == 'DPoP error="invalid_dpop_proof"'
 
 
 # -- 1. one header, at most 4096 characters, three parts -----------------------

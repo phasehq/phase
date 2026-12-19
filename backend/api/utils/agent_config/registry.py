@@ -34,7 +34,6 @@ PROTOCOLS = frozenset({"http", "postgres"})
 HOST_RULES_MODES = frozenset(
     {"required_endpoint", "optional_override", "credential_endpoint", "fixed"}
 )
-ON_REFRESH_MODES = frozenset({"none", "synthetic_ok"})
 
 REQUEST_EDIT_ACTIONS = frozenset(
     {
@@ -53,8 +52,6 @@ INJECTION_ACTIONS = REQUEST_EDIT_ACTIONS | FINALIZER_ACTIONS
 WHEN_ABSENT_MODES = frozenset({"attach", "block"})
 # The actions that put a credential where a request may carry none.
 _WHEN_ABSENT_ACTIONS = frozenset({"set_header", "set_param"})
-# What a client must list in ``client.features`` to honour ``when_absent``.
-WHEN_ABSENT_FEATURE = "when_absent"
 # The actions whose credential a request may present in more than one form,
 # for example a header's value under another authentication scheme.
 _VALUE_FORMATS_ACTIONS = frozenset({"set_header", "replace_header", "set_param"})
@@ -87,8 +84,6 @@ _CONFIG_INPUT_TYPES = frozenset(
 ENVIRONMENT_BINDING_ACTIONS = frozenset({"set", "unset"})
 ENVIRONMENT_BINDING_SOURCES = frozenset(
     {
-        "proxy",
-        "ca",
         "connection_config",
         "identifier",
         "decoy",
@@ -110,10 +105,6 @@ _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _EXECUTABLE_MATCHER_VALUE = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,63}$")
 _URI_SCHEME_MATCHER_VALUE = re.compile(r"^[a-z][a-z0-9+.-]{0,63}$")
 
-# What a client must list in ``client.features`` to be sent a Connection whose
-# service has a secret guard: it enforces it from the manifest instead of from
-# a copy of its own.
-PROVIDER_RULES_FEATURE = "provider_rules"
 # The client rejects the whole config on a name outside these limits.
 _MAX_CREDENTIAL_ENVIRONMENT_NAMES = 64
 _MAX_CREDENTIAL_ENVIRONMENT_LENGTH = 128
@@ -646,28 +637,12 @@ def _validate_fields(value: Any, location: str) -> dict[str, dict[str, Any]]:
     for field_id, raw in fields.items():
         _identifier(field_id, f"{location} key")
         field = _mapping(raw, f"{location}.{field_id}")
-        _check_keys(
-            field,
-            required={"class"},
-            optional={"delivery"},
-            location=f"{location}.{field_id}",
-        )
-        classification = field["class"]
-        if classification not in {"identifier", "secret"}:
+        _check_keys(field, required={"class"}, location=f"{location}.{field_id}")
+        if field["class"] not in {"identifier", "secret"}:
             raise ConfigRegistryError(
                 f"{location}.{field_id}.class: expected 'identifier' or 'secret'"
             )
-        delivery = field.get(
-            "delivery", "real" if classification == "identifier" else "decoy"
-        )
-        expected = {"real"} if classification == "identifier" else {"decoy"}
-        if delivery not in expected:
-            raise ConfigRegistryError(
-                f"{location}.{field_id}.delivery: invalid for {classification} field"
-            )
-        checked = dict(field)
-        checked["delivery"] = delivery
-        validated[field_id] = checked
+        validated[field_id] = dict(field)
     return validated
 
 
@@ -678,7 +653,7 @@ def _validate_decoys(
     expected = {
         field_id
         for field_id, field in fields.items()
-        if field["class"] == "secret" and field["delivery"] == "decoy"
+        if field["class"] == "secret"
     }
     actual = set(decoys)
     # AWS access-key IDs are public identifiers with a fixed 20-character
@@ -832,11 +807,6 @@ def _validate_environment_bindings(
                         f"{binding_location}.source_field: {source} bindings require "
                         f"a {expected_class} credential field"
                     )
-                if source == "decoy" and credential_field["delivery"] != "decoy":
-                    raise ConfigRegistryError(
-                        f"{binding_location}.source_field: decoy binding requires "
-                        "decoy delivery"
-                    )
         else:
             if source != "runtime":
                 raise ConfigRegistryError(
@@ -848,11 +818,7 @@ def _validate_environment_bindings(
                     "field that activates it"
                 )
             trigger = fields.get(source_field)
-            if (
-                trigger is None
-                or trigger["class"] != "secret"
-                or trigger["delivery"] != "decoy"
-            ):
+            if trigger is None or trigger["class"] != "secret":
                 raise ConfigRegistryError(
                     f"{binding_location}.source_field: cleanup must be activated by "
                     "a decoy credential field"
@@ -1279,8 +1245,6 @@ def _validate_service(document: Mapping[str, Any], path: Path) -> dict[str, Any]
             "context_template",
         },
         optional={
-            "proxy_only",
-            "on_refresh",
             "credential_environment",
             "secret_guard",
             "credential_fields",
@@ -1294,20 +1258,12 @@ def _validate_service(document: Mapping[str, Any], path: Path) -> dict[str, Any]
             f"{location}: filename must match service_type {service_type!r}"
         )
     _string(document["display_name"], f"{location}.display_name")
-    proxy_only = document.get("proxy_only", False)
-    if not isinstance(proxy_only, bool):
-        raise ConfigRegistryError(f"{location}.proxy_only: expected a boolean")
 
     provider = document["provider"]
     known_providers = {
         provider_id for provider_id, _ in Providers.get_provider_choices()
     }
-    if proxy_only:
-        if provider is not None:
-            raise ConfigRegistryError(
-                f"{location}.provider: proxy-only services must use null"
-            )
-    elif provider not in known_providers:
+    if provider not in known_providers:
         raise ConfigRegistryError(
             f"{location}.provider: unknown api.services.Providers id {provider!r}"
         )
@@ -1321,11 +1277,6 @@ def _validate_service(document: Mapping[str, Any], path: Path) -> dict[str, Any]
         raise ConfigRegistryError(
             f"{location}.credential_providers: unknown provider(s): "
             f"{', '.join(unknown_providers)}"
-        )
-    if proxy_only and credential_providers:
-        raise ConfigRegistryError(
-            f"{location}.credential_providers: proxy-only services cannot "
-            "accept integration credentials"
         )
     if credential_providers and provider not in credential_providers:
         raise ConfigRegistryError(
@@ -1447,7 +1398,7 @@ def _validate_service(document: Mapping[str, Any], path: Path) -> dict[str, Any]
     credential_fields = None
     if "credential_fields" in document:
         # A finalizer's credential is resolved by code of its own.
-        if document["injection"]["action"] in FINALIZER_ACTIONS or proxy_only:
+        if document["injection"]["action"] in FINALIZER_ACTIONS:
             raise ConfigRegistryError(
                 f"{location}.credential_fields: only valid for a service that "
                 "injects a stored token"
@@ -1459,18 +1410,11 @@ def _validate_service(document: Mapping[str, Any], path: Path) -> dict[str, Any]
             location=f"{location}.credential_fields",
         )
 
-    on_refresh = document.get("on_refresh", "none")
-    if on_refresh not in ON_REFRESH_MODES:
-        raise ConfigRegistryError(
-            f"{location}.on_refresh: expected 'none' or 'synthetic_ok'"
-        )
     _validate_context_template(
         document["context_template"], fields, f"{location}.context_template"
     )
 
     checked = deepcopy(dict(document))
-    checked["proxy_only"] = proxy_only
-    checked["on_refresh"] = on_refresh
     checked["hosts"] = hosts
     checked["config_schema"] = config_schema
     checked["fields"] = fields

@@ -8,9 +8,11 @@ from django.conf import settings
 from django.contrib.auth import logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
+from django.db.models import Q
 from graphql import GraphQLError
 
 from api.models import (
+    Agent,
     AgentMembership,
     AgentToken,
     AuditEvent,
@@ -152,11 +154,21 @@ class DeleteAccountMutation(graphene.Mutation):
                     deleted_at=None,
                 ).values_list("id", flat=True)
             )
-            # Agent memberships before members, as an Agent key refresh locks
-            # them, so the two cannot deadlock.
+            # The Agents they made and the memberships that name them before
+            # members, as an Agent key refresh locks them, so the two cannot
+            # deadlock.
+            list(
+                Agent.objects.select_for_update()
+                .filter(created_by_id__in=member_ids)
+                .order_by("id")
+                .values_list("id", flat=True)
+            )
             list(
                 AgentMembership.objects.select_for_update()
-                .filter(member_id__in=member_ids, deleted_at__isnull=True)
+                .filter(
+                    Q(member_id__in=member_ids, deleted_at__isnull=True)
+                    | Q(assigned_by_id__in=member_ids)
+                )
                 .order_by("id")
                 .values_list("id", flat=True)
             )

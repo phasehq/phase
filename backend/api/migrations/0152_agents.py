@@ -33,13 +33,12 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.TextField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
                 ('name', models.CharField(max_length=255)),
-                ('harness_type', models.CharField(choices=[('claude_code', 'Claude Code'), ('codex', 'Codex'), ('cursor', 'Cursor'), ('opencode', 'OpenCode'), ('other', 'Other')], default='other', max_length=32)),
+                ('harness_type', models.CharField(choices=[('claude_code', 'Claude Code'), ('codex', 'Codex'), ('opencode', 'OpenCode'), ('other', 'Other')], default='other', max_length=32)),
                 ('status', models.CharField(choices=[('active', 'Active'), ('disabled', 'Disabled')], default='active', max_length=16)),
                 ('last_seen_at', models.DateTimeField(blank=True, null=True)),
                 ('detect_credential_formats', models.BooleanField(default=False)),
                 ('identity_key', models.CharField(max_length=256)),
                 ('server_wrapped_keyring', models.TextField(blank=True, null=True)),
-                ('server_wrapped_recovery', models.TextField(blank=True, null=True)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('deleted_at', models.DateTimeField(blank=True, null=True)),
@@ -89,14 +88,13 @@ class Migration(migrations.Migration):
             name='AgentConnectionKeyCopy',
             fields=[
                 ('id', models.TextField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('reader_type', models.CharField(choices=[('server', 'Server'), ('agent', 'Agent'), ('member', 'Member')], max_length=16)),
+                ('reader_type', models.CharField(choices=[('server', 'Server'), ('agent', 'Agent')], max_length=16)),
                 ('key_version', models.PositiveIntegerField()),
                 ('wrapped_key', models.TextField()),
                 ('wrapped_with', models.CharField(max_length=256)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('agent', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='connection_key_copies', to='api.agent')),
                 ('connection', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='key_copies', to='api.agentconnection')),
-                ('member', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='agent_connection_key_copies', to='api.organisationmember')),
             ],
         ),
         migrations.CreateModel(
@@ -131,7 +129,6 @@ class Migration(migrations.Migration):
                 ('markdown', models.TextField(blank=True, default='')),
                 ('action', models.JSONField(blank=True, default=dict)),
                 ('applied_action', models.JSONField(blank=True, default=dict)),
-                ('approval', models.JSONField(blank=True, default=dict)),
                 ('duration_seconds', models.PositiveIntegerField(blank=True, null=True)),
                 ('service_type', models.CharField(blank=True, max_length=64, null=True)),
                 ('credential_provider', models.CharField(blank=True, max_length=50, null=True)),
@@ -263,7 +260,6 @@ class Migration(migrations.Migration):
             name='AgentDecoy',
             fields=[
                 ('id', models.TextField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('kind', models.CharField(max_length=64)),
                 ('field_name', models.CharField(max_length=128)),
                 ('decoy_value', models.TextField(unique=True)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
@@ -300,10 +296,6 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='agentconnectionkeycopy',
             constraint=models.UniqueConstraint(condition=models.Q(('agent__isnull', False)), fields=('connection', 'agent'), name='unique_agent_connection_agent_key_copy'),
-        ),
-        migrations.AddConstraint(
-            model_name='agentconnectionkeycopy',
-            constraint=models.UniqueConstraint(condition=models.Q(('member__isnull', False)), fields=('connection', 'member'), name='unique_agent_connection_member_key_copy'),
         ),
         migrations.AddIndex(
             model_name='agentmembership',

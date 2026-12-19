@@ -92,12 +92,7 @@ def sealed(marker="a", body=b"sealed value for the cli, forty bytes long!!"):
 
 
 def wrapped_payload(**overrides):
-    payload = {
-        "pss": sealed("c"),
-        "email": sealed("d"),
-        "pinned": True,
-        "lifetime": 2592000,
-    }
+    payload = {"pss": sealed("c"), "email": sealed("d")}
     payload.update(overrides)
     return json.dumps({k: v for k, v in payload.items() if v is not None})
 

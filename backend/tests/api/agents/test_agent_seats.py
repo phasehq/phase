@@ -30,7 +30,7 @@ from backend.schema import schema
 from ee.billing.graphene.types import PlanTypeEnum
 from ee.billing.utils import get_org_billable_seats, plan_for
 
-from .agent_keys import new_agent_variables
+from .agent_keys import new_agent_variables, server_held_keys
 
 UPDATE_SEATS = "ee.billing.stripe.update_stripe_subscription_seats"
 
@@ -63,6 +63,7 @@ def _agent(organisation, member, name=None):
         name=name or f"Agent {uuid4().hex[:4]}",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     return agent
 
@@ -347,17 +348,17 @@ def test_an_invite_waits_for_an_agent_being_created_and_counts_it():
     release = threading.Event()
     outcome = {}
 
-    def slow_keys(*args, **kwargs):
+    from api.utils.agents import create_agent_workflow
+
+    def slow_workflow(*args, **kwargs):
         # Called after the Agent's seat check, with the organisation row locked
         counted.set()
         release.wait(10)
-        from api.utils.service_accounts import generate_server_managed_sa_keys
-
-        return generate_server_managed_sa_keys(*args, **kwargs)
+        return create_agent_workflow(*args, **kwargs)
 
     def add_agent():
         try:
-            with patch("api.utils.agents.generate_server_managed_sa_keys", slow_keys):
+            with patch("api.utils.agents.create_agent_workflow", slow_workflow):
                 _agent(organisation, owner, "Takes the last seat")
         finally:
             connection.close()

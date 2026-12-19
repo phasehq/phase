@@ -198,7 +198,7 @@ def test_a_connection_that_releases_nothing_is_not_recorded(space):
         for connection in payload["connections"]
         if connection["connectionId"] == str(space.custom.id)
     )
-    assert custom["authorization"]["state"] == "denied"
+    assert not {"secretMaterial", "sealedMaterial"} & set(custom)
     assert set(_by_connection(space)) == {str(space.github.id)}
 
 

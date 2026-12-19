@@ -37,6 +37,7 @@ from backend.graphene.agents.mutations import (
 )
 from backend.schema import schema
 
+from .agent_keys import server_held_keys
 from .custom_connections import (
     ACTIONS,
     SECRETS,
@@ -219,7 +220,6 @@ def test_an_agent_requests_a_new_custom_connection(space):
     stored = AgentRequest.objects.get(id=body["id"])
     assert stored.action == _create_action()
     assert stored.applied_action == {}
-    assert stored.approval == {}
     # Nothing exists until a member approves and enters the secret.
     assert not AgentConnection.objects.filter(organisation=space.organisation).exists()
 
@@ -514,11 +514,7 @@ def test_requests_without_an_action_keep_their_shape(space):
     }
     assert filed.json()["durationSeconds"] == 3600
     stored = AgentRequest.objects.get(id=filed.json()["id"])
-    assert (stored.title, stored.action, stored.approval) == (
-        "Add Connection: AWS deploy",
-        {},
-        {},
-    )
+    assert (stored.title, stored.action) == ("Add Connection: AWS deploy", {})
     # The placeholder Connection of a packaged setup is still created.
     assert stored.connection.state == AgentConnection.PENDING_CREDENTIALS
 
@@ -630,7 +626,6 @@ def test_approving_a_create_makes_the_connection_and_grants_it(space):
         **_create_action(),
         "access": _granted_access(agent_request),
     }
-    assert agent_request.approval == {"version": 1, "assurance": "session"}
     assert str(agent_request.resolved_by_id) == str(space.member.id)
     assert connection.service_type == "http"
     assert connection.name == "Example API"
@@ -752,7 +747,6 @@ def test_a_denial_is_named_by_the_action_title_and_a_matching_title_adds_nothing
             space.info,
             request_id=agent_request.id,
             expected_revision=str(agent_request.revision),
-            approved=False,
         )
 
     denied = AuditEvent.objects.get(
@@ -851,7 +845,6 @@ def test_the_audit_record_carries_the_action_as_it_was_applied(space):
         "kind": "setup",
         "status": "approved",
         "applied_action": agent_request.applied_action,
-        "approval": {"version": 1, "assurance": "session"},
         "connection_id": str(agent_request.connection_id),
         "grant_id": str(agent_request.grant_id),
     }
@@ -1180,6 +1173,7 @@ def test_the_review_of_an_update_names_the_workflows_it_reaches_as_the_viewer_ma
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     grant(space, connection, other_workflow)
     someone = add_member(space.organisation, "someone-else")
@@ -1188,6 +1182,7 @@ def test_the_review_of_an_update_names_the_workflows_it_reaches_as_the_viewer_ma
         name="Unseen Agent",
         harness_type="other",
         created_by=someone,
+        **server_held_keys(),
     )
     grant(space, connection, unseen_workflow)
     _, ended_workflow = create_agent_with_default_workflow(
@@ -1195,6 +1190,7 @@ def test_the_review_of_an_update_names_the_workflows_it_reaches_as_the_viewer_ma
         name="Ended Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     AgentWorkflowGrant.objects.filter(
         id=grant(space, connection, ended_workflow).id
@@ -1385,6 +1381,7 @@ def test_approving_a_removal_ends_only_this_workflows_grant(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     kept = [grant(space, connection, second), grant(space, connection, other_workflow)]
     agent_request = _filed(_ask(space, action=_action("remove", connection)))
@@ -1514,13 +1511,11 @@ def test_a_request_with_an_action_can_be_denied(space):
         space.info,
         request_id=agent_request.id,
         expected_revision=str(agent_request.revision),
-        approved=False,
         resolution_note="Not this quarter.",
     )
 
     assert result.request.status == AgentRequest.DENIED
     assert result.request.applied_action == {}
-    assert result.request.approval == {}
     assert _poll(space, agent_request)["status"] == "denied"
     assert not AgentConnection.objects.filter(organisation=space.organisation).exists()
 
@@ -1587,7 +1582,6 @@ def test_a_packaged_fulfilment_records_how_it_was_approved(space):
         expected_credential_revision=str(credential.revision),
     )
 
-    assert result.request.approval == {"version": 1, "assurance": "session"}
     # No action was applied; only what was asked for and granted is recorded.
     assert result.request.applied_action == {
         "access": _granted_access(result.request)
@@ -1665,7 +1659,6 @@ query Queue($organisationId: ID!, $limit: Int) {
       markdown
       action
       appliedAction
-      approval
       actionReview
       connection { id definition }
       workflow { id }
@@ -1695,6 +1688,7 @@ def test_the_queue_holds_the_pending_requests_of_every_agent(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     other_client, _ = agent_client(space, other_workflow)
     for_workflow(other_client, other_workflow)
@@ -1741,7 +1735,6 @@ def test_the_queue_holds_the_pending_requests_of_every_agent(space):
     assert reviewed["kind"] == "connection_update"
     assert reviewed["action"] == update.action
     assert reviewed["appliedAction"] is None
-    assert reviewed["approval"] is None
     assert reviewed["actionReview"] == {
         "type": "agent_connection.update",
         "title": "Change hosts on Example API",
@@ -1777,6 +1770,7 @@ def test_the_queue_only_holds_requests_the_caller_may_resolve(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     other_client, _ = agent_client(space, other_workflow)
     for_workflow(other_client, other_workflow)
@@ -1857,7 +1851,6 @@ def test_a_resolved_request_names_the_member_who_resolved_it(space):
         space.info,
         request_id=resolved.id,
         expected_revision=str(resolved.revision),
-        approved=False,
     )
     seen = _resolver_of(space, space.member, resolved)
     assert seen["status"] == "denied"
@@ -1874,7 +1867,6 @@ def test_a_request_whose_resolver_is_gone_reads_without_one(space):
         space.info,
         request_id=resolved.id,
         expected_revision=str(resolved.revision),
-        approved=False,
     )
     AgentRequest.objects.filter(pk=resolved.pk).update(resolved_by=None)
 
