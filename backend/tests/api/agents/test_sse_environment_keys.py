@@ -338,6 +338,23 @@ def test_an_environment_without_a_server_key_is_listed_without_a_copy(lab):
     assert body["error"] == "The secrets of orders-service (Staging) have no server-side key."
 
 
+@pytest.mark.django_db
+def test_an_environment_whose_copy_cannot_be_made_leaves_the_others_their_copies(lab):
+    grant_app(lab, app_connection(lab, [lab.dev, lab.staging]))
+    server_key = ServerEnvironmentKey.objects.get(environment=lab.staging)
+    ServerEnvironmentKey.objects.create(
+        environment=lab.staging,
+        identity_key=server_key.identity_key,
+        wrapped_seed=server_key.wrapped_seed,
+        wrapped_salt=server_key.wrapped_salt,
+    )
+
+    listing = _listing(token_client(lab))
+
+    assert KEY_FIELDS <= set(_listed(listing, "Development"))
+    assert _held(lab.agent) == ["Development"]
+
+
 # --- The end-to-end secrets API ----------------------------------------------------
 
 
@@ -526,10 +543,16 @@ def test_a_value_within_reach_is_written(writer):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("field", ["key", "value"])
-def test_a_key_or_value_the_server_cannot_open_is_refused(writer, field):
+@pytest.mark.parametrize(
+    "field, sealed",
+    [("key", True), ("value", True), ("comment", True), ("key", False), ("value", False)],
+    ids=["key", "value", "comment", "empty key", "empty value"],
+)
+def test_a_key_value_or_comment_the_server_cannot_open_is_refused(writer, field, sealed):
     entry = sealed_secret(writer.dev, "NEW", "value")
-    entry[field] = encrypt_asymmetric("${Production.SHARED}", random_hex(32))
+    entry[field] = (
+        encrypt_asymmetric("${Production.SHARED}", random_hex(32)) if sealed else ""
+    )
 
     body = refusal(
         writer.client.post(
@@ -540,7 +563,7 @@ def test_a_key_or_value_the_server_cannot_open_is_refused(writer, field):
     )
 
     assert body["error"] == (
-        "A key or value is not encrypted to the key of orders-service (Development)."
+        "A key, value or comment is not encrypted to the key of orders-service (Development)."
     )
     assert not Secret.objects.filter(environment=writer.dev).exists()
 
@@ -626,7 +649,7 @@ def test_an_update_that_keeps_the_key_with_another_digest_is_refused(writer):
 
 @pytest.mark.django_db
 def test_a_create_with_one_bad_entry_writes_nothing(writer):
-    bad = {**sealed_secret(writer.dev, "SECOND", "two"), "value": "not-ciphertext"}
+    bad = {**sealed_secret(writer.dev, "SECOND", "two"), "tags": ["t" * 200]}
 
     response = writer.client.post(
         _url(writer.app, "Development"),
@@ -635,7 +658,7 @@ def test_a_create_with_one_bad_entry_writes_nothing(writer):
     )
 
     assert response.status_code == 400, response.content
-    assert response.json()["error"] == "Invalid ciphertext format"
+    assert response.json()["error"].startswith("Tag name exceeds")
     assert not Secret.objects.filter(environment=writer.dev).exists()
     assert not SecretEvent.objects.filter(environment=writer.dev).exists()
 

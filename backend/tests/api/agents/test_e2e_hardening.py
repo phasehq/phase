@@ -1,9 +1,11 @@
 """Edges of the end-to-end Agent key handling."""
 
 import threading
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from django.utils import timezone
 from graphql import GraphQLError
 
 import backend.graphene.agents.mutations as agent_mutations
@@ -12,6 +14,7 @@ from api.models import (
     AgentHandler,
     AgentMembership,
     AgentWorkflow,
+    AgentWorkflowGrant,
     AgentWorkflowMembership,
     Organisation,
 )
@@ -140,11 +143,13 @@ def test_the_server_is_not_given_the_key_of_an_agent_that_holds_environment_keys
     lab.agent.refresh_from_db()
     assert not lab.agent.server_wrapped_keyring
 
-    AgentEnvironmentKey.objects.filter(agent=lab.agent).delete()
-    grant.delete()
+    AgentWorkflowGrant.objects.filter(id=grant.id).update(
+        expires_at=timezone.now() - timedelta(minutes=1)
+    )
     enable()
     lab.agent.refresh_from_db()
     assert lab.agent.server_wrapped_keyring
+    assert not AgentEnvironmentKey.objects.filter(agent=lab.agent).exists()
 
 
 def test_copies_of_server_side_encrypted_environments_do_not_keep_the_server_from_the_key(lab):

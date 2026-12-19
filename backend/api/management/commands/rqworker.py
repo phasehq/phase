@@ -163,17 +163,6 @@ class Command(BaseCommand):
                 "Failed to register expired session purge at worker startup"
             )
 
-    def bootstrap_agent_key_copy_sweep_schedule(self):
-        """Schedule the Agent key copy sweep, as the sweeps above."""
-        try:
-            from api.tasks.agent_key_copies import init_agent_key_copy_sweep
-
-            init_agent_key_copy_sweep()
-        except Exception:
-            logger.exception(
-                "Failed to register Agent key copy sweep at worker startup"
-            )
-
     def bootstrap_log_partition_schedule(self):
         """Schedule log partition maintenance, as the sweeps above."""
         try:
@@ -193,7 +182,6 @@ class Command(BaseCommand):
         self.bootstrap_org_deletion_schedule()
         self.bootstrap_resource_deletion_schedule()
         self.bootstrap_session_purge_schedule()
-        self.bootstrap_agent_key_copy_sweep_schedule()
         self.bootstrap_log_partition_schedule()
 
         processes = [

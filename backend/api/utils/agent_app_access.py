@@ -286,7 +286,6 @@ def _seal_missing_server_copies(workflow, grants, entries, copies, now):
         for grant, entry in zip(grants, entries)
         if grant.connection.app.sse_enabled
     }
-    # One without a server key gets no copy; the others still do.
     keyed = Environment.objects.in_bulk(
         list(
             ServerEnvironmentKey.objects.filter(
@@ -295,22 +294,20 @@ def _seal_missing_server_copies(workflow, grants, entries, copies, now):
             ).values_list("environment_id", flat=True)
         )
     )
-    if not keyed:
-        return False
-    try:
-        seal_server_copies_under_grants(
-            workflow.agent,
-            {
-                grant_id: [keyed[key] for key in missing if key in keyed]
-                for grant_id, missing in wanted.items()
-            },
-            now,
-        )
-    except Exception:
-        # The listing still serves every copy the Agent holds.
-        logger.exception("Could not make an Agent's environment key copies")
-        return False
-    return True
+    made = False
+    for grant_id, missing in wanted.items():
+        for key in sorted(missing):
+            if key not in keyed:
+                continue
+            try:
+                seal_server_copies_under_grants(
+                    workflow.agent, {grant_id: [keyed[key]]}, now
+                )
+            except Exception:
+                logger.exception("Could not make an Agent's environment key copy")
+                continue
+            made = True
+    return made
 
 
 def _expired_grants(workflow, now):
@@ -922,30 +919,26 @@ def change_connection_environments(connection, environments, added, member, keys
     prune_agent_environment_keys(workflow_ids)
 
 
-def prune_agent_environment_keys(workflow_ids=None, *, limit=None):
-    """Remove the key copies no grant in force covers: those of the
-    Workflows' Agents, or of every Agent when none are named. Call inside a
-    transaction. Returns how many it removed, at most ``limit``."""
+def prune_agent_environment_keys(workflow_ids):
+    """Remove the key copies no grant in force covers. Call inside a transaction."""
 
     covering = AgentWorkflowGrant.objects.active().filter(
         workflow__agent_id=OuterRef("agent_id"),
         workflow__deleted_at__isnull=True,
         connection__app_environments__environment_id=OuterRef("environment_id"),
     )
-    uncovered = AgentEnvironmentKey.objects.filter(~Exists(covering))
-    if workflow_ids is not None:
-        uncovered = uncovered.filter(
-            agent_id__in=AgentWorkflow.objects.filter(
-                id__in=list(workflow_ids)
-            ).values("agent_id")
-        )
+    uncovered = AgentEnvironmentKey.objects.filter(
+        ~Exists(covering),
+        agent_id__in=AgentWorkflow.objects.filter(id__in=list(workflow_ids)).values(
+            "agent_id"
+        ),
+    )
     # Locked, then checked again, so a grant relying on a copy is seen.
-    stale = uncovered.select_for_update().order_by("id").values_list("id", flat=True)
-    stale = list(stale[:limit] if limit else stale)
-    if not stale:
-        return 0
-    removed, _ = uncovered.filter(id__in=stale).delete()
-    return removed
+    stale = list(
+        uncovered.select_for_update().order_by("id").values_list("id", flat=True)
+    )
+    if stale:
+        uncovered.filter(id__in=stale).delete()
 
 
 def has_default_policy(stored_policy):

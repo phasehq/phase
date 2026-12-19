@@ -58,6 +58,7 @@ from api.utils.agent_app_access import (
     check_app_connection,
     connection_environments,
     environments_seen_by,
+    prune_agent_environment_keys,
     released_classes,
     require_member_can_release,
     require_member_can_release_grant,
@@ -1054,6 +1055,10 @@ class EnableAgentServerSideKeyManagementMutation(graphene.Mutation):
         with transaction.atomic():
             agent = _lock_active_agent(initial.id)
             was_enabled = bool(agent.server_wrapped_keyring)
+            if not was_enabled:
+                prune_agent_environment_keys(
+                    agent.workflows.values_list("id", flat=True)
+                )
             if (
                 not was_enabled
                 and agent.environment_keys.filter(

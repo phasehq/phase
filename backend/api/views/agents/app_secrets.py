@@ -286,18 +286,19 @@ class _Unreadable(Exception):
 
 
 def _opened_secrets(request, environment):
-    """The secrets an end-to-end write carries, with keys and values opened
-    with the server's copy of the environment's key."""
+    """The secrets an end-to-end write carries, with keys, values and comments
+    opened with the server's copy of the environment's key."""
 
     public_key, private_key = get_environment_keys(environment.id)
     opened = []
     for secret in _body_secrets(request):
         entry = dict(secret)
-        for name in ("key", "value"):
-            text = entry.get(name)
-            # Nothing to open; the view refuses what is not ciphertext.
-            if not (isinstance(text, str) and text and validate_encrypted_string(text)):
+        for name in ("key", "value", "comment"):
+            if name not in entry or (name == "comment" and entry[name] == ""):
                 continue
+            text = entry[name]
+            if not (isinstance(text, str) and text and validate_encrypted_string(text)):
+                raise _Unreadable
             try:
                 entry[name] = decrypt_asymmetric(text, private_key, public_key)
             except Exception as exc:
@@ -312,9 +313,7 @@ def _has_wrong_key_digest(request, opened, environment):
     sent, and stores that digest."""
 
     for secret, entry in zip(_body_secrets(request), opened):
-        key = secret.get("key")
-        # The view refuses a key that is not ciphertext.
-        if not (isinstance(key, str) and key and validate_encrypted_string(key)):
+        if "key" not in secret:
             continue
         if not entry["key"].strip() or compute_key_digest(
             entry["key"], environment.id
@@ -412,7 +411,7 @@ def _check_written_values(request, workflow, environment, end_to_end, call):
             raise AgentSecretsRefusal(
                 status.HTTP_400_BAD_REQUEST,
                 "invalid_ciphertext",
-                "A key or value is not encrypted to the key of "
+                "A key, value or comment is not encrypted to the key of "
                 f"{_environment_label(environment)}.",
             )
         if _has_wrong_key_digest(request, secrets, environment):

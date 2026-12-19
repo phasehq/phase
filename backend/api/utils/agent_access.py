@@ -71,10 +71,8 @@ def end_connection_access(grants, *, ended_at=None):
 
 
 def end_lapsed_access(grants, *, now=None):
-    """End the grants in a queryset whose expiry has passed.
-
-    Run whenever grants are next read, and hourly by ``api.tasks.agent_key_copies``.
-    """
+    """End the grants in a queryset whose expiry has passed. Run whenever
+    grants are next read."""
 
     now = now or timezone.now()
     lapsed = grants.lapsed(now)
