@@ -1006,7 +1006,7 @@ def reschedule(rotating_secret, *, trigger_syncs: bool = True):
 TEARDOWN_BACKOFF_SECONDS = (60, 300, 900, 1800, 3600)
 
 
-def run_teardown(provider_id, authentication_id, config, rotating_secret_id) -> Optional[ProviderError]:
+def run_teardown(provider_id, authentication_id, config, caller_id) -> Optional[ProviderError]:
     """Remove what the provider set up for a rotating secret, such as a user
     Phase created. Returns the error when it may work on a retry."""
     try:
@@ -1019,28 +1019,28 @@ def run_teardown(provider_id, authentication_id, config, rotating_secret_id) -> 
         summary = provider_cls.teardown(
             get_credentials(authentication_id) if authentication_id else {},
             config or {},
-            caller_id=str(rotating_secret_id),
+            caller_id=str(caller_id),
         )
     except ProviderError as e:
         logger.warning(
             "Teardown failed for rotating secret %s: %s",
-            rotating_secret_id,
+            caller_id,
             e.user_message,
         )
         return e if e.retryable else None
     except Exception:
-        logger.exception("Teardown failed for rotating secret %s", rotating_secret_id)
+        logger.exception("Teardown failed for rotating secret %s", caller_id)
         return None
     if summary:
-        logger.info("Teardown for rotating secret %s: %s", rotating_secret_id, summary)
+        logger.info("Teardown for rotating secret %s: %s", caller_id, summary)
     return None
 
 
 @job(QUEUE_NAME, timeout=120)
-def teardown_rotating_secret(provider_id, authentication_id, config, rotating_secret_id, attempt: int = 1):
+def teardown_rotating_secret(provider_id, authentication_id, config, caller_id, attempt: int = 1):
     """Runs after the rotating secret's credentials are revoked. Takes what it
     needs as arguments, as the row may be gone by then."""
-    error = run_teardown(provider_id, authentication_id, config, rotating_secret_id)
+    error = run_teardown(provider_id, authentication_id, config, caller_id)
     if error and attempt <= len(TEARDOWN_BACKOFF_SECONDS):
         _scheduler().enqueue_at(
             timezone.now() + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
@@ -1048,7 +1048,7 @@ def teardown_rotating_secret(provider_id, authentication_id, config, rotating_se
             provider_id,
             authentication_id,
             config,
-            rotating_secret_id,
+            caller_id,
             attempt + 1,
         )
 
