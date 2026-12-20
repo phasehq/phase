@@ -1,5 +1,5 @@
 import { ProviderCredentialsType } from '@/apollo/graphql'
-import { FaCog, FaTimes } from 'react-icons/fa'
+import { FaCog, FaExclamationTriangle, FaTimes } from 'react-icons/fa'
 import { UpdateProviderCredentials } from './UpdateProviderCredentials'
 import { Dialog, Transition } from '@headlessui/react'
 import { useState, Fragment, useContext } from 'react'
@@ -40,6 +40,11 @@ export const ProviderCredentialCard = (props: { credential: ProviderCredentialsT
     ? userCanUpdateCredentials || userCanDeleteCredentials
     : false
 
+  const missingExternalId =
+    credential.provider?.id === 'aws_assume_role' &&
+    !!credential.credentials &&
+    !JSON.parse(credential.credentials).external_id
+
   return (
     <div className="grid grid-cols-5 gap-4 justify-between py-1.5 px-4 rounded-lg border border-neutral-500/40 bg-zinc-100 dark:bg-zinc-800 text-xs font-medium">
       <div className="flex gap-2 items-center">
@@ -48,7 +53,20 @@ export const ProviderCredentialCard = (props: { credential: ProviderCredentialsT
         <div>{credential.provider!.name}</div>
       </div>
 
-      <div className="flex gap-2 items-center">{credential.name}</div>
+      <div className="flex gap-2 items-center">
+        {credential.name}
+        {missingExternalId && (
+          <FaExclamationTriangle
+            className="shrink-0 text-amber-600 dark:text-amber-400"
+            title={
+              userCanUpdateCredentials
+                ? 'No External ID. Open Manage to add one.'
+                : 'No External ID'
+            }
+            aria-label="No External ID"
+          />
+        )}
+      </div>
 
       <div className="flex gap-2 items-center">
         {`Used with ${plural(credential.syncCount ?? 0, 'integration')}`}

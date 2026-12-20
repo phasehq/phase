@@ -1781,6 +1781,7 @@ class AWSValidationResultType(graphene.ObjectType):
     method = graphene.String()
     error = graphene.String()
     assumed_role_arn = graphene.String()
+    role_ignores_external_id = graphene.Boolean()
 
 
 class AwsIamConfigType(graphene.ObjectType):
