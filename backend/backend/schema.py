@@ -113,6 +113,7 @@ from .graphene.mutations.syncing import (
     CreateRenderSync,
     CreateVercelSync,
     GenerateGCPWorkloadIdentityKey,
+    GenerateAWSExternalId,
     ValidateGCPWorkloadIdentity,
 )
 from .graphene.mutations.access import (
@@ -185,7 +186,6 @@ from .graphene.queries.syncing import (
     resolve_coolify_applications,
     resolve_azure_kv_secrets,
     resolve_gcp_secret_manager_secrets,
-    resolve_validate_aws_assume_role_auth,
     resolve_validate_aws_assume_role_credentials,
 )
 from .graphene.queries.identity import (
@@ -675,13 +675,12 @@ class Query(graphene.ObjectType):
 
     test_nomad_creds = graphene.Field(graphene.Boolean, credential_id=graphene.ID())
 
-    validate_aws_assume_role_auth = graphene.Field(AWSValidationResultType)
-
     validate_aws_assume_role_credentials = graphene.Field(
         AWSValidationResultType,
+        organisation_id=graphene.ID(required=True),
         role_arn=graphene.String(required=True),
         region=graphene.String(),
-        external_id=graphene.String(),
+        sealed_external_id=graphene.String(required=True),
     )
 
     stripe_checkout_details = graphene.Field(
@@ -820,8 +819,6 @@ class Query(graphene.ObjectType):
     resolve_test_vault_creds = resolve_test_vault_creds
 
     resolve_test_nomad_creds = resolve_test_nomad_creds
-
-    resolve_validate_aws_assume_role_auth = resolve_validate_aws_assume_role_auth
 
     resolve_validate_aws_assume_role_credentials = (
         resolve_validate_aws_assume_role_credentials
@@ -1716,6 +1713,7 @@ class Mutation(graphene.ObjectType):
 
     # GCP Secret Manager
     generate_gcp_workload_identity_key = GenerateGCPWorkloadIdentityKey.Field()
+    generate_aws_external_id = GenerateAWSExternalId.Field()
     validate_gcp_workload_identity = ValidateGCPWorkloadIdentity.Field()
     create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
 

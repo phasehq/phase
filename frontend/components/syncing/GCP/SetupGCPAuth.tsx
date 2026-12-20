@@ -113,7 +113,7 @@ export const SetupGCPAuth = (props: {
 
   const handleSubmit = async (e: { preventDefault: () => void }) => {
     e.preventDefault()
-    if (!canSave) return
+    if (busy || !canSave) return
     setBusy(true)
     try {
       const credentials = await buildCredentials()
@@ -325,7 +325,7 @@ export const SetupGCPAuth = (props: {
               Save anyway
             </Button>
           )}
-          <Button variant="primary" type="submit" isLoading={busy} disabled={!canSave}>
+          <Button variant="primary" type="submit" isLoading={busy} disabled={busy || !canSave}>
             Verify and save
           </Button>
         </div>

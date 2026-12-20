@@ -4,6 +4,8 @@ from api.utils.organisation_deletion import organisation_is_locked
 from api.utils.resource_deletion import environment_is_locked
 from api.utils.safe_requests import describe_error
 from api.utils.syncing.aws.auth import (
+    ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+    role_arn_outside_assume_role,
     get_aws_secrets_manager_credentials,
     get_aws_assume_role_credentials,
 )
@@ -350,9 +352,17 @@ def perform_github_dependabot_sync(environment_sync):
         )
 
 
+def _refuse_role_arn_outside_assume_role(secrets):
+    return False, {"message": ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE}
+
+
 @job("default", timeout=DEFAULT_TIMEOUT)
 def perform_aws_sm_sync(environment_sync):
     project_info = environment_sync.options
+
+    if role_arn_outside_assume_role(environment_sync.authentication):
+        handle_sync_event(environment_sync, _refuse_role_arn_outside_assume_role)
+        return
 
     # Determine authentication method and get appropriate credentials
     credentials = {}

@@ -159,6 +159,13 @@ def resolve_aws_secret_manager_secrets(root, info, credential_id):
     credential = get_readable_credential(
         info, credential_id, ("aws", "aws_assume_role"), "AWS Secrets Manager"
     )
+    from api.utils.syncing.aws.auth import (
+        ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+        role_arn_outside_assume_role,
+    )
+
+    if role_arn_outside_assume_role(credential):
+        raise GraphQLError(ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE)
 
     pk, sk = get_server_keypair()
 
@@ -190,32 +197,34 @@ def resolve_aws_secret_manager_secrets(root, info, credential_id):
         raise GraphQLError(ex)
 
 
-def resolve_validate_aws_assume_role_auth(root, info):
-    """
-    Validate if AWS assume role authentication is available for the Phase instance.
-    """
-    from api.utils.syncing.aws.auth import validate_aws_assume_role_auth
-
-    try:
-        validation_result = validate_aws_assume_role_auth()
-        return validation_result
-    except Exception as ex:
-        raise GraphQLError(str(ex))
-
-
 def resolve_validate_aws_assume_role_credentials(
-    root, info, role_arn, region=None, external_id=None
+    root, info, organisation_id, role_arn, sealed_external_id, region=None
 ):
     """
     Validate if specific AWS assume role credentials can be successfully used.
     """
-    from api.utils.syncing.aws.auth import validate_aws_assume_role_credentials
+    from api.utils.syncing.aws.auth import (
+        AWSExternalIdError,
+        open_external_id,
+        verify_aws_role,
+    )
+
+    org = Organisation.objects.get(id=organisation_id)
+    user = info.context.user
+    if not (
+        user_has_permission(user, "create", "IntegrationCredentials", org)
+        or user_has_permission(user, "update", "IntegrationCredentials", org)
+    ):
+        raise GraphQLError(
+            "You don't have permission to validate Integration Credentials"
+        )
+    try:
+        external_id = open_external_id(sealed_external_id, org.id)
+    except AWSExternalIdError as ex:
+        return {"valid": False, "message": str(ex)}
 
     try:
-        validation_result = validate_aws_assume_role_credentials(
-            role_arn, region, external_id
-        )
-        return validation_result
+        return verify_aws_role(role_arn.strip(), region, external_id)
     except Exception as ex:
         raise GraphQLError(str(ex))
 
