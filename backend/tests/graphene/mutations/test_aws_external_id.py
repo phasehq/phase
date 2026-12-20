@@ -450,6 +450,17 @@ def test_an_edit_keeps_the_stored_id(monkeypatch, org, server_keys, sts):
     assert sts.calls == []
 
 
+def test_a_stored_id_cannot_be_replaced(monkeypatch, org, server_keys, sts):
+    _allow(monkeypatch)
+    mocks = _patch_credentials(monkeypatch, stored=_stored(server_keys))
+    sts.roles = {ROLE: ID_B}
+
+    with pytest.raises(GraphQLError, match="can't be changed"):
+        _update(_request(server_keys, package=seal_external_id("org-1", ID_B)))
+
+    mocks.credential.save.assert_not_called()
+
+
 def test_an_old_role_arn_is_kept_working_on_a_rename(monkeypatch, org, server_keys, sts):
     _allow(monkeypatch)
     unusual = "arn:aws:iam::123456789012:role/team~ops/phase"

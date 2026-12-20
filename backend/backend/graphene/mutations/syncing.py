@@ -478,6 +478,8 @@ def aws_assume_role_credentials(credentials, organisation_id, stored=None):
     role_changed = stored is None or role_arn != stored_role_arn
 
     package = credentials.get("sealed_external_id")
+    if package and stored is not None and decrypt(stored.get("external_id")):
+        raise GraphQLError("This credential's External ID can't be changed.")
     if package:
         try:
             external_id = open_external_id(package, organisation_id)
