@@ -4,7 +4,7 @@ import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql
 import CreateNewNetlifySync from '@/graphql/mutations/syncing/netlify/createNetlifySync.gql'
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
 import { Fragment, useContext, useEffect, useState } from 'react'
-import { Combobox, RadioGroup, Transition } from '@headlessui/react'
+import { Combobox, Listbox, RadioGroup, Transition } from '@headlessui/react'
 import clsx from 'clsx'
 import { FaAngleDoubleDown, FaChevronDown, FaCircle, FaDotCircle } from 'react-icons/fa'
 import { SiNetlify } from 'react-icons/si'
@@ -29,19 +29,69 @@ import {
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
-const Choice = (props: { selected: boolean; onClick: () => void; children: React.ReactNode }) => (
-  <div
-    role="button"
-    onClick={props.onClick}
-    className={clsx(
-      'flex items-center gap-2 py-1 px-2 cursor-pointer hover:border-zinc-300 dark:hover:border-zinc-700 border border-zinc-200 dark:border-zinc-800 rounded-full text-zinc-900 dark:text-zinc-100',
-      props.selected ? 'bg-zinc-200 dark:bg-zinc-700' : 'bg-zinc-100 dark:bg-zinc-800'
-    )}
-  >
-    {props.selected ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-    <span>{props.children}</span>
-  </div>
-)
+type SelectOption = { id: string; name: string; description?: string }
+
+const Select = (props: {
+  label: string
+  value: string
+  options: SelectOption[]
+  onChange: (id: string) => void
+}) => {
+  const selected = props.options.find((option) => option.id === props.value)
+
+  return (
+    <Listbox value={props.value} onChange={props.onChange}>
+      {({ open }) => (
+        <div className="relative">
+          <Listbox.Label as={Fragment}>
+            <label className="block text-neutral-500 text-sm mb-2">{props.label}</label>
+          </Listbox.Label>
+          <Listbox.Button as={Fragment}>
+            <div
+              className={clsx(
+                'px-2 py-1.5 flex items-center justify-between cursor-pointer bg-zinc-100 dark:bg-zinc-800/60 text-zinc-800 dark:text-white text-sm border border-neutral-500/20 focus:outline outline-emerald-500',
+                open ? 'rounded-t-md' : 'rounded-md'
+              )}
+            >
+              {selected?.name}
+              <FaChevronDown
+                className={clsx(
+                  'transition-transform ease duration-300 text-neutral-500 text-xs',
+                  open ? 'rotate-180' : 'rotate-0'
+                )}
+              />
+            </div>
+          </Listbox.Button>
+          <Listbox.Options>
+            <div className="bg-zinc-100 w-full dark:bg-zinc-800 p-1.5 rounded-b-md shadow-2xl absolute z-20 space-y-1 border border-t-0 border-neutral-500/20 max-h-72 overflow-y-auto">
+              {props.options.map((option) => (
+                <Listbox.Option key={option.id} value={option.id} as={Fragment}>
+                  {({ active }) => (
+                    <div
+                      className={clsx(
+                        'flex items-baseline justify-between gap-4 px-2 py-1.5 cursor-pointer rounded-md',
+                        active && 'bg-zinc-200 dark:bg-zinc-700'
+                      )}
+                    >
+                      <span className="text-sm font-medium text-black dark:text-white">
+                        {option.name}
+                      </span>
+                      {option.description && (
+                        <span className="text-2xs text-neutral-500 text-right">
+                          {option.description}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </Listbox.Option>
+              ))}
+            </div>
+          </Listbox.Options>
+        </div>
+      )}
+    </Listbox>
+  )
+}
 
 export const CreateNetlifySync = (props: { appId: string; closeModal: () => void }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -242,20 +292,14 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
 
             <div className="space-y-4">
               {teams.length > 1 && (
-                <div className="space-y-2">
-                  <label className="block text-neutral-500 text-sm">Netlify team</label>
-                  <div className="flex flex-wrap gap-2">
-                    {teams.map((option) => (
-                      <Choice
-                        key={option.id}
-                        selected={team?.id === option.id}
-                        onClick={() => option.id !== team?.id && selectTeam(option)}
-                      >
-                        {option.name}
-                      </Choice>
-                    ))}
-                  </div>
-                </div>
+                <Select
+                  label="Netlify team"
+                  value={team?.id ?? ''}
+                  options={teams}
+                  onChange={(id) =>
+                    id !== team?.id && selectTeam(teams.find((option) => option.id === id) ?? null)
+                  }
+                />
               )}
 
               {sites.length === 0 ? (
@@ -349,18 +393,12 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
               )}
 
               <div className="space-y-2">
-                <label className="block text-neutral-500 text-sm">Deploy context</label>
-                <div className="flex flex-wrap gap-2">
-                  {NETLIFY_CONTEXTS.map((option) => (
-                    <Choice
-                      key={option.id}
-                      selected={context === option.id}
-                      onClick={() => selectContext(option.id)}
-                    >
-                      {option.name}
-                    </Choice>
-                  ))}
-                </div>
+                <Select
+                  label="Deploy context"
+                  value={context}
+                  options={NETLIFY_CONTEXTS}
+                  onChange={selectContext}
+                />
                 <p className="text-neutral-500 text-2xs">
                   {NETLIFY_CONTEXTS.find((option) => option.id === context)?.description} Phase
                   manages this context&apos;s values only; other contexts keep theirs.
@@ -395,14 +433,16 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
                       : "Netlify doesn't allow secret values for local development or for all deploy contexts."}
                   </div>
                 </div>
-                <ToggleSwitch
-                  value={secretAllowed && secret}
-                  disabled={!secretAllowed}
-                  onToggle={() => {
-                    setSecret(!secret)
-                    setConsentGiven(false)
-                  }}
-                />
+                <div className="shrink-0">
+                  <ToggleSwitch
+                    value={secretAllowed && secret}
+                    disabled={!secretAllowed}
+                    onToggle={() => {
+                      setSecret(!secret)
+                      setConsentGiven(false)
+                    }}
+                  />
+                </div>
               </div>
             </div>
           </div>

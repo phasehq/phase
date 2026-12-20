@@ -12,8 +12,8 @@ export const NETLIFY_CONTEXTS: NetlifyContext[] = [
   { id: 'branch', name: 'A branch', description: 'Deploys of one branch, such as staging.' },
   {
     id: 'dev-server',
-    name: 'Preview Server',
-    description: "Netlify's Preview Server and agent runners.",
+    name: 'Preview Server & Agent Runners',
+    description: "Netlify's Preview Server and agent runs.",
   },
   { id: 'dev', name: 'Local development', description: 'netlify dev on your machine.' },
   { id: 'all', name: 'All deploy contexts', description: 'One value for every context.' },

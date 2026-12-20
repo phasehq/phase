@@ -76,7 +76,7 @@ CONTEXT_LABELS = {
     "deploy-preview": "Deploy Previews",
     "branch-deploy": "Branch deploys",
     "dev": "Local development",
-    "dev-server": "Preview Server",
+    "dev-server": "Preview Server & Agent Runners",
 }
 
 
