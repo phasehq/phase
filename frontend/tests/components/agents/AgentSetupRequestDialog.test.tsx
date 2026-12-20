@@ -208,7 +208,7 @@ describe('Agent setup request fulfillment', () => {
     // The service's logo leads the credential, so its kind reads at a glance.
     expect(credential.querySelector('[role="img"][aria-label="AWS"]')).not.toBeNull()
     expect(summary.lastElementChild!.textContent).toBe(
-      "Complete setup connects the credential you pick to a new AWS Connection. It stays inside the Phase proxy, and its secret values are never copied into the Agent's configuration."
+      "Complete setup connects the credential you pick to a new AWS Connection. Anyone who runs this Agent's Workflow can obtain the credential, so add one made for this Agent, not one you use elsewhere."
     )
 
     // Without a service type, the logo follows the credential provider.
@@ -262,7 +262,7 @@ describe('Agent setup request fulfillment', () => {
     expect(credential.textContent).toBe('CredentialOld deploy keysAWS Assume Role')
     expect(summary.textContent).not.toContain('Approved by security')
     expect(summary.lastElementChild!.textContent).toBe(
-      "Update credentials replaces Old deploy keys on the AWS production Connection. It stays inside the Phase proxy, and its secret values are never copied into the Agent's configuration."
+      "Update credentials replaces Old deploy keys on the AWS production Connection. Anyone who runs this Agent's Workflow can obtain the credential, so add one made for this Agent, not one you use elsewhere."
     )
   })
 
@@ -283,7 +283,7 @@ describe('Agent setup request fulfillment', () => {
       await renderUpdate(replacing(before))
       const note = summaryColumns().summary.lastElementChild!
       expect(note.textContent).toBe(
-        `Update credentials replaces ${before ?? 'the credentials'} on the AWS production Connection. It stays inside the Phase proxy, and its secret values are never copied into the Agent's configuration.`
+        `Update credentials replaces ${before ?? 'the credentials'} on the AWS production Connection. Anyone who runs this Agent's Workflow can obtain the credential, so add one made for this Agent, not one you use elsewhere.`
       )
 
       translatePage(document.body)

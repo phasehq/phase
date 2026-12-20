@@ -88,6 +88,7 @@ def _fulfil(space, agent_request, credential_name, **arguments):
         workflow=space.workflow, agent_membership=membership, assigned_by=space.member
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider="aws",
         name=credential_name,
@@ -512,6 +513,7 @@ def test_a_request_that_can_no_longer_be_approved_keeps_its_key_from_another_ask
 
 def _member_replaces_the_credential(space, connection):
     connection.authentication = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="aws", credentials={}
     )
     connection.save(update_fields=["authentication", "updated_at"])

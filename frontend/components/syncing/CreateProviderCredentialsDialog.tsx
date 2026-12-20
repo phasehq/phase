@@ -13,6 +13,7 @@ export const CreateProviderCredentialsDialog = (props: {
   initialName?: string
   /** The initial provider names the exact credential type, e.g. AWS access keys. */
   exactProvider?: boolean
+  purpose?: 'connection'
   triggerLabel?: string
   onCreated?: (credential: CreatedProviderCredential) => void
   closeDialogCallback?: () => void
@@ -92,12 +93,15 @@ export const CreateProviderCredentialsDialog = (props: {
 
                   <div className="space-y-6">
                     <p className="text-neutral-500">
-                      Add a new set of credentials for third-party integrations.
+                      {props.purpose === 'connection'
+                        ? 'Add credentials for Agent Connections. Syncs, rotations and dynamic secrets cannot use them.'
+                        : 'Add a new set of credentials for third-party integrations.'}
                     </p>
                     <CreateProviderCredentials
                       initialProvider={provider}
                       initialName={props.initialName}
                       exactProvider={props.exactProvider}
+                      purpose={props.purpose}
                       onComplete={(credential) => {
                         if (credential) props.onCreated?.(credential)
                         closeModal()

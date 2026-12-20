@@ -460,6 +460,7 @@ def test_the_new_kinds_need_an_action(space):
 
 def test_actions_for_custom_connections_refuse_packaged_ones(space):
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="AWS", credentials={}
     )
     aws = AgentConnection.objects.create(
@@ -1469,6 +1470,7 @@ def test_each_fulfilment_mutation_refuses_the_other_kind_of_request(space):
         )
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="AWS", credentials={}
     )
     integrator = add_member(
@@ -1554,6 +1556,7 @@ def test_a_packaged_fulfilment_records_how_it_was_approved(space):
         )
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="AWS", credentials={}
     )
     integrator = add_member(

@@ -134,7 +134,7 @@ export function AgentSetupRequestDialog({
     error: credentialsError,
     refetch: refetchCredentials,
   } = useQuery(GetSavedCredentials, {
-    variables: { orgId: organisationId },
+    variables: { orgId: organisationId, purpose: 'connection' },
     fetchPolicy: 'cache-and-network',
   })
   const { data: providersData } = useQuery(GetProviderList, {
@@ -343,8 +343,8 @@ export function AgentSetupRequestDialog({
                 {connectionPhrase}.
               </>
             )}{' '}
-            It stays inside the Phase proxy, and its secret values are never copied into the
-            Agent&apos;s configuration.
+            Anyone who runs this Agent&apos;s Workflow can obtain the credential, so add one made
+            for this Agent, not one you use elsewhere.
           </p>
         </section>
 
@@ -382,6 +382,7 @@ export function AgentSetupRequestDialog({
               initialProvider={initialProvider}
               exactProvider
               initialName={request.credentialName || `${humanizeAgentValue(providerId)} for Agents`}
+              purpose="connection"
               onCreated={handleCreated}
             />
           )}

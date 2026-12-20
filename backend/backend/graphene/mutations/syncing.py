@@ -491,11 +491,21 @@ class CreateProviderCredentials(graphene.Mutation):
         provider = graphene.String()
         name = graphene.String()
         credentials = graphene.JSONString()
+        purpose = graphene.String(required=False)
 
     credential = graphene.Field(ProviderCredentialsType)
 
     @classmethod
-    def mutate(cls, root, info, org_id, provider, name, credentials):
+    def mutate(
+        cls,
+        root,
+        info,
+        org_id,
+        provider,
+        name,
+        credentials,
+        purpose=ProviderCredentials.INTEGRATION,
+    ):
 
         org = Organisation.objects.get(id=org_id)
 
@@ -511,6 +521,8 @@ class CreateProviderCredentials(graphene.Mutation):
             raise GraphQLError("Credential name must be between 1 and 64 characters")
         if not isinstance(credentials, dict):
             raise GraphQLError("Credentials must be an object")
+        if purpose not in dict(ProviderCredentials.PURPOSES):
+            raise GraphQLError("Unknown credential purpose")
 
         if provider == Providers.GCP["id"]:
             credentials = gcp_credentials_from_identity(credentials, org.id)
@@ -518,7 +530,11 @@ class CreateProviderCredentials(graphene.Mutation):
         validate_credential_values(provider, credentials, org.id)
 
         credential = ProviderCredentials.objects.create(
-            organisation=org, name=name, provider=provider, credentials=credentials
+            organisation=org,
+            name=name,
+            provider=provider,
+            credentials=credentials,
+            purpose=purpose,
         )
 
         return CreateProviderCredentials(credential=credential)
@@ -828,7 +844,7 @@ class CreateCloudflarePagesSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -898,7 +914,7 @@ class CreateAWSSecretsManagerSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -986,7 +1002,7 @@ class CreateGitHubActionsSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1117,7 +1133,7 @@ class CreateGitHubDependabotSync(graphene.Mutation):
                 raise GraphQLError("Repository name is required for repository syncs")
             sync_options = {"repo_name": repo_name, "owner": owner}
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1171,7 +1187,7 @@ class CreateVaultSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1238,7 +1254,7 @@ class CreateNomadSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1320,7 +1336,7 @@ class CreateGitLabCISync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1416,7 +1432,7 @@ class CreateRailwaySync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1504,7 +1520,7 @@ class CreateSupabaseSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1590,7 +1606,7 @@ class CreateCoolifySync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1682,7 +1698,7 @@ class CreateVercelSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1764,7 +1780,7 @@ class CreateAzureKeyVaultSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1875,7 +1891,7 @@ class CreateGCPSecretManagerSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2077,7 +2093,7 @@ class UpdateSyncAuthentication(graphene.Mutation):
         ):
             raise GraphQLError("You don't have permission to update Integrations")
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env_sync.environment.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2121,7 +2137,7 @@ class CreateCloudflareWorkersSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2201,7 +2217,7 @@ class CreateRenderSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."

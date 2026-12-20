@@ -175,6 +175,7 @@ def contract(db):
 
 def _credential(contract, *, provider="aws", name="AWS deploy"):
     return ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider=provider,
         name=name,
@@ -190,6 +191,7 @@ def _encrypted_aws_credential(contract):
         "region": "us-east-2",
     }
     return ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="aws",
         name="AWS EC2 RDS S3 full access",
@@ -228,6 +230,7 @@ def _encrypted_postgres_values(
 def _encrypted_postgres_credential(contract, **values):
     encrypted, material = _encrypted_postgres_values(**values)
     return ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="postgres",
         name="PostgreSQL application database",
@@ -339,7 +342,7 @@ def test_a_saved_credential_counts_the_live_connections_it_backs(contract):
     retired.save(update_fields=["deleted_at"])
 
     result = schema.execute(
-        "query($orgId: ID!) { savedCredentials(orgId: $orgId) { id agentConnectionCount } }",
+        "query($orgId: ID!) { savedCredentials(orgId: $orgId, purpose: \"connection\") { id agentConnectionCount } }",
         variables={"orgId": str(contract["organisation"].id)},
         context_value=contract["info"].context,
     )
@@ -1181,6 +1184,7 @@ def _connection_elsewhere():
     )
     member = _member(organisation, "elsewhere")
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=organisation, provider="aws", name="AWS", credentials={}
     )
     connection = AgentConnection.objects.create(
@@ -1484,6 +1488,7 @@ def test_provider_credentials_reject_undeclared_fields(contract):
 def test_blank_optional_endpoint_matches_an_absent_one(contract):
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="github",
         name="GitHub",
@@ -1653,6 +1658,7 @@ def test_credential_update_names_only_the_connections_own_credential(contract):
 def test_assumed_role_credentials_carry_the_sts_expiry(contract, monkeypatch):
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="aws_assume_role",
         name="AWS deploy role",
@@ -1731,6 +1737,7 @@ def test_assumed_role_credentials_are_renewed_near_expiry_and_never_outlive_acce
 ):
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="aws_assume_role",
         name="AWS deploy role",
@@ -1795,6 +1802,7 @@ def test_assumed_role_credentials_are_renewed_near_expiry_and_never_outlive_acce
 def test_assuming_a_role_holds_no_row_locks(contract, monkeypatch):
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=contract["organisation"],
         provider="aws_assume_role",
         name="AWS deploy role",
@@ -2002,3 +2010,48 @@ def test_fulfilling_a_request_whose_connection_was_deleted_is_refused(contract):
             credential_id=credential.id,
             expected_credential_revision=credential.revision,
         )
+
+
+# A credential saved for syncs, rotations and dynamic secrets never backs an
+# Agent Connection, and one added for a Connection is never offered to them.
+@pytest.mark.django_db
+def test_integration_and_connection_credentials_stay_apart(contract):
+    integration, _ = _encrypted_aws_credential(contract)
+    integration.purpose = ProviderCredentials.INTEGRATION
+    integration.save(update_fields=["purpose"])
+    with pytest.raises(GraphQLError, match="Add a credential for this Connection"):
+        CreateAgentConnectionMutation.mutate(
+            None,
+            contract["info"],
+            organisation_id=contract["organisation"].id,
+            name="AWS deploy",
+            service_type="aws",
+            authentication_id=integration.id,
+            config=None,
+        )
+
+    connection = _granted_aws_connection(contract)
+    assert not ProviderCredentials.integrations.filter(
+        id=connection.authentication_id
+    ).exists()
+    for purpose, expected in (("", integration.id), ("connection", connection.authentication_id)):
+        argument = f', purpose: "{purpose}"' if purpose else ""
+        listed = schema.execute(
+            "query($orgId: ID!) { savedCredentials(orgId: $orgId%s) { id } }" % argument,
+            variables={"orgId": str(contract["organisation"].id)},
+            context_value=contract["info"].context,
+        )
+        assert listed.errors is None, listed.errors
+        assert listed.data["savedCredentials"] == [{"id": str(expected)}]
+
+
+# A Connection whose credential was not added for it is not released.
+@pytest.mark.django_db
+def test_a_connection_on_an_integration_credential_is_not_released(contract):
+    connection = _granted_aws_connection(contract)
+    ProviderCredentials.objects.filter(id=connection.authentication_id).update(
+        purpose=ProviderCredentials.INTEGRATION
+    )
+    with pytest.raises(AgentRuntimeError) as exc_info:
+        _config(_caller(contract, **_AWS_CLIENT))
+    assert exc_info.value.code == "credential_resolution_failed"

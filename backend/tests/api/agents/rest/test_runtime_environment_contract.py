@@ -117,6 +117,7 @@ def runtime(db):
     for service_type in ("aws", "postgres"):
         service = registry.get_service(service_type)
         credential = ProviderCredentials.objects.create(
+            purpose=ProviderCredentials.CONNECTION,
             organisation=organisation,
             provider=service_type,
             name=f"{service['display_name']} credential",

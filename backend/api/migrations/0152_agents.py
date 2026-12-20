@@ -18,6 +18,11 @@ class Migration(migrations.Migration):
             name='revision',
             field=models.UUIDField(db_default=django.contrib.postgres.functions.RandomUUID(), default=uuid.uuid4, editable=False),
         ),
+        migrations.AddField(
+            model_name='providercredentials',
+            name='purpose',
+            field=models.CharField(choices=[('integration', 'Integration'), ('connection', 'Agent Connection')], db_default='integration', default='integration', max_length=16),
+        ),
         migrations.AlterField(
             model_name='auditevent',
             name='resource_type',

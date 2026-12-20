@@ -102,6 +102,7 @@ def _workspace():
     registry = get_config_registry()
     for index, service_type in enumerate(("aws", "postgres"), start=1):
         credential = ProviderCredentials.objects.create(
+            purpose=ProviderCredentials.CONNECTION,
             id=f"00000000-0000-4000-8000-00000000000{index}",
             revision=UUID(f"00000000-0000-4000-9000-00000000000{index}"),
             organisation=organisation,

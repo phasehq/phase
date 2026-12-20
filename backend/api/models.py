@@ -766,7 +766,16 @@ class ServerEnvironmentKey(models.Model):
         self.save()
 
 
+class IntegrationCredentialsManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(purpose=ProviderCredentials.INTEGRATION)
+
+
 class ProviderCredentials(models.Model):
+    INTEGRATION = "integration"
+    CONNECTION = "connection"
+    PURPOSES = [(INTEGRATION, "Integration"), (CONNECTION, "Agent Connection")]
+
     id = models.TextField(default=uuid4, primary_key=True, editable=False)
     organisation = models.ForeignKey(
         Organisation, related_name="credentials", on_delete=models.CASCADE
@@ -776,9 +785,15 @@ class ProviderCredentials(models.Model):
     credentials = models.JSONField()
     # The database default lets older app versions insert during a rolling deploy.
     revision = models.UUIDField(default=uuid4, db_default=RandomUUID(), editable=False)
+    purpose = models.CharField(
+        max_length=16, choices=PURPOSES, default=INTEGRATION, db_default=INTEGRATION
+    )
     created_at = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
     deleted_at = models.DateTimeField(blank=True, null=True)
+
+    objects = models.Manager()
+    integrations = IntegrationCredentialsManager()
 
     def save(self, *args, **kwargs):
         fields = kwargs.get("update_fields")

@@ -422,6 +422,7 @@ def packaged_connection(space, service_type="aws", name=None):
         }
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider=service_type,
         name=name or service_type,
@@ -452,6 +453,7 @@ def provider_credential(space, provider, material, name=None):
     from api.models import ProviderCredentials
 
     return ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider=provider,
         name=name or f"{provider} credential",

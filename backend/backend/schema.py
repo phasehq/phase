@@ -675,7 +675,9 @@ class Query(graphene.ObjectType):
     aws_sts_endpoints = graphene.List(graphene.JSONString)
     identity_providers = graphene.List(IdentityProviderType)
 
-    saved_credentials = graphene.List(ProviderCredentialsType, org_id=graphene.ID())
+    saved_credentials = graphene.List(
+        ProviderCredentialsType, org_id=graphene.ID(), purpose=graphene.String()
+    )
     provider_credential = graphene.Field(
         ProviderCredentialsType, credential_id=graphene.ID(required=True)
     )

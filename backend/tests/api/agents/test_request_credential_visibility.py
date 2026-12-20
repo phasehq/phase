@@ -31,6 +31,7 @@ query($orgId: ID!) { savedCredentials(orgId: $orgId) { id name } }
 def space(db):
     space = workspace("request-credential")
     space.credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider="aws",
         name="Production root account",

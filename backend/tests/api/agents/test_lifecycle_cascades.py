@@ -63,6 +63,7 @@ def lifecycle(db):
         **server_held_keys(),
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=organisation, provider="aws", name="AWS", credentials={}
     )
     connection = AgentConnection.objects.create(

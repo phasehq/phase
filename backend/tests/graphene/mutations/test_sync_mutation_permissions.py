@@ -32,7 +32,7 @@ def _patch_sync_mutations(
 
     credential = MagicMock(id="cred-1", organisation=org)
     mock_creds_model = MagicMock()
-    mock_creds_model.objects.get.return_value = credential
+    mock_creds_model.integrations.get.return_value = credential
     monkeypatch.setattr(mutations, "ProviderCredentials", mock_creds_model)
 
     mock_sync_model = MagicMock()
@@ -159,7 +159,7 @@ def _patch_manage_mutations(monkeypatch, *, env_access=True, permission=True):
 
     credential = MagicMock(id="cred-2", organisation=org)
     mock_creds_model = MagicMock()
-    mock_creds_model.objects.get.return_value = credential
+    mock_creds_model.integrations.get.return_value = credential
     monkeypatch.setattr(mutations, "ProviderCredentials", mock_creds_model)
 
     monkeypatch.setattr(

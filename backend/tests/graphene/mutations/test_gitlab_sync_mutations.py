@@ -60,7 +60,7 @@ def sync_mocks(monkeypatch):
         "cred-3": _credential("cred-3", GITLAB_HOST, organisation=org),
     }
     mock_creds_model = MagicMock()
-    mock_creds_model.objects.get.side_effect = lambda id: credentials[id]
+    mock_creds_model.integrations.get.side_effect = lambda id: credentials[id]
     # A credential update locks the row inside a transaction; there is no
     # database here, and these tests store their values in the clear.
     mock_creds_model.objects.select_for_update.return_value.get.side_effect = (

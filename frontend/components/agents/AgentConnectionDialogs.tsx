@@ -91,7 +91,7 @@ function ConnectionDialog({
   const canCreateCredentials =
     !!permissions && userHasPermission(permissions, 'IntegrationCredentials', 'create')
   const { data: credentialsData, refetch: refetchCredentials } = useQuery(GetSavedCredentials, {
-    variables: { orgId: organisationId },
+    variables: { orgId: organisationId, purpose: 'connection' },
     skip: !organisationId || !canReadCredentials,
     fetchPolicy: 'cache-and-network',
   })
@@ -433,6 +433,7 @@ function ConnectionDialog({
           initialProvider={provider}
           exactProvider
           initialName={name.trim() || `${serviceDisplayName} for Agents`}
+          purpose="connection"
           closeDialogCallback={() => setCreatingCredential(false)}
           onCreated={handleCreated}
         />

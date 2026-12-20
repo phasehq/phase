@@ -200,6 +200,14 @@ def _providers_for_service(service):
     return set(service["credential_providers"])
 
 
+def _require_connection_credential(credential):
+    if credential.purpose != ProviderCredentials.CONNECTION:
+        raise GraphQLError(
+            "This credential is for syncs, rotations and dynamic secrets. "
+            "Add a credential for this Connection instead."
+        )
+
+
 def _credential_for_connection(organisation, credential_id, service, *, lock=False):
     queryset = ProviderCredentials.objects
     if lock:
@@ -212,6 +220,7 @@ def _credential_for_connection(organisation, credential_id, service, *, lock=Fal
         )
     except (ProviderCredentials.DoesNotExist, ValueError) as exc:
         raise GraphQLError("Integration Credential not found") from exc
+    _require_connection_credential(credential)
     if credential.provider not in _providers_for_service(service):
         raise GraphQLError("Integration Credential is incompatible with this service")
     return credential
@@ -2844,6 +2853,7 @@ class FulfillAgentRequestMutation(graphene.Mutation):
                 )
             except (ProviderCredentials.DoesNotExist, ValueError) as exc:
                 raise GraphQLError("Integration credential not found") from exc
+            _require_connection_credential(credential)
             if not hmac.compare_digest(
                 str(credential.revision), str(expected_credential_revision or "")
             ):

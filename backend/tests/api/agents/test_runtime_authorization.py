@@ -891,6 +891,7 @@ def test_cancelling_takes_no_field_but_the_workflow():
 
 def _granted_credential(runtime):
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=runtime["organisation"],
         provider="aws",
         name="AWS credential",

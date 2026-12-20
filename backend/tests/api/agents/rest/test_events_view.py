@@ -64,6 +64,7 @@ def runtime(db):
     )
     public_key, _ = get_server_keypair()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=organisation,
         provider="aws",
         name="AWS credential",

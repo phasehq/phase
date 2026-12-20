@@ -602,6 +602,7 @@ def _setup_request(space):
     agent_request.full_clean()
     agent_request.save()
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider="aws",
         name="AWS deploy",

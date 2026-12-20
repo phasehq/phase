@@ -82,7 +82,7 @@ def resolve_services(self, info):
     ]
 
 
-def resolve_saved_credentials(root, info, org_id):
+def resolve_saved_credentials(root, info, org_id, purpose=None):
 
     org = Organisation.objects.get(id=org_id)
 
@@ -91,7 +91,11 @@ def resolve_saved_credentials(root, info, org_id):
     ):
         return []
 
-    return ProviderCredentials.objects.filter(organisation_id=org_id, deleted_at=None)
+    return ProviderCredentials.objects.filter(
+        organisation_id=org_id,
+        deleted_at=None,
+        purpose=purpose or ProviderCredentials.INTEGRATION,
+    )
 
 
 def require_credential_network_access(info, credential):

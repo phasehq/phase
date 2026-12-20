@@ -73,6 +73,7 @@ def capability_runtime(db):
     ):
         service = registry.get_service(service_type)
         credential = ProviderCredentials.objects.create(
+            purpose=ProviderCredentials.CONNECTION,
             organisation=organisation,
             provider=service["credential_providers"][0],
             name=f"{service['display_name']} credential",

@@ -481,6 +481,7 @@ def test_a_stored_definition_that_a_newer_rule_refuses_is_still_named(space):
 
 def test_a_new_connection_names_the_rules_of_a_packaged_connection_on_its_host(space):
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation,
         provider="cloudflare",
         name="Cloudflare",

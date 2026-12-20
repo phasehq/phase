@@ -66,6 +66,8 @@ export const CreateProviderCredentials = (props: {
   initialName?: string
   /** The initial provider names the exact credential type, e.g. AWS access keys. */
   exactProvider?: boolean
+  /** 'connection' for a credential only Agent Connections may use. */
+  purpose?: 'connection'
   onComplete: (credential?: CreatedProviderCredential) => void
 }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -201,12 +203,14 @@ export const CreateProviderCredentials = (props: {
         provider: provider?.id,
         name,
         credentials: encryptedCredentials,
+        purpose: props.purpose,
       },
       refetchQueries: [
         {
           query: GetSavedCredentials,
           variables: {
             orgId: organisation!.id,
+            purpose: props.purpose,
           },
         },
       ],

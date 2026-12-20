@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from graphql import GraphQLError
 
+from api.models import ProviderCredentials
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, random_key_pair
 from api.utils.syncing import auth as syncing_auth
 from api.utils.syncing.gcp import auth as gcp_auth
@@ -234,7 +235,7 @@ def _patch_create(monkeypatch, *, provider="gcp", existing=(), env_access=True, 
 
     credential = MagicMock(id="cred-1", organisation=org, provider=provider)
     creds_model = MagicMock()
-    creds_model.objects.get.return_value = credential
+    creds_model.integrations.get.return_value = credential
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
 
     sync_model = MagicMock()
@@ -384,6 +385,7 @@ def _patch_credentials(monkeypatch, stored=None):
         save=MagicMock(),
     )
     model = MagicMock()
+    model.PURPOSES = ProviderCredentials.PURPOSES
     model.objects.select_for_update.return_value.get.return_value = credential
     model.objects.create.side_effect = lambda **kwargs: SimpleNamespace(**kwargs)
     monkeypatch.setattr(mutations, "ProviderCredentials", model)

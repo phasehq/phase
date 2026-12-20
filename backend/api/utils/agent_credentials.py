@@ -25,6 +25,7 @@ from api.models import (
     AgentWorkflow,
     AgentWorkflowGrant,
     OrganisationMember,
+    ProviderCredentials,
 )
 from api.services import Providers
 from api.utils.access.permissions import account_can_access_workflow
@@ -668,6 +669,10 @@ def _authorized_material(authentication, caller, grant):
 
     locked_grant = _recheck_release(authentication, caller, grant)
     authentication = locked_grant.connection.authentication
+    if authentication.purpose != ProviderCredentials.CONNECTION:
+        raise CredentialResolutionError(
+            "Only a credential added for this Connection can be released to an Agent"
+        )
     try:
         material = get_credentials(authentication.id)
     except Exception as exc:

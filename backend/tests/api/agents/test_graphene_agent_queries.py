@@ -547,6 +547,7 @@ def _grant_connections(agent_org, workflow, names):
     organisation = agent_org["organisation"]
     for name in names:
         credential = ProviderCredentials.objects.create(
+            purpose=ProviderCredentials.CONNECTION,
             organisation=organisation, provider="aws", name=name, credentials={}
         )
         connection = AgentConnection.objects.create(

@@ -662,6 +662,7 @@ def test_a_sealed_release_is_also_refused_when_the_definition_moved(space):
 
 def test_a_custom_connection_must_not_have_an_integration_credential(space):
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="AWS", credentials={}
     )
     type(space.connection).objects.filter(pk=space.connection.pk).update(

@@ -648,6 +648,7 @@ def _packaged_setup(space, **body):
         )
     )
     credential = ProviderCredentials.objects.create(
+        purpose=ProviderCredentials.CONNECTION,
         organisation=space.organisation, provider="aws", name="AWS", credentials={}
     )
     integrator = add_member(

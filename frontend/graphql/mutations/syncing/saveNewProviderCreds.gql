@@ -3,12 +3,14 @@ mutation SaveNewProviderCreds(
   $provider: String!
   $name: String!
   $credentials: JSONString!
+  $purpose: String
 ) {
   createProviderCredentials(
     orgId: $orgId
     provider: $provider
     name: $name
     credentials: $credentials
+    purpose: $purpose
   ) {
     credential {
       id
