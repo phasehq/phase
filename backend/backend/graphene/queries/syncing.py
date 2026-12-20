@@ -197,6 +197,43 @@ def resolve_aws_secret_manager_secrets(root, info, credential_id):
         raise GraphQLError(ex)
 
 
+def resolve_aws_parameter_store_access(root, info, credential_id, region):
+    credential = get_readable_credential(
+        info, credential_id, ("aws", "aws_assume_role"), "AWS Parameter Store"
+    )
+    from api.utils.syncing.aws.auth import (
+        ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+        role_arn_outside_assume_role,
+    )
+    from api.utils.syncing.aws.parameter_store import (
+        check_parameter_store_access,
+        describe_aws_error,
+        validate_region,
+    )
+
+    if role_arn_outside_assume_role(credential):
+        raise GraphQLError(ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE)
+    try:
+        region = validate_region(region)
+    except ValueError as e:
+        raise GraphQLError(str(e))
+
+    pk, sk = get_server_keypair()
+    credentials = {
+        key: decrypt_asymmetric(credential.credentials[key], sk.hex(), pk.hex())
+        for key in ("role_arn", "external_id", "access_key_id", "secret_access_key")
+        if credential.credentials.get(key)
+    }
+
+    try:
+        check_parameter_store_access(credentials, region)
+    except Exception as ex:
+        raise GraphQLError(
+            f"Phase couldn't list parameters in {region}: {describe_aws_error(ex)}"
+        )
+    return True
+
+
 def resolve_validate_aws_assume_role_credentials(
     root, info, organisation_id, role_arn, sealed_external_id, region=None
 ):

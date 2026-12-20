@@ -10,8 +10,14 @@ from api.utils.syncing.aws.auth import (
     generate_external_id,
     open_external_id,
     phase_principal_arn,
+    role_arn_outside_assume_role,
     seal_external_id,
     verify_aws_role,
+)
+from api.utils.syncing.aws.parameter_store import (
+    validate_kms_key_id as validate_aws_kms_key_id,
+    validate_parameter_path,
+    validate_region as validate_aws_region,
 )
 from api.utils.syncing.azure.key_vault import validate_vault_uri
 from api.utils.syncing.gcp.auth import (
@@ -782,6 +788,108 @@ class CreateAWSSecretsManagerSync(graphene.Mutation):
         trigger_sync_tasks(sync)
 
         return CreateAWSSecretsManagerSync(sync=sync)
+
+
+class CreateAWSParameterStoreSync(graphene.Mutation):
+    class Arguments:
+        env_id = graphene.ID()
+        path = graphene.String()
+        credential_id = graphene.ID()
+        region = graphene.String()
+        parameter_path = graphene.String()
+        kms_key_id = graphene.String(required=False)
+        config_as_string = graphene.Boolean(required=False)
+
+    sync = graphene.Field(EnvironmentSyncType)
+
+    @classmethod
+    def mutate(
+        cls,
+        root,
+        info,
+        env_id,
+        path,
+        credential_id,
+        region,
+        parameter_path,
+        kms_key_id=None,
+        config_as_string=False,
+    ):
+        service_id = ServiceConfig.AWS_PARAMETER_STORE["id"]
+
+        try:
+            region = validate_aws_region(region)
+            parameter_path = validate_parameter_path(parameter_path)
+            kms_key_id = validate_aws_kms_key_id(kms_key_id, region)
+        except ValueError as e:
+            raise GraphQLError(str(e))
+
+        env = Environment.objects.get(id=env_id)
+
+        authentication = ProviderCredentials.objects.get(id=credential_id)
+        if authentication.organisation != env.app.organisation:
+            raise GraphQLError(
+                "The credential provided does not belong to this organization."
+            )
+        if authentication.provider not in (
+            Providers.AWS["id"],
+            Providers.AWS_ASSUME_ROLE["id"],
+        ) or role_arn_outside_assume_role(authentication):
+            raise GraphQLError("These credentials can't be used with AWS Parameter Store.")
+
+        if not env.app.sse_enabled:
+            raise GraphQLError("Syncing is not enabled for this environment!")
+
+        if not user_can_access_app(info.context.user.userId, env.app.id):
+            raise GraphQLError("You don't have access to this app")
+
+        if not user_can_access_environment(info.context.user.userId, env.id):
+            raise GraphQLError("You don't have access to this environment")
+
+        if not user_has_permission(
+            info.context.user,
+            "create",
+            "Integrations",
+            env.app.organisation,
+            True,
+            app=env.app,
+        ):
+            raise GraphQLError("You don't have permission to create Integrations")
+
+        sync_options = {
+            "region": region,
+            "parameter_path": parameter_path,
+            "config_as_string": bool(config_as_string),
+        }
+        if kms_key_id:
+            sync_options["kms_key_id"] = kms_key_id
+
+        existing_syncs = EnvironmentSync.objects.filter(
+            environment__app__organisation=env.app.organisation,
+            service=service_id,
+            authentication_id=credential_id,
+            deleted_at=None,
+        )
+        for es in existing_syncs:
+            if (
+                es.options.get("region") == region
+                and es.options.get("parameter_path") == parameter_path
+            ):
+                raise GraphQLError(
+                    "Another sync already writes to this parameter path in this region."
+                )
+
+        sync = EnvironmentSync.objects.create(
+            environment=env,
+            path=normalize_path_string(path),
+            service=service_id,
+            options=sync_options,
+            authentication_id=credential_id,
+        )
+
+        trigger_sync_tasks(sync)
+
+        return CreateAWSParameterStoreSync(sync=sync)
 
 
 class CreateGitHubActionsSync(graphene.Mutation):

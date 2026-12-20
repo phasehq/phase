@@ -4,8 +4,11 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import {
   AWS_IAM_DYNAMIC_SECRETS,
+  AWS_PARAMETER_STORE,
   AWS_SECRETS_MANAGER,
+  awsAddPolicyScript,
   awsCloudShellUrl,
+  awsParameterPathError,
   awsPartition,
   awsRoleArn,
   awsRoleNameForExternalId,
@@ -96,6 +99,42 @@ describe('AWS setup script', () => {
     expect(policyArgument(policy, '--policy-document')).toEqual(AWS_IAM_DYNAMIC_SECRETS.policy)
   })
 
+  it('limits Parameter Store access to the account the role is in', () => {
+    const result = runScript(setupScript({ integration: AWS_PARAMETER_STORE }))
+
+    const policy = policyArgument(
+      result.calls.find((call) => call[1] === 'put-role-policy')!,
+      '--policy-document'
+    )
+    expect(policy.Statement.map((statement: { Resource: string }) => statement.Resource)).toEqual([
+      '*',
+      'arn:aws:ssm:*:123456789012:parameter/*',
+      'arn:aws:kms:*:123456789012:key/*',
+    ])
+    // DescribeParameters needs it to filter by the sync's tags.
+    expect(policy.Statement[0].Action).toContain('tag:GetResources')
+  })
+
+  it('adds Parameter Store access to the role behind an existing credential', () => {
+    const roleArn = 'arn:aws-us-gov:iam::123456789012:role/team/phase-console'
+    const result = runScript(awsAddPolicyScript(roleArn, AWS_PARAMETER_STORE)!)
+
+    expect(result.calls).toHaveLength(1)
+    const [call] = result.calls
+    expect(call.slice(0, 6)).toEqual([
+      'iam',
+      'put-role-policy',
+      '--role-name',
+      'phase-console',
+      '--policy-name',
+      'phase-parameter-store',
+    ])
+    expect(policyArgument(call, '--policy-document').Statement[1].Resource).toBe(
+      'arn:aws-us-gov:ssm:*:123456789012:parameter/*'
+    )
+    expect(awsAddPolicyScript('not-a-role', AWS_PARAMETER_STORE)).toBeNull()
+  })
+
   it('stops before changing anything in the wrong account', () => {
     const result = runScript(setupScript(), { SIGNED_IN: '999999999999' })
 
@@ -110,6 +149,21 @@ describe('AWS setup script', () => {
     ['roleName', "phase'; touch pwned; '"],
   ])('refuses a %s that is not what Phase makes', (field, value) => {
     expect(() => setupScript({ [field]: value })).toThrow()
+  })
+})
+
+describe('AWS parameter paths', () => {
+  it.each([
+    ['/my-service/production', null],
+    ['my/aws/service', null],
+    ['/aws-tools/production', 'reserves'],
+    ['/SSMx', 'reserves'],
+    ['/a b', 'Only letters'],
+    ['/', 'Enter a parameter path'],
+  ])('%s', (path, error) => {
+    const result = awsParameterPathError(path)
+    if (error === null) expect(result).toBeNull()
+    else expect(result).toContain(error)
   })
 })
 
