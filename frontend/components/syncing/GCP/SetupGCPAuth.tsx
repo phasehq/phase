@@ -7,7 +7,7 @@ import { useMutation } from '@apollo/client'
 import { useContext, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { toast } from 'react-toastify'
-import { FaExternalLinkAlt } from 'react-icons/fa'
+import { FaCopy, FaExternalLinkAlt } from 'react-icons/fa'
 import { MdMenuBook } from 'react-icons/md'
 import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
@@ -277,8 +277,10 @@ export const SetupGCPAuth = (props: {
                 with pool ID <code>{GCP_POOL_ID}</code>, provider ID <code>{providerId}</code> and
                 this public key (JWKS):
               </span>
-              <CopyButton value={identity?.jwks ?? ''} buttonVariant="ghost" title="Copy JWKS">
-                <span className="text-2xs">Copy JWKS</span>
+              <CopyButton value={identity?.jwks ?? ''} buttonVariant="secondary" title="Copy JWKS">
+                <span className="flex items-center gap-1 text-2xs">
+                  <FaCopy /> Copy JWKS
+                </span>
               </CopyButton>
             </div>
           </div>

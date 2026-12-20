@@ -31,7 +31,7 @@ import { Alert } from '../../common/Alert'
 import CopyButton from '../../common/CopyButton'
 import Spinner from '../../common/Spinner'
 import { GCPScriptTabs } from '../GCP/GCPScriptTabs'
-import { FaExternalLinkAlt } from 'react-icons/fa'
+import { FaCopy, FaExternalLinkAlt } from 'react-icons/fa'
 import { MdMenuBook } from 'react-icons/md'
 
 interface CredentialState {
@@ -367,9 +367,13 @@ export const SetupAWSAuth = (props: {
                 <code className="break-all">{externalId?.externalId}</code>
                 <CopyButton
                   value={externalId?.externalId ?? ''}
-                  buttonVariant="ghost"
+                  buttonVariant="secondary"
                   title="Copy External ID"
-                />
+                >
+                  <span className="flex items-center gap-1 text-2xs">
+                    <FaCopy /> Copy External ID
+                  </span>
+                </CopyButton>
               </div>
             </div>
 

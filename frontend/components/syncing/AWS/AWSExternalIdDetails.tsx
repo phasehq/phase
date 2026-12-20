@@ -1,7 +1,7 @@
 import GenerateAwsExternalId from '@/graphql/mutations/syncing/aws/generateAwsExternalId.gql'
 import { useMutation } from '@apollo/client'
 import { useContext, useState } from 'react'
-import { FaExclamationTriangle } from 'react-icons/fa'
+import { FaCopy, FaExclamationTriangle } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 import { Button } from '@/components/common/Button'
 import CopyButton from '@/components/common/CopyButton'
@@ -75,10 +75,12 @@ export const AWSExternalIdDetails = (props: {
                 null,
                 2
               )}
-              buttonVariant="ghost"
+              buttonVariant="secondary"
               title="Copy trust policy"
             >
-              <span className="text-2xs">Copy trust policy</span>
+              <span className="flex items-center gap-1 text-2xs">
+                <FaCopy /> Copy trust policy
+              </span>
             </CopyButton>
           )}
         </div>
