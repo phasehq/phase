@@ -7,10 +7,20 @@ export interface RotationConfigField {
   help_text?: string
   help_url?: string
   choices?: string[]
+  choice_labels?: Record<string, string>
   resource_type?: string
   depends_on?: string[]
+  visible_when?: Record<string, string[]>
   masked?: boolean
 }
+
+export const fieldApplies = (
+  field: RotationConfigField,
+  config: Record<string, unknown>
+): boolean =>
+  Object.entries(field.visible_when ?? {}).every(([other, values]) =>
+    values.includes(String(config[other] ?? ''))
+  )
 
 export const isConfigValueMissing = (value: unknown): boolean =>
   value === undefined ||
@@ -22,7 +32,7 @@ export const findMissingRequiredField = (
   config: Record<string, unknown>,
   fields: RotationConfigField[]
 ): RotationConfigField | undefined =>
-  fields.find((f) => f.required && isConfigValueMissing(config[f.id]))
+  fields.find((f) => f.required && fieldApplies(f, config) && isConfigValueMissing(config[f.id]))
 
 export const findInvalidJsonField = (
   config: Record<string, unknown>,
@@ -46,8 +56,10 @@ export const coerceConfigForSubmit = (
   fields: RotationConfigField[]
 ): Record<string, unknown> => {
   const types = new Map(fields.map((f) => [f.id, f.field_type ?? 'string']))
+  const hidden = new Set(fields.filter((f) => !fieldApplies(f, input)).map((f) => f.id))
   const out: Record<string, unknown> = {}
   for (const [key, raw] of Object.entries(input)) {
+    if (hidden.has(key)) continue
     if (typeof raw !== 'string') {
       out[key] = raw
       continue

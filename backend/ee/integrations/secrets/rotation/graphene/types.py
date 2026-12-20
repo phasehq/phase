@@ -44,6 +44,8 @@ class RotationProviderType(graphene.ObjectType):
     key_name_prefix = graphene.String(required=True)
     credential_id_label = graphene.String(required=True)
     template_import = graphene.Field(RotationTemplateImportType)
+    # The stored credential type to pick root credentials from.
+    credential_provider = graphene.String(required=True)
 
 
 class RotationProviderResourceType(graphene.ObjectType):
@@ -210,6 +212,7 @@ def serialize_provider(provider_cls) -> RotationProviderType:
         output_schema=[asdict(f) for f in provider_cls.output_schema],
         key_name_prefix=provider_cls.key_name_prefix,
         credential_id_label=provider_cls.credential_id_label,
+        credential_provider=provider_cls.credential_provider or provider_cls.id,
         template_import=(
             RotationTemplateImportType(**asdict(template_import))
             if template_import

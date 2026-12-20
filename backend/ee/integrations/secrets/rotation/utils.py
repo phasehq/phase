@@ -77,8 +77,11 @@ def validate_key_map(
 
 def validate_provider_config(provider_id: str, config: dict) -> None:
     provider_cls = get_provider(provider_id)
+    effective = {
+        f.id: f.default for f in provider_cls.config_schema if f.default is not None
+    } | config
     for field in provider_cls.config_schema:
-        if field.required and field.id not in config:
+        if field.required and field.applies_to(effective) and field.id not in config:
             if field.default is None:
                 raise ProviderConfigError(
                     f"Missing required config field: {field.id}",

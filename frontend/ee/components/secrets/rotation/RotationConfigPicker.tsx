@@ -146,7 +146,10 @@ export const RotationChoicePicker = ({
     <FieldLabel field={field} helpLink={helpLink} />
     <OptionsListbox
       field={field}
-      options={(field.choices ?? []).map((choice) => ({ id: choice, name: choice }))}
+      options={(field.choices ?? []).map((choice) => ({
+        id: choice,
+        name: field.choice_labels?.[choice] ?? choice,
+      }))}
       value={value}
       onChange={onChange}
       placeholder={`Select ${field.label}`}

@@ -86,6 +86,12 @@ def _create_access_key_response(**overrides):
     }
 
 
+@pytest.fixture(autouse=True)
+def new_keys_work_at_once():
+    with patch(f"{_AWS}.wait_until_usable", return_value=True) as wait:
+        yield wait
+
+
 @pytest.fixture
 def aws_clients():
     """Replace the session builder; each service gets its own client mock."""
@@ -120,12 +126,14 @@ def test_credential_schema_mirrors_stored_aws_credentials():
 
 
 def test_config_and_output_schemas():
-    (user_field,) = AWSProvider.config_schema
+    mode_field, user_field = AWSProvider.config_schema[:2]
+    assert (mode_field.id, mode_field.default) == ("user_mode", "existing")
     assert (user_field.id, user_field.required, user_field.resource_type) == (
         "user_name",
         True,
         "iam_user",
     )
+    assert user_field.visible_when == {"user_mode": ["existing"]}
     assert [(f.id, f.masked) for f in AWSProvider.output_schema] == [
         ("access_key_id", False),
         ("secret_access_key", True),
@@ -278,7 +286,7 @@ def test_mint_creates_an_access_key_for_the_configured_user(aws_clients):
 
     result = AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
-    aws_clients.build_session.assert_called_once_with(ACCESS_KEY_CREDS)
+    aws_clients.build_session.assert_called_once_with(ACCESS_KEY_CREDS, None)
     aws_clients.session.client.assert_called_once_with("iam", config=aws._BOTO_CONFIG)
     aws_clients.iam.create_access_key.assert_called_once_with(UserName="deploy-bot")
     assert result.provider_credential_id == f"deploy-bot:{NEW_KEY_ID}"
@@ -289,7 +297,9 @@ def test_mint_creates_an_access_key_for_the_configured_user(aws_clients):
     assert list(result.values) == [f.id for f in AWSProvider.output_schema]
     assert result.metadata == {
         "user_name": "deploy-bot",
+        "user_created": False,
         "status": "Active",
+        "usable_when_published": True,
         "create_date": "2026-10-22T12:00:00+00:00",
     }
 
@@ -351,19 +361,20 @@ def test_mint_rejects_unexpected_response_shape(aws_clients, response):
     assert NEW_SECRET not in f"{exc.value} {exc.value.user_message} {exc.value.raw}"
 
 
-def test_mint_key_limit_is_transient_with_guidance(aws_clients):
+def test_mint_key_limit_names_the_key_phase_doesnt_manage(aws_clients):
+    # Phase frees its own expiring key first, so a full user has a key of its own.
     aws_clients.iam.create_access_key.side_effect = _client_error(
         "LimitExceeded",
         status=409,
         message="Cannot exceed quota for AccessKeysPerUser: 2",
     )
 
-    with pytest.raises(ProviderTransientError) as exc:
+    with pytest.raises(ProviderConfigError) as exc:
         AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
     assert exc.value.user_message == (
-        "IAM user 'deploy-bot' already has 2 access keys (the AWS limit). Revoke "
-        "the expiring credential in Phase or delete an unused key in AWS."
+        "IAM user 'deploy-bot' already has 2 access keys, the AWS limit. Delete "
+        "the one that isn't in use in AWS, then resume rotation."
     )
     assert exc.value.raw == {
         "error_code": "LimitExceeded",
@@ -381,7 +392,9 @@ def test_mint_unknown_user_is_a_config_error(aws_clients):
     with pytest.raises(ProviderConfigError) as exc:
         AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
-    assert exc.value.user_message == "IAM user 'deploy-bot' not found."
+    assert exc.value.user_message == (
+        "'deploy-bot' wasn't found in AWS: The user with name deploy-bot cannot be found."
+    )
     assert exc.value.raw["error_code"] == "NoSuchEntity"
 
 
@@ -704,7 +717,7 @@ def test_resources_resolver_rejects_non_aws_credentials(
     get_credentials = _patch_queries(monkeypatch, credential_provider)
 
     with pytest.raises(
-        GraphQLError, match="^These credentials can't be used with AWS$"
+        GraphQLError, match="^These credentials can't be used with AWS IAM$"
     ):
         _list_iam_users()
 

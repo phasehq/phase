@@ -72,6 +72,44 @@ describe('required and json validation', () => {
   })
 })
 
+describe('fields shown for one mode only', () => {
+  const modeFields: RotationConfigField[] = [
+    { id: 'user_mode', label: 'IAM user', required: true, choices: ['existing', 'create'] },
+    {
+      id: 'user_name',
+      label: 'Existing IAM user',
+      required: true,
+      visible_when: { user_mode: ['existing'] },
+    },
+    {
+      id: 'new_user_name',
+      label: 'New user name',
+      required: true,
+      visible_when: { user_mode: ['create'] },
+    },
+    {
+      id: 'policy_arns',
+      label: 'Policies',
+      field_type: 'list',
+      visible_when: { user_mode: ['create'] },
+    },
+  ]
+
+  test('only the chosen mode requires its fields', () => {
+    expect(findMissingRequiredField({ user_mode: 'existing' }, modeFields)?.id).toBe('user_name')
+    expect(findMissingRequiredField({ user_mode: 'create' }, modeFields)?.id).toBe('new_user_name')
+  })
+
+  test('values typed for the other mode are not submitted', () => {
+    expect(
+      coerceConfigForSubmit(
+        { user_mode: 'existing', user_name: 'ci', new_user_name: 'x', policy_arns: 'a, b' },
+        modeFields
+      )
+    ).toEqual({ user_mode: 'existing', user_name: 'ci' })
+  })
+})
+
 describe('configFieldDisplayValue', () => {
   test('renders lists, json and scalars for text inputs', () => {
     expect(configFieldDisplayValue(fields[0], ['a', 'b'])).toBe('a, b')

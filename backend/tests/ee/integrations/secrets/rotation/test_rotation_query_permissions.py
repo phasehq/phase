@@ -59,7 +59,7 @@ def _patch(
     openai = SimpleNamespace(
         id="openai",
         name="OpenAI",
-        extra_credential_providers=(),
+        accepted_credential_providers=lambda: ("openai",),
         config_schema=[
             ConfigSchemaField(
                 id="project_id",
@@ -76,7 +76,7 @@ def _patch(
     litellm = SimpleNamespace(
         id="litellm",
         name="LiteLLM",
-        extra_credential_providers=(),
+        accepted_credential_providers=lambda: ("litellm",),
         import_config_from_template=mock_importer,
     )
     providers = {"litellm": litellm, "openai": openai}

@@ -26,6 +26,7 @@ import { encryptAsymmetric } from '@/utils/crypto'
 import {
   coerceConfigForSubmit,
   configFieldDisplayValue,
+  fieldApplies,
   findInvalidJsonField,
   findMissingRequiredField,
   RotationConfigField,
@@ -603,7 +604,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                       credential={credential}
                       setCredential={handleCredentialChange}
                       orgId={organisation!.id}
-                      providerFilter={provider.id}
+                      providerFilter={provider.credentialProvider ?? provider.id}
                       setDefault
                     />
                   </div>
@@ -715,7 +716,9 @@ export const CreateRotatingSecretDialog = forwardRef<
                               This provider has no additional configuration.
                             </div>
                           )}
-                          {configFields.map((field) => renderConfigField(field))}
+                          {configFields
+                            .filter((field) => fieldApplies(field, config))
+                            .map((field) => renderConfigField(field))}
                         </Tab.Panel>
                       </Tab.Panels>
                     </Tab.Group>
@@ -726,7 +729,9 @@ export const CreateRotatingSecretDialog = forwardRef<
                           This provider has no additional configuration.
                         </div>
                       )}
-                      {configFields.map((field) => renderConfigField(field))}
+                      {configFields
+                        .filter((field) => fieldApplies(field, config))
+                        .map((field) => renderConfigField(field))}
                     </div>
                   )}
                 </div>

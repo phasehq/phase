@@ -19,8 +19,8 @@ jest.mock(
   { virtual: true }
 )
 jest.mock(
-  '@/graphql/queries/secrets/rotation/getOpenAIProjects.gql',
-  () => ({ GetOpenAIProjects: 'GetOpenAIProjects' }),
+  '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql',
+  () => ({ GetRotationProviderResources: 'GetRotationProviderResources' }),
   { virtual: true }
 )
 jest.mock(

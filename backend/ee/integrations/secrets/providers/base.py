@@ -33,10 +33,21 @@ class ConfigSchemaField:
     help_text: str = ""
     help_url: str = ""
     choices: list[str] = field(default_factory=list)
+    # Display names for choices, by choice.
+    choice_labels: dict[str, str] = field(default_factory=dict)
     # Options are loaded from the provider via list_resources(resource_type).
     resource_type: str = ""
     # Config fields whose values list_resources needs to scope the options.
     depends_on: list[str] = field(default_factory=list)
+    # Shown, and required, only while another field has one of these values,
+    # e.g. {"user_mode": ["create"]}.
+    visible_when: dict[str, list[str]] = field(default_factory=dict)
+
+    def applies_to(self, config: dict) -> bool:
+        return all(
+            config.get(other, None) in values
+            for other, values in self.visible_when.items()
+        )
 
 
 @dataclass
@@ -78,8 +89,17 @@ class CredentialProvider(abc.ABC):
     # What provider_credential_id is called in the provider's own UI.
     credential_id_label: ClassVar[str] = "Credential ID"
     template_import: ClassVar[TemplateImportSpec | None] = None
+    # The ProviderCredentials.provider type used as root credentials, when it
+    # isn't the provider's own id.
+    credential_provider: ClassVar[str | None] = None
     # Other ProviderCredentials.provider types usable as root credentials.
     extra_credential_providers: ClassVar[tuple[str, ...]] = ()
+    # How many credentials can be live at the provider at once. Before a
+    # rotation that would exceed it, the oldest expiring one is revoked early.
+    max_live_credentials: ClassVar[int | None] = None
+    # mint() and revoke() also receive the values of the other live
+    # credentials, for providers that replace a whole set at once.
+    uses_live_values: ClassVar[bool] = False
 
     @classmethod
     @abc.abstractmethod
@@ -112,12 +132,19 @@ class CredentialProvider(abc.ABC):
         """Revoke a credential by its provider-side ID. 404 must raise ProviderNotFound."""
 
     @classmethod
+    def accepted_credential_providers(cls) -> tuple[str, ...]:
+        return (cls.credential_provider or cls.id, *cls.extra_credential_providers)
+
+    @classmethod
     def accepts_credentials(cls, credential_provider: str) -> bool:
         """Whether a ProviderCredentials.provider type can serve as root credentials."""
-        return (
-            credential_provider == cls.id
-            or credential_provider in cls.extra_credential_providers
-        )
+        return credential_provider in cls.accepted_credential_providers()
+
+    @classmethod
+    def teardown(cls, root_creds: dict, config: dict, *, caller_id: str) -> dict | None:
+        """Remove what mint() set up beyond the credentials themselves, once
+        the rotating secret is deleted and its credentials are revoked."""
+        return None
 
     @classmethod
     def import_config_from_template(

@@ -160,10 +160,76 @@ export const AWS_PARAMETER_STORE: AwsIntegration = {
   }),
 }
 
+export const AWS_IAM_KEY_ROTATION: AwsIntegration = {
+  id: 'aws_iam_key_rotation',
+  name: 'IAM key rotation',
+  policyName: 'phase-iam-key-rotation',
+  policy: {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PhaseIamKeyRotation',
+        Effect: 'Allow',
+        Action: [
+          'iam:ListUsers',
+          'iam:ListGroups',
+          'iam:GetUser',
+          'iam:ListUserTags',
+          'iam:CreateAccessKey',
+          'iam:DeleteAccessKey',
+          'iam:ListAccessKeys',
+          'iam:CreateUser',
+          'iam:TagUser',
+          'iam:DeleteUser',
+          'iam:DeleteLoginProfile',
+          'iam:AttachUserPolicy',
+          'iam:DetachUserPolicy',
+          'iam:ListAttachedUserPolicies',
+          'iam:PutUserPolicy',
+          'iam:DeleteUserPolicy',
+          'iam:ListUserPolicies',
+          'iam:AddUserToGroup',
+          'iam:RemoveUserFromGroup',
+          'iam:ListGroupsForUser',
+        ],
+        Resource: '*',
+      },
+    ],
+  },
+}
+
+export const AWS_ELASTICACHE_ROTATION: AwsIntegration = {
+  id: 'aws_elasticache_rotation',
+  name: 'ElastiCache rotation',
+  policyName: 'phase-elasticache-rotation',
+  policy: {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PhaseElastiCacheRotation',
+        Effect: 'Allow',
+        Action: [
+          'elasticache:DescribeUsers',
+          'elasticache:DescribeUserGroups',
+          'elasticache:ModifyUser',
+          'elasticache:CreateUser',
+          'elasticache:DeleteUser',
+          'elasticache:ModifyUserGroup',
+          'elasticache:ListTagsForResource',
+          'elasticache:AddTagsToResource',
+        ],
+        Resource: '*',
+      },
+    ],
+  },
+}
+
 export const AWS_INTEGRATIONS: AwsIntegration[] = [
   AWS_SECRETS_MANAGER,
   AWS_PARAMETER_STORE,
   AWS_IAM_DYNAMIC_SECRETS,
+  AWS_IAM_KEY_ROTATION,
+  AWS_ELASTICACHE_ROTATION,
 ]
 
 export const awsRoleNameForExternalId = (externalId: string) =>

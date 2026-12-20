@@ -54,12 +54,10 @@ export const EditRotatingSecretDialog = forwardRef<
 >(({ rotatingSecret, onClose }, ref) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
   const { data: providersData } = useQuery(GetRotationProviders)
-  const providerName =
-    (providersData?.rotationProviders as RotationProviderType[] | undefined)?.find(
-      (p) => p.id === rotatingSecret.provider
-    )?.name ??
-    rotatingSecret.provider ??
-    'the provider'
+  const rotationProvider = (
+    providersData?.rotationProviders as RotationProviderType[] | undefined
+  )?.find((p) => p.id === rotatingSecret.provider)
+  const providerName = rotationProvider?.name ?? rotatingSecret.provider ?? 'the provider'
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   useImperativeHandle(ref, () => ({
     openModal: () => dialogRef.current?.openModal(),
@@ -169,7 +167,9 @@ export const EditRotatingSecretDialog = forwardRef<
               credential={credential}
               setCredential={handleCredentialChange}
               orgId={organisation.id}
-              providerFilter={rotatingSecret.provider ?? undefined}
+              providerFilter={
+                rotationProvider?.credentialProvider ?? rotatingSecret.provider ?? undefined
+              }
             />
           )}
         </div>
