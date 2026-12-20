@@ -133,7 +133,7 @@ export const AWS_PARAMETER_STORE: AwsIntegration = {
       {
         Sid: 'PhaseParameterStoreList',
         Effect: 'Allow',
-        Action: ['ssm:DescribeParameters'],
+        Action: ['ssm:DescribeParameters', 'tag:GetResources'],
         Resource: '*',
       },
       {

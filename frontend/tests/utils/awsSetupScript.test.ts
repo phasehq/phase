@@ -111,6 +111,8 @@ describe('AWS setup script', () => {
       'arn:aws:ssm:*:123456789012:parameter/*',
       'arn:aws:kms:*:123456789012:key/*',
     ])
+    // DescribeParameters needs it to filter by the sync's tags.
+    expect(policy.Statement[0].Action).toContain('tag:GetResources')
   })
 
   it('adds Parameter Store access to the role behind an existing credential', () => {
