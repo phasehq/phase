@@ -487,11 +487,15 @@ _USER_MODE_FIELD = ConfigSchemaField(
     choices=[USER_MODE_EXISTING, USER_MODE_CREATE],
     choice_labels={
         USER_MODE_EXISTING: "An existing IAM user",
-        USER_MODE_CREATE: "A new IAM user that Phase creates",
+        USER_MODE_CREATE: "New IAM user",
     },
+    resource_type="iam_user",
+    picks={"field": "user_name", "value": USER_MODE_EXISTING},
+    help_url="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html",
     help_text=(
-        "Phase rotates the access keys of a user you already have, or creates "
-        "one and deletes it when you delete this rotating secret."
+        "Pick the user whose access keys Phase rotates, or a new user that Phase "
+        "creates and deletes with this rotating secret. AWS allows 2 keys per "
+        "user and Phase uses both, so the user shouldn't keep keys of its own."
     ),
 )
 _EXISTING = {"user_mode": [USER_MODE_EXISTING]}
@@ -503,16 +507,9 @@ def iam_user_fields(default_inline_policy: dict | None = None) -> list[ConfigSch
         _USER_MODE_FIELD,
         ConfigSchemaField(
             id="user_name",
-            label="Existing IAM user",
+            label="IAM user",
             required=True,
-            resource_type="iam_user",
             visible_when=_EXISTING,
-            help_url="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html",
-            help_text=(
-                "AWS allows 2 access keys per user, and Phase keeps the previous "
-                "key until the revocation delay ends, so the user shouldn't have "
-                "keys of its own."
-            ),
         ),
         ConfigSchemaField(
             id="new_user_name",

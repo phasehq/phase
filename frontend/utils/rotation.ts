@@ -11,8 +11,14 @@ export interface RotationConfigField {
   resource_type?: string
   depends_on?: string[]
   visible_when?: Record<string, string[]>
+  // A mode field that also lists resources: picking one sets the mode to
+  // `value` and stores the resource in `field`.
+  picks?: { field: string; value: string }
   masked?: boolean
 }
+
+export const pickedFieldIds = (fields: RotationConfigField[]): Set<string> =>
+  new Set(fields.flatMap((f) => (f.picks?.field ? [f.picks.field] : [])))
 
 export const fieldApplies = (
   field: RotationConfigField,

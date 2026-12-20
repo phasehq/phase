@@ -4,6 +4,7 @@ import {
   findInvalidJsonField,
   findMissingRequiredField,
   isConfigValueMissing,
+  pickedFieldIds,
   RotationConfigField,
 } from '@/utils/rotation'
 
@@ -112,6 +113,14 @@ describe('fields shown for one mode only', () => {
     expect(findInvalidJsonField({ ...typed, user_mode: 'create' }, modeFields)?.id).toBe(
       'inline_policy'
     )
+  })
+
+  test('only a field that names a picked field picks one', () => {
+    const fields: RotationConfigField[] = [
+      { id: 'user_mode', label: 'User', picks: { field: 'user_id', value: 'existing' } },
+      { id: 'user_group_id', label: 'Group', picks: {} as RotationConfigField['picks'] },
+    ]
+    expect([...pickedFieldIds(fields)]).toEqual(['user_id'])
   })
 
   test('values typed for the other mode are not submitted', () => {

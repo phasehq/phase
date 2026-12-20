@@ -119,23 +119,6 @@ def _active_user(ec, user_id: str, timeout: float) -> dict | None:
         time.sleep(_POLL_SECONDS)
 
 
-def _settled(ec, user_id: str, group_id: str | None, timeout: float) -> bool:
-    """Whether the user, and the group it was added to, are active again, so
-    the caches accept the new password."""
-    deadline = time.monotonic() + timeout
-    while True:
-        user = _describe_user(ec, user_id) or {}
-        group = {"Status": "active"}
-        if group_id:
-            groups = ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or []
-            group = groups[0] if groups else {}
-        if user.get("Status") == "active" and group.get("Status") == "active":
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(_POLL_SECONDS)
-
-
 def _translate(error: Exception, action: str, subject: str):
     return translate_error(
         error,
@@ -158,7 +141,6 @@ class AWSElastiCacheProvider(CredentialProvider):
     uses_live_values = True
     target_fields = ("user_id", "new_user_id", "new_user_name")
     busy_timeout_seconds = 30
-    ready_timeout_seconds = 30
 
     config_schema = [
         ConfigSchemaField(
@@ -176,25 +158,23 @@ class AWSElastiCacheProvider(CredentialProvider):
             choices=[USER_MODE_EXISTING, USER_MODE_CREATE],
             choice_labels={
                 USER_MODE_EXISTING: "An existing user",
-                USER_MODE_CREATE: "A new user that Phase creates",
+                USER_MODE_CREATE: "New user",
             },
+            resource_type="elasticache_user",
+            depends_on=["region"],
+            picks={"field": "user_id", "value": USER_MODE_EXISTING},
             help_url="https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html",
             help_text=(
-                "Valkey and Redis OSS users with password authentication. Phase "
-                "deletes a user it created when you delete this rotating secret."
+                "Pick a Valkey or Redis OSS user with password authentication, or "
+                "a new user that Phase creates and deletes with this rotating "
+                "secret. The first rotation replaces an existing user's password."
             ),
         ),
         ConfigSchemaField(
             id="user_id",
-            label="Existing user",
+            label="ElastiCache user",
             required=True,
-            resource_type="elasticache_user",
-            depends_on=["region"],
             visible_when=_EXISTING,
-            help_text=(
-                "The first rotation replaces the user's current password, so "
-                "update anything that still uses it."
-            ),
         ),
         ConfigSchemaField(
             id="new_user_id",
@@ -433,7 +413,6 @@ class AWSElastiCacheProvider(CredentialProvider):
                 )
             if group_id and group_id not in (user.get("UserGroupIds") or []):
                 ec.modify_user_group(UserGroupId=group_id, UserIdsToAdd=[user_id])
-            ready = _settled(ec, user_id, group_id, cls.ready_timeout_seconds)
             arn = user.get("ARN") or ""
             account = arn.split(":")[4] if arn.count(":") >= 5 else account_of(root_creds)
         except (ClientError, BotoCoreError) as e:
@@ -448,7 +427,6 @@ class AWSElastiCacheProvider(CredentialProvider):
                 "user_id": user_id,
                 "user_created": created,
                 "previous_kept": len(passwords) - 1,
-                "usable_when_published": ready,
             },
         )
 

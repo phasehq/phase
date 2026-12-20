@@ -28,6 +28,7 @@ import {
   configFieldDisplayValue,
   fieldApplies,
   findInvalidJsonField,
+  pickedFieldIds,
   findMissingRequiredField,
   RotationConfigField,
 } from '@/utils/rotation'
@@ -347,11 +348,14 @@ export const CreateRotatingSecretDialog = forwardRef<
       if (value === undefined) delete next[key]
       // A value picked under the old setting may not exist under the new one.
       ;((provider?.configSchema as SchemaField[] | undefined) ?? []).forEach((f) => {
-        if (f.depends_on?.includes(key) && prev[key] !== value) delete next[f.id]
+        if (f.depends_on?.includes(key) && prev[key] !== value) delete next[f.picks?.field || f.id]
       })
       return next
     })
   }
+
+  const updateConfigValues = (values: Record<string, unknown>) =>
+    setConfig((prev) => ({ ...prev, ...values }))
 
   const renderConfigField = (field: SchemaField) => {
     const helpLink = field.help_url ? (
@@ -374,6 +378,7 @@ export const CreateRotatingSecretDialog = forwardRef<
           field={field}
           value={config[field.id]}
           onChange={(value) => updateConfig(field.id, value)}
+          onPick={updateConfigValues}
           config={config}
           helpLink={helpLink}
         />
@@ -721,7 +726,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                             </div>
                           )}
                           {configFields
-                            .filter((field) => fieldApplies(field, config))
+                            .filter((field) => fieldApplies(field, config) && !pickedFieldIds(configFields).has(field.id))
                             .map((field) => renderConfigField(field))}
                         </Tab.Panel>
                       </Tab.Panels>
@@ -734,7 +739,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                         </div>
                       )}
                       {configFields
-                        .filter((field) => fieldApplies(field, config))
+                        .filter((field) => fieldApplies(field, config) && !pickedFieldIds(configFields).has(field.id))
                         .map((field) => renderConfigField(field))}
                     </div>
                   )}

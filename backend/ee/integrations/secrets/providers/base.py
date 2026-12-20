@@ -42,6 +42,9 @@ class ConfigSchemaField:
     # Shown, and required, only while another field has one of these values,
     # e.g. {"user_mode": ["create"]}.
     visible_when: dict[str, list[str]] = field(default_factory=dict)
+    # A choice field that also lists resources: picking one sets this field to
+    # picks["value"] and stores the resource in picks["field"].
+    picks: dict[str, str] = field(default_factory=dict)
 
     def applies_to(self, config: dict) -> bool:
         return all(

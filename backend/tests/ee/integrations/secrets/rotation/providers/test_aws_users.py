@@ -156,7 +156,7 @@ def test_ses_create_mode_defaults_to_a_send_only_policy():
 @pytest.mark.parametrize(
     ("config", "message"),
     [
-        ({"user_mode": "existing"}, "'Existing IAM user' is required."),
+        ({"user_mode": "existing"}, "'IAM user' is required."),
         ({"user_mode": "create"}, "'New user name' is required."),
     ],
 )
@@ -216,7 +216,7 @@ def test_a_rotation_keeps_the_newest_password_next_to_the_new_one(ec):
 
 def test_a_password_change_waits_for_the_last_one_to_apply(ec):
     busy = {**USER, "Status": "modifying"}
-    ec.describe_users.side_effect = [{"Users": [busy]}, {"Users": [USER]}, {"Users": [USER]}]
+    ec.describe_users.side_effect = [{"Users": [busy]}, {"Users": [USER]}]
     seen_before_change = []
     ec.modify_user.side_effect = lambda **_: seen_before_change.append(ec.describe_users.call_count)
 
@@ -282,7 +282,7 @@ def test_users_phase_cant_rotate_are_refused(ec, user, tags, message):
 
 def test_a_new_user_gets_its_groups_engine_and_joins_it(ec):
     created = {**USER, "UserId": "phase-app", "UserName": "phase-app", "UserGroupIds": []}
-    ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [created]}, {"Users": [created]}]
+    ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [created]}]
 
     AWSElastiCacheProvider.mint(ROOT, EC_CREATE, caller_id="rs-1", live_values=[])
 

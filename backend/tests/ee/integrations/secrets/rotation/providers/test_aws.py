@@ -130,12 +130,13 @@ def test_credential_schema_mirrors_stored_aws_credentials():
 
 def test_config_and_output_schemas():
     mode_field, user_field = AWSProvider.config_schema[:2]
-    assert (mode_field.id, mode_field.default) == ("user_mode", "existing")
-    assert (user_field.id, user_field.required, user_field.resource_type) == (
-        "user_name",
-        True,
+    assert (mode_field.id, mode_field.default, mode_field.resource_type) == (
+        "user_mode",
+        "existing",
         "iam_user",
     )
+    assert mode_field.picks == {"field": "user_name", "value": "existing"}
+    assert (user_field.id, user_field.required) == ("user_name", True)
     assert user_field.visible_when == {"user_mode": ["existing"]}
     assert [(f.id, f.masked) for f in AWSProvider.output_schema] == [
         ("access_key_id", False),
