@@ -31,7 +31,7 @@ export const awsRegions: AwsRegion[] = [
   { region: 'eu-south-2', regionName: 'Europe (Spain)' },
   { region: 'me-south-1', regionName: 'Middle East (Bahrain)' },
   { region: 'me-central-1', regionName: 'Middle East (UAE)' },
-  { region: 'me-south-2', regionName: 'Israel (Tel Aviv)' },
+  { region: 'il-central-1', regionName: 'Israel (Tel Aviv)' },
   { region: 'sa-east-1', regionName: 'South America (São Paulo)' },
   { region: 'cn-north-1', regionName: 'China (Beijing)' },
   { region: 'cn-northwest-1', regionName: 'China (Ningxia)' },
@@ -49,8 +49,19 @@ export type AwsIntegration = {
   id: string
   name: string
   policyName: string
-  policy: Record<string, unknown>
+  policy:
+    | Record<string, unknown>
+    | ((account: { partition: string; accountId: string }) => Record<string, unknown>)
 }
+
+export const awsIntegrationPolicy = (
+  integration: AwsIntegration,
+  partition: string,
+  accountId: string
+) =>
+  typeof integration.policy === 'function'
+    ? integration.policy({ partition, accountId })
+    : integration.policy
 
 export const AWS_SECRETS_MANAGER: AwsIntegration = {
   id: 'aws_secrets_manager',
@@ -112,7 +123,48 @@ export const AWS_IAM_DYNAMIC_SECRETS: AwsIntegration = {
   },
 }
 
-export const AWS_INTEGRATIONS: AwsIntegration[] = [AWS_SECRETS_MANAGER, AWS_IAM_DYNAMIC_SECRETS]
+export const AWS_PARAMETER_STORE: AwsIntegration = {
+  id: 'aws_parameter_store',
+  name: 'AWS Parameter Store',
+  policyName: 'phase-parameter-store',
+  policy: ({ partition, accountId }) => ({
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PhaseParameterStoreList',
+        Effect: 'Allow',
+        Action: ['ssm:DescribeParameters'],
+        Resource: '*',
+      },
+      {
+        Sid: 'PhaseParameterStoreSync',
+        Effect: 'Allow',
+        Action: [
+          'ssm:GetParameters',
+          'ssm:PutParameter',
+          'ssm:DeleteParameters',
+          'ssm:AddTagsToResource',
+          'ssm:RemoveTagsFromResource',
+          'ssm:ListTagsForResource',
+        ],
+        Resource: `arn:${partition}:ssm:*:${accountId}:parameter/*`,
+      },
+      {
+        Sid: 'PhaseParameterStoreKms',
+        Effect: 'Allow',
+        Action: ['kms:Encrypt', 'kms:Decrypt', 'kms:GenerateDataKey'],
+        Resource: `arn:${partition}:kms:*:${accountId}:key/*`,
+        Condition: { StringLike: { 'kms:ViaService': 'ssm.*' } },
+      },
+    ],
+  }),
+}
+
+export const AWS_INTEGRATIONS: AwsIntegration[] = [
+  AWS_SECRETS_MANAGER,
+  AWS_PARAMETER_STORE,
+  AWS_IAM_DYNAMIC_SECRETS,
+]
 
 export const awsRoleNameForExternalId = (externalId: string) =>
   `phase-integration-${externalId.slice(0, 8)}`
@@ -162,7 +214,11 @@ export const awsSetupScript = (options: {
     null,
     2
   )
-  const policy = JSON.stringify(options.integration.policy, null, 2)
+  const policy = JSON.stringify(
+    awsIntegrationPolicy(options.integration, awsPartition(options.principalArn), accountId),
+    null,
+    2
+  )
   return `(
 set -euo pipefail
 ACCOUNT_ID=${shellQuote(accountId)}
@@ -194,3 +250,59 @@ echo "Done: Phase can now assume $ROLE_NAME for ${options.integration.name}."
 )
 `
 }
+
+// Mirrors validate_parameter_path in api/utils/syncing/aws/parameter_store.py.
+export const awsParameterPathError = (path: string): string | null => {
+  const segments = path.split('/').filter(Boolean)
+  if (segments.length === 0) return 'Enter a parameter path, such as /my-service/production.'
+  if (!segments.every((segment) => /^[A-Za-z0-9_.-]+$/.test(segment)))
+    return 'Only letters, numbers, periods, hyphens and underscores between the slashes.'
+  if (/^(aws|ssm)/i.test(segments[0]))
+    return 'AWS reserves parameter paths that begin with aws or ssm.'
+  if (segments.length > 14) return 'A parameter path can have at most 14 levels.'
+  if (`/${segments.join('/')}`.length > 512)
+    return 'A parameter path can be at most 512 characters long.'
+  return null
+}
+
+// Mirrors validate_kms_key_id in api/utils/syncing/aws/parameter_store.py.
+const AWS_KMS_KEY_ID =
+  '(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})'
+const AWS_KMS_ALIAS = 'alias/[A-Za-z0-9/_-]{1,250}'
+const AWS_KMS_KEY_REGEX = new RegExp(
+  `^(?:${AWS_KMS_KEY_ID}|${AWS_KMS_ALIAS}|arn:aws[a-z-]*:kms:([a-z0-9-]+):\\d{12}:(?:key/${AWS_KMS_KEY_ID}|${AWS_KMS_ALIAS}))$`
+)
+
+export const awsKmsKeyError = (key: string, region: string): string | null => {
+  if (!key) return null
+  const match = key.match(AWS_KMS_KEY_REGEX)
+  if (!match) return 'Enter a KMS key ID, key ARN, alias name (alias/my-key) or alias ARN.'
+  if (match[1] && match[1] !== region)
+    return `The KMS key must be in the same region as the parameters (${region}).`
+  return null
+}
+
+/** Adds an integration's permissions to the role behind an existing credential. */
+export const awsAddPolicyScript = (roleArn: string, integration: AwsIntegration) => {
+  const match = roleArn.match(
+    /^arn:(aws[a-z-]*):iam::(\d{12}):role\/(?:[\w+=,.@-]+\/)*([\w+=,.@-]{1,64})$/
+  )
+  if (!match) return null
+  const [, partition, accountId, roleName] = match
+  const policy = JSON.stringify(awsIntegrationPolicy(integration, partition, accountId), null, 2)
+  return `aws iam put-role-policy --role-name ${shellQuote(roleName)} \\
+  --policy-name ${shellQuote(integration.policyName)} \\
+  --policy-document ${shellQuote(policy)}
+`
+}
+
+export const normalizeAwsParameterPath = (path: string) =>
+  `/${path.split('/').filter(Boolean).join('/')}`
+
+export const defaultAwsParameterPath = (appName: string, envName: string) =>
+  normalizeAwsParameterPath(
+    `${appName}/${envName}`
+      .toLowerCase()
+      .replace(/[^a-z0-9_./-]+/g, '-')
+      .replace(/-{2,}/g, '-')
+  )

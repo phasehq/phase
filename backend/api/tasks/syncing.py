@@ -1,5 +1,5 @@
 from django.utils import timezone
-from api.services import ServiceConfig
+from api.services import Providers, ServiceConfig
 from api.utils.organisation_deletion import organisation_is_locked
 from api.utils.resource_deletion import environment_is_locked
 from api.utils.safe_requests import describe_error
@@ -10,6 +10,7 @@ from api.utils.syncing.aws.auth import (
     get_aws_assume_role_credentials,
 )
 from api.utils.syncing.aws.secrets_manager import sync_aws_secrets
+from api.utils.syncing.aws.parameter_store import sync_aws_parameter_store
 from api.utils.syncing.github.actions import (
     get_gh_actions_credentials,
     sync_github_secrets,
@@ -87,6 +88,7 @@ def trigger_sync_tasks(env_sync):
         ServiceConfig.CLOUDFLARE_PAGES["id"]: perform_cloudflare_pages_sync,
         ServiceConfig.CLOUDFLARE_WORKERS["id"]: perform_cloudflare_workers_sync,
         ServiceConfig.AWS_SECRETS_MANAGER["id"]: perform_aws_sm_sync,
+        ServiceConfig.AWS_PARAMETER_STORE["id"]: perform_aws_parameter_store_sync,
         ServiceConfig.GITHUB_ACTIONS["id"]: perform_github_actions_sync,
         ServiceConfig.GITHUB_DEPENDABOT["id"]: perform_github_dependabot_sync,
         ServiceConfig.HASHICORP_VAULT["id"]: perform_vault_sync,
@@ -170,7 +172,7 @@ def cancel_sync_tasks(env_sync):
             pass
 
 
-def handle_sync_event(environment_sync, sync_function, *args, **kwargs):
+def handle_sync_event(environment_sync, sync_function, *args, include_type=False, **kwargs):
 
     EnvironmentSync = apps.get_model("api", "EnvironmentSync")
     EnvironmentSyncEvent = apps.get_model("api", "EnvironmentSyncEvent")
@@ -202,7 +204,9 @@ def handle_sync_event(environment_sync, sync_function, *args, **kwargs):
                 .values_list("path", flat=True)
                 .get(id=environment_sync.id)
             )
-            secrets = get_environment_secrets(environment_sync.environment, path)
+            secrets = get_environment_secrets(
+                environment_sync.environment, path, include_type=include_type
+            )
 
         if environment_sync.authentication is None:
             sync_data = (
@@ -387,6 +391,35 @@ def perform_aws_sm_sync(environment_sync):
         credentials.get("role_arn"),
         credentials.get("external_id"),
     )
+
+
+@job("default", timeout=DEFAULT_TIMEOUT)
+def perform_aws_parameter_store_sync(environment_sync):
+    options = environment_sync.options
+
+    def sync(secrets):
+        credential = environment_sync.authentication
+        if credential.provider == Providers.AWS_ASSUME_ROLE["id"]:
+            credentials = get_aws_assume_role_credentials(environment_sync)
+        elif credential.provider == Providers.AWS["id"] and not role_arn_outside_assume_role(
+            credential
+        ):
+            credentials = get_aws_secrets_manager_credentials(environment_sync)
+        else:
+            return False, {"message": ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE}
+        return sync_aws_parameter_store(
+            secrets,
+            credentials,
+            options.get("region"),
+            options.get("parameter_path"),
+            environment_sync.id,
+            options.get("kms_key_id"),
+            options.get("config_as_string", False),
+            organisation_id=environment_sync.environment.app.organisation_id,
+            owner_is_active=_environment_sync_exists,
+        )
+
+    handle_sync_event(environment_sync, sync, include_type=True)
 
 
 @job("default", timeout=DEFAULT_TIMEOUT)

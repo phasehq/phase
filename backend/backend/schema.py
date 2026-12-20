@@ -187,6 +187,7 @@ from .graphene.queries.syncing import (
     resolve_azure_kv_secrets,
     resolve_gcp_secret_manager_secrets,
     resolve_validate_aws_assume_role_credentials,
+    resolve_aws_parameter_store_access,
 )
 from .graphene.queries.identity import (
     resolve_aws_sts_endpoints,
@@ -262,6 +263,7 @@ from .graphene.mutations.environment import (
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
     CreateAWSSecretsManagerSync,
+    CreateAWSParameterStoreSync,
     CreateCloudflarePagesSync,
     CreateGitHubActionsSync,
     CreateGitHubDependabotSync,
@@ -619,6 +621,11 @@ class Query(graphene.ObjectType):
         credential_id=graphene.ID(),
     )
 
+    aws_parameter_store_access = graphene.Boolean(
+        credential_id=graphene.ID(required=True),
+        region=graphene.String(required=True),
+    )
+
     github_repos = graphene.List(
         GitHubRepoType,
         credential_id=graphene.ID(),
@@ -791,6 +798,8 @@ class Query(graphene.ObjectType):
     resolve_cloudflare_workers = resolve_cloudflare_workers
 
     resolve_aws_secrets = resolve_aws_secret_manager_secrets
+
+    resolve_aws_parameter_store_access = resolve_aws_parameter_store_access
 
     resolve_github_repos = resolve_gh_repos
     resolve_github_orgs = resolve_gh_orgs
@@ -1679,6 +1688,7 @@ class Mutation(graphene.ObjectType):
 
     # AWS
     create_aws_secret_sync = CreateAWSSecretsManagerSync.Field()
+    create_aws_parameter_store_sync = CreateAWSParameterStoreSync.Field()
 
     # GitHub
     create_gh_actions_sync = CreateGitHubActionsSync.Field()

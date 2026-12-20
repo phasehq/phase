@@ -16,6 +16,19 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
     )
   } else if (sync.serviceInfo?.id?.includes('cloudflare_workers')) {
     return <div className="flex gap-2">{JSON.parse(sync.options)['worker_name']}</div>
+  } else if (sync.serviceInfo?.id?.includes('aws_parameter_store')) {
+    const options = JSON.parse(sync.options)
+    return (
+      <div className="flex flex-col gap-1 text-neutral-500">
+        <div>{options['parameter_path']}</div>
+        {showMetadata && (
+          <code className="text-2xs">
+            {options['region']}
+            {options['kms_key_id'] && ` · ${options['kms_key_id']}`}
+          </code>
+        )}
+      </div>
+    )
   } else if (sync.serviceInfo?.id?.includes('aws')) {
     const secretName = JSON.parse(sync.options)['secret_name']
 

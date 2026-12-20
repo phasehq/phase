@@ -27,6 +27,12 @@ CREDENTIAL_QUERY_CASES = [
     ("resolve_cloudflare_pages_projects", {}, "cloudflare", ["list_cloudflare_pages"]),
     ("resolve_cloudflare_workers", {}, "cloudflare", ["list_cloudflare_workers"]),
     ("resolve_aws_secret_manager_secrets", {}, "aws", ["list_aws_secrets"]),
+    (
+        "resolve_aws_parameter_store_access",
+        {"region": "us-east-1"},
+        "aws",
+        ["api.utils.syncing.aws.parameter_store.check_parameter_store_access"],
+    ),
     ("resolve_gh_repos", {}, "github", ["list_repos"]),
     (
         "resolve_github_environments",

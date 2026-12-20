@@ -1,0 +1,34 @@
+mutation CreateNewAwsParameterStoreSync(
+  $envId: ID!
+  $path: String!
+  $credentialId: ID!
+  $region: String!
+  $parameterPath: String!
+  $kmsKeyId: String
+  $configAsString: Boolean
+) {
+  createAwsParameterStoreSync(
+    envId: $envId
+    path: $path
+    credentialId: $credentialId
+    region: $region
+    parameterPath: $parameterPath
+    kmsKeyId: $kmsKeyId
+    configAsString: $configAsString
+  ) {
+    sync {
+      id
+      environment {
+        id
+        name
+        envType
+      }
+      serviceInfo {
+        name
+      }
+      isActive
+      lastSync
+      createdAt
+    }
+  }
+}

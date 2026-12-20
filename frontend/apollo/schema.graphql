@@ -55,6 +55,7 @@ type Query {
   cloudflarePagesProjects(credentialId: ID): [CloudFlarePagesType]
   cloudflareWorkers(credentialId: ID): [CloudflareWorkerType]
   awsSecrets(credentialId: ID): [AWSSecretType]
+  awsParameterStoreAccess(credentialId: ID!, region: String!): Boolean
   githubRepos(credentialId: ID): [GitHubRepoType]
   githubOrgs(credentialId: ID): [GitHubOrgType]
   githubEnvironments(credentialId: ID, owner: String, repoName: String): [String]
@@ -1966,6 +1967,7 @@ type Mutation {
   createCloudflarePagesSync(credentialId: ID, deploymentId: ID, envId: ID, path: String, projectEnv: String, projectName: String): CreateCloudflarePagesSync
   createCloudflareWorkersSync(credentialId: ID, envId: ID, path: String, workerName: String): CreateCloudflareWorkersSync
   createAwsSecretSync(credentialId: ID, envId: ID, kmsId: String, path: String, secretName: String): CreateAWSSecretsManagerSync
+  createAwsParameterStoreSync(configAsString: Boolean, credentialId: ID, envId: ID, kmsKeyId: String, parameterPath: String, path: String, region: String): CreateAWSParameterStoreSync
   createGhActionsSync(credentialId: ID, envId: ID, environmentName: String, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubActionsSync
   createGhDependabotSync(credentialId: ID, envId: ID, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubDependabotSync
   createVaultSync(credentialId: ID, engine: String, envId: ID, path: String, vaultPath: String): CreateVaultSync
@@ -2624,6 +2626,10 @@ type CreateCloudflareWorkersSync {
 }
 
 type CreateAWSSecretsManagerSync {
+  sync: EnvironmentSyncType
+}
+
+type CreateAWSParameterStoreSync {
   sync: EnvironmentSyncType
 }
 
