@@ -42,6 +42,7 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
 
   const [credentialsUpdated, setCredentialsUpdated] = useState(false)
   const [validating, setValidating] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const ROTATION_PROVIDER_IDS = ['litellm', 'openai']
@@ -96,13 +97,18 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
       }
     }
 
-    await updateCredentials({
-      variables: {
-        credentialId: credential.id,
-        name,
-        credentials: encryptedCredentials,
-      },
-    })
+    setSaving(true)
+    try {
+      await updateCredentials({
+        variables: {
+          credentialId: credential.id,
+          name,
+          credentials: encryptedCredentials,
+        },
+      })
+    } finally {
+      setSaving(false)
+    }
     setCredentialsUpdated(false)
     setSealedExternalId(null)
     toast.success('Saved credentials')
@@ -209,10 +215,10 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
           )}
         </div>
         <Button
-          disabled={!credentialsUpdated || validating}
+          disabled={!credentialsUpdated || validating || saving}
           variant="primary"
           onClick={handleSaveUpdatedCredentials}
-          isLoading={validating}
+          isLoading={validating || saving}
         >
           <FaCheck /> {validating ? 'Validating…' : 'Save'}
         </Button>
