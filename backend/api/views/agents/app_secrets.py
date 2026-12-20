@@ -1,4 +1,4 @@
-"""App secrets for Agent tokens on the public secrets API.
+"""App secrets for Agent tokens on the end-to-end secrets API.
 
 A call an Agent token makes that is asked about or refused leaves an Agent
 event naming the app, environment and class, never a key or value. An allowed
@@ -20,22 +20,23 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.auth import SecretsAPIAuthentication
-from api.models import AgentEvent, App, Environment, Secret
+from api.models import AgentEnvironmentKey, AgentEvent, App, Environment, Secret
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.agent_app_access import (
     METHOD_CLASSES,
-    SSE_REQUIRED_MESSAGE,
     AgentSecretsReader,
+    AppAccessError,
     allow_request,
     app_access_entries,
     app_access_request,
     decide,
     expired_app_access,
     renew_request,
+    seal_server_environment_key,
 )
 from api.utils.agent_config import APP_SERVICE_TYPE
-from api.utils.crypto import decrypt_asymmetric
+from api.utils.crypto import decrypt_asymmetric, validate_encrypted_string
 from api.utils.device_proof import DeviceProofRejected
 from api.utils.rest import get_token_type
 from api.utils.secrets import (
@@ -63,6 +64,7 @@ _DYNAMIC_PARAMETERS = ("dynamic", "include_dynamic", "lease", "lease_ttl")
 _REFERENCE_BODY = re.compile(r"\$\{([^{}]+)\}")
 # Every later read of the environment looks each reference up.
 MAX_REFERENCES_PER_VALUE = 100
+_SECRET_TYPES = tuple(name for name, _ in Secret.SECRET_TYPE_CHOICES)
 
 
 class AgentSecretsRefusal(Exception):
@@ -263,12 +265,60 @@ def refuse_agent_config_of_a_secret(request, secrets, read_types, locked_types):
             _refuse_config_of_a_secret(request._agent_secrets_call)
 
 
-def _holds_too_many_references(request):
+def _has_unknown_type(request):
+    return any(
+        "type" in secret and secret["type"] not in _SECRET_TYPES
+        for secret in _body_secrets(request)
+    )
+
+
+def _holds_too_many_references(secrets):
     return any(
         len(set(_REFERENCE_BODY.findall(secret["value"]))) > MAX_REFERENCES_PER_VALUE
-        for secret in _body_secrets(request)
+        for secret in secrets
         if isinstance(secret.get("value"), str)
     )
+
+
+class _Unreadable(Exception):
+    """A key or value of a write that the server cannot open."""
+
+
+def _opened_secrets(request, environment):
+    """The secrets an end-to-end write carries, with keys, values and comments
+    opened with the server's copy of the environment's key."""
+
+    public_key, private_key = get_environment_keys(environment.id)
+    opened = []
+    for secret in _body_secrets(request):
+        entry = dict(secret)
+        for name in ("key", "value", "comment"):
+            if name not in entry or (name == "comment" and entry[name] == ""):
+                continue
+            text = entry[name]
+            if not (isinstance(text, str) and text and validate_encrypted_string(text)):
+                raise _Unreadable
+            try:
+                entry[name] = decrypt_asymmetric(text, private_key, public_key)
+            except Exception as exc:
+                raise _Unreadable from exc
+        opened.append(entry)
+    return opened
+
+
+def _has_wrong_key_digest(request, opened, environment):
+    """Whether a key sent to the end-to-end API is empty, or comes with a
+    digest that is not its own. The view finds duplicates by the digest it is
+    sent, and stores that digest."""
+
+    for secret, entry in zip(_body_secrets(request), opened):
+        if "key" not in secret:
+            continue
+        if not entry["key"].strip() or compute_key_digest(
+            entry["key"], environment.id
+        ) != secret.get("keyDigest"):
+            return True
+    return False
 
 
 def _moved_values(secrets, environment):
@@ -291,7 +341,7 @@ def _moved_values(secrets, environment):
     ]
 
 
-def _refers_outside_readable(request, workflow, environment):
+def _refers_outside_readable(secrets, method, workflow, environment):
     """Whether a value this call writes, or moves to another path or name,
     refers to a secret in an environment the Workflow cannot read, directly or
     through the references of the secret it names. Other readers of this
@@ -301,11 +351,10 @@ def _refers_outside_readable(request, workflow, environment):
     for members."""
 
     reader = _ReferenceReader(workflow)
-    secrets = _body_secrets(request)
     values = [
         secret["value"] for secret in secrets if isinstance(secret.get("value"), str)
     ]
-    if request.method == "PUT":
+    if method == "PUT":
         values += _moved_values(secrets, environment)
     contexts = {}
     for value in values:
@@ -320,8 +369,73 @@ def _refers_outside_readable(request, workflow, environment):
     return False
 
 
+def _require_environment_key(workflow, environment, call):
+    if AgentEnvironmentKey.objects.filter(
+        agent_id=workflow.agent_id, environment=environment
+    ).exists():
+        return
+    label = _environment_label(environment)
+    if environment.app.sse_enabled:
+        try:
+            if seal_server_environment_key(workflow, environment):
+                return
+            message = f"This Workflow's access to the secrets of {label} ended."
+        except AppAccessError:
+            message = f"The secrets of {label} have no server-side key."
+    else:
+        message = (
+            f"This Agent has no copy of the key for the secrets of {label}. A "
+            "member can give it one in the Console by revoking this access and "
+            "granting it again."
+        )
+    call["refused"] = True
+    raise AgentSecretsRefusal(
+        status.HTTP_409_CONFLICT, "agent_environment_key_missing", message
+    )
+
+
+def _check_written_values(request, workflow, environment, call):
+    """Refuse a write whose values hold too many references, or refer to an
+    environment the Workflow cannot read. The server opens the keys and values
+    with its own copy of the environment's key, and checks each key's digest
+    as the plaintext API makes it."""
+
+    try:
+        secrets = _opened_secrets(request, environment)
+    except _Unreadable:
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_ciphertext",
+            "A key, value or comment is not encrypted to the key of "
+            f"{_environment_label(environment)}.",
+        )
+    if _has_wrong_key_digest(request, secrets, environment):
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_key_digest",
+            "A key is empty, or its keyDigest is not the digest of that key.",
+        )
+    if _holds_too_many_references(secrets):
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_400_BAD_REQUEST,
+            "agent_too_many_references",
+            f"A value can hold at most {MAX_REFERENCES_PER_VALUE} different "
+            "secret references.",
+        )
+    if _refers_outside_readable(secrets, request.method, workflow, environment):
+        call["refused"] = True
+        raise AgentSecretsRefusal(
+            status.HTTP_403_FORBIDDEN,
+            "agent_reference_not_readable",
+            "A value refers to a secret in an environment this Agent cannot read.",
+        )
+
+
 def authorize_agent_secrets_call(request):
-    """Decide a call to the public secrets API made with an Agent token.
+    """Decide a call to the end-to-end secrets API made with an Agent token.
 
     Allowed only under an active grant covering the environment, whose policy lets the class through.
     """
@@ -336,7 +450,9 @@ def authorize_agent_secrets_call(request):
             "method_not_allowed",
             f"{request.method} is not supported here.",
         )
-    if any(name in request.GET for name in _DYNAMIC_PARAMETERS):
+    if any(
+        name in request.GET or name in request.headers for name in _DYNAMIC_PARAMETERS
+    ):
         refuse_agent_dynamic_secrets(request)
     if (
         request.GET.get("secret_id")
@@ -371,10 +487,6 @@ def authorize_agent_secrets_call(request):
             "exists in this organisation.",
         )
     call["environment"] = environment
-    if not environment.app.sse_enabled:
-        raise AgentSecretsRefusal(
-            status.HTTP_409_CONFLICT, "sse_required", SSE_REQUIRED_MESSAGE
-        )
 
     decision = decide(auth["workflow"], environment, access_class)
     call["decision"] = decision
@@ -416,6 +528,7 @@ def authorize_agent_secrets_call(request):
             connectionName=connection.name,
             **{"class": access_class},
         )
+    _require_environment_key(auth["workflow"], environment, call)
     if access_class in ("create", "update") and _body_has_override(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
@@ -423,25 +536,18 @@ def authorize_agent_secrets_call(request):
             "agent_override_unsupported",
             "Personal overrides belong to members; an Agent cannot set one.",
         )
-    if access_class == "update" and _makes_config_of_a_secret(request, environment):
-        _refuse_config_of_a_secret(call)
-    if access_class in ("create", "update") and _holds_too_many_references(request):
+    if access_class in ("create", "update") and _has_unknown_type(request):
         call["refused"] = True
         raise AgentSecretsRefusal(
             status.HTTP_400_BAD_REQUEST,
-            "agent_too_many_references",
-            f"A value can hold at most {MAX_REFERENCES_PER_VALUE} different "
-            "secret references.",
+            "invalid_secret_type",
+            f"A secret's type must be exactly one of: {', '.join(_SECRET_TYPES)}.",
         )
-    if access_class in ("create", "update") and _refers_outside_readable(
-        request, auth["workflow"], environment
-    ):
-        call["refused"] = True
-        raise AgentSecretsRefusal(
-            status.HTTP_403_FORBIDDEN,
-            "agent_reference_not_readable",
-            "A value refers to a secret in an environment this Agent cannot read.",
-        )
+    if access_class == "update" and _makes_config_of_a_secret(request, environment):
+        _refuse_config_of_a_secret(call)
+    if access_class in ("create", "update") and environment.app.sse_enabled:
+        # The CLI checks the values it writes to an end-to-end encrypted app.
+        _check_written_values(request, auth["workflow"], environment, call)
     auth["environment"] = environment
     auth["app"] = environment.app
 
@@ -539,7 +645,10 @@ class AgentAppAccessView(AgentSecretsMixin, APIView):
         return Response(
             {
                 "schema_version": SCHEMA_VERSION,
-                "apps": app_access_entries(workflow, now),
+                "agent_key": {
+                    "wrapped_key_share": request.auth["agent_token"].wrapped_key_share
+                },
+                "apps": app_access_entries(workflow, now, keys=True),
                 "expired": expired_app_access(workflow, now),
             }
         )

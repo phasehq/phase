@@ -6,16 +6,18 @@ import pytest
 from rest_framework.test import APIClient
 
 import api.views.agents.app_secrets as app_secrets
-from api.models import AgentEvent, Secret, SecretEvent
+from api.models import AgentEvent, Secret
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric
 from api.utils.secrets import get_environment_keys
 
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
     refusal,
+    sealed_entries,
     secrets_url,
     token_client,
 )
@@ -29,7 +31,7 @@ REFUSED = "agent_type_change_refused"
 def writer(lab):
     grant_app(lab, app_connection(lab, [lab.dev], policy=ALLOW_ALL))
     lab.client = token_client(lab)
-    lab.url = secrets_url(lab.app, "Development")
+    lab.url = agent_secrets_url(lab.app, "Development")
     return lab
 
 
@@ -41,7 +43,9 @@ def _typed(secret, secret_type):
 
 def _change(lab, secret, **members):
     return lab.client.put(
-        lab.url, {"secrets": [{"id": str(secret.id), **members}]}, format="json"
+        lab.url,
+        {"secrets": sealed_entries(lab.dev, {"id": str(secret.id), **members})},
+        format="json",
     )
 
 
@@ -99,30 +103,6 @@ def _after_the_update_reads_it(monkeypatch, change):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("stored_type", ["secret", "sealed"])
-def test_an_agent_cannot_change_a_secret_into_a_config_value(writer, stored_type):
-    secret = _typed(put_secret(writer.dev, "API_KEY", "the-secret-value"), stored_type)
-
-    response = _change(writer, secret, type="config")
-
-    body = refusal(response, 403, REFUSED)
-    assert set(body) == {"error", "code"}
-    assert "config value" in body["error"]
-    assert _stored(secret) == (stored_type, 1, "the-secret-value")
-    assert not SecretEvent.objects.filter(environment=writer.dev).exists()
-    [event] = _refusals(writer)
-    assert (event.method, event.proxy_decision, event.outcome) == (
-        "PUT",
-        AgentEvent.BLOCK,
-        "denied",
-    )
-    assert event.detail["class"] == "update"
-    # Still a secret to the Agent when it reads.
-    [listed] = writer.client.get(writer.url).json()
-    assert listed["type"] == stored_type
-
-
-@pytest.mark.django_db
 def test_a_retype_that_also_sends_a_new_value_is_refused(writer):
     secret = put_secret(writer.dev, "API_KEY", "the-secret-value")
 
@@ -141,10 +121,11 @@ def test_one_refused_retype_refuses_the_whole_update(writer):
     response = writer.client.put(
         writer.url,
         {
-            "secrets": [
+            "secrets": sealed_entries(
+                writer.dev,
                 {"id": str(plain.id), "value": "after"},
                 {"id": str(secret.id), "type": "config"},
-            ]
+            )
         },
         format="json",
     )
@@ -152,23 +133,6 @@ def test_one_refused_retype_refuses_the_whole_update(writer):
     refusal(response, 403, REFUSED)
     assert _stored(plain) == ("secret", 1, "before")
     assert _stored(secret) == ("secret", 1, "the-secret-value")
-
-
-@pytest.mark.django_db
-def test_a_retype_is_refused_when_a_member_makes_the_value_a_secret_after_the_check(
-    writer, monkeypatch
-):
-    config = _typed(put_secret(writer.dev, "LOG_LEVEL", "debug"), "config")
-    _after_the_check(
-        monkeypatch, lambda: _member_sets(config, "secret", "the-new-secret-value")
-    )
-
-    response = _change(writer, config, type="config")
-
-    refusal(response, 403, REFUSED)
-    assert _stored(config) == ("secret", 1, "the-new-secret-value")
-    assert not SecretEvent.objects.filter(environment=writer.dev).exists()
-    assert len(_refusals(writer)) == 1
 
 
 @pytest.mark.django_db
@@ -206,17 +170,6 @@ def test_a_retype_never_saves_a_secret_value_read_while_a_member_changes_the_typ
 
 
 @pytest.mark.django_db
-def test_a_config_value_stays_config_with_a_new_value(writer):
-    config = _typed(put_secret(writer.dev, "LOG_LEVEL", "debug"), "config")
-
-    response = _change(writer, config, type="config", value="info")
-
-    assert response.status_code == 200, response.content
-    assert _stored(config) == ("config", 2, "info")
-    assert _refusals(writer) == []
-
-
-@pytest.mark.django_db
 @pytest.mark.parametrize(
     "stored_type, asked", [("secret", "sealed"), ("config", "secret"), ("secret", "secret")]
 )
@@ -227,20 +180,6 @@ def test_an_agent_may_make_a_value_more_guarded(writer, stored_type, asked):
 
     assert response.status_code == 200, response.content
     assert _stored(secret) == (asked, 2, "the-value")
-    assert _refusals(writer) == []
-
-
-@pytest.mark.django_db
-def test_an_agent_may_create_a_new_key_as_config(writer):
-    response = writer.client.post(
-        writer.url,
-        {"secrets": [{"key": "LOG_LEVEL", "value": "debug", "type": "config"}]},
-        format="json",
-    )
-
-    assert response.status_code == 200, response.content
-    [created] = Secret.objects.filter(environment=writer.dev)
-    assert created.type == "config"
     assert _refusals(writer) == []
 
 

@@ -90,6 +90,26 @@ def _parse_json_body(request):
     return body, None
 
 
+def _secrets_list(request_body, valid):
+    secrets = request_body.get("secrets")
+    if not isinstance(secrets, list) or not all(valid(secret) for secret in secrets):
+        return JsonResponse({"error": "'secrets' is not valid."}, status=400)
+    return None
+
+
+def _encrypted_write(secret, required=()):
+    return (
+        isinstance(secret, dict)
+        and all(isinstance(secret.get(name), str) for name in required)
+        and ("key" not in secret or isinstance(secret.get("keyDigest"), str))
+        and (
+            "override" not in secret
+            or isinstance(secret["override"], dict)
+            and "value" in secret["override"]
+        )
+    )
+
+
 def _validate_override(override):
     """A non-null `override` must be an object with both `value` (str)
     and `isActive` (bool). Partial / null shapes 500'd before this."""
@@ -157,14 +177,50 @@ def _create_batch_folders(secrets, environment_id):
             pass
 
 
-class E2EESecretsView(APIView):
-    authentication_classes = [PhaseTokenAuthentication]
+class _SecretLogMixin:
+    """Logs what a call read or wrote, naming the Agent when one made it."""
+
+    def _log_events(self, request, secrets, event_type, ip_address, user_agent):
+        auth = request.auth
+        log_secret_events_bulk(
+            secrets,
+            event_type,
+            auth["org_member"],
+            auth["service_account_token"],
+            ip_address,
+            user_agent,
+            agent=auth.get("agent"),
+            agent_token=auth.get("agent_token"),
+            agent_workflow=auth.get("workflow"),
+        )
+
+    def _log_read(self, request, secrets, ip_address, user_agent):
+        auth = request.auth
+        if auth.get("auth_type") == "Agent":
+            # The read log has no Agent columns: these stay one event per secret
+            self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
+            return
+        log_secret_read(
+            secrets,
+            auth["org_member"],
+            auth["service_account_token"],
+            ip_address,
+            user_agent,
+        )
+
+
+class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
+    authentication_classes = [SecretsAPIAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
     throttle_classes = [PlanBasedRateThrottle]
     content_negotiation_class = CamelCaseContentNegotiation
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+
+        if request.auth.get("auth_type") == "Agent":
+            authorize_agent_secrets_call(request)
+            return
 
         # Determine the action based on the request method
         action = METHOD_TO_ACTION.get(request.method)
@@ -238,13 +294,7 @@ class E2EESecretsView(APIView):
             Secret.objects.filter(**secrets_filter).prefetch_related('tags')
         )
 
-        log_secret_read(
-            secrets,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
-        )
+        self._log_read(request, secrets, ip_address, user_agent)
 
         serializer = SecretSerializer(
             secrets, many=True, context={"org_member": request.auth["org_member"]}
@@ -382,6 +432,15 @@ class E2EESecretsView(APIView):
         if err is not None:
             return err
 
+        err = _secrets_list(
+            request_body,
+            lambda secret: _encrypted_write(
+                secret, ("key", "keyDigest", "value", "comment")
+            ),
+        )
+        if err is not None:
+            return err
+
         ip_address, user_agent = get_resolver_request_meta(request)
 
         if check_for_duplicates_blind(
@@ -391,8 +450,11 @@ class E2EESecretsView(APIView):
 
         created_secrets = []
 
+        # One transaction for every write, so a call that answers an error
+        # leaves nothing written: an exception rolls it back by itself.
         # Defer per-secret sync triggering (trigger_sync=False); trigger once below.
-        try:
+        with transaction.atomic():
+            _create_batch_folders(request_body["secrets"], env.id)
             for secret in request_body["secrets"]:
 
                 # Check that all encrypted fields are valid
@@ -402,12 +464,14 @@ class E2EESecretsView(APIView):
 
                 for encrypted_field in encrypted_fields:
                     if not validate_encrypted_string(encrypted_field):
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "Invalid ciphertext format"}, status=400
                         )
 
                 tags, err = _resolve_secret_tags(secret.get("tags") or [], env.app.organisation)
                 if err is not None:
+                    transaction.set_rollback(True)
                     return err
 
                 try:
@@ -444,26 +508,27 @@ class E2EESecretsView(APIView):
                         user=request.auth["org_member"],
                         value=secret["override"]["value"],
                     )
-        finally:
-            if created_secrets:
-                env.save()
 
-        log_secret_events_bulk(
-            created_secrets,
-            SecretEvent.CREATE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        # Saving the environment queues its syncs, so it runs only once the
+        # writes are committed.
+        if created_secrets:
+            env.save()
+
+        self._log_events(
+            request, created_secrets, SecretEvent.CREATE, ip_address, user_agent
         )
 
-        return Response(status=status.HTTP_200_OK)
+        return self._written_response(request, env, created_secrets)
 
     def put(self, request, *args, **kwargs):
 
         env = request.auth["environment"]
 
         request_body, err = _parse_json_body(request)
+        if err is not None:
+            return err
+
+        err = _secrets_list(request_body, _encrypted_write)
         if err is not None:
             return err
 
@@ -507,12 +572,29 @@ class E2EESecretsView(APIView):
 
         updated_secrets = []
 
+        # One transaction for every write, so a call that answers an error
+        # leaves nothing written: an exception rolls it back by itself.
         # Defer per-secret sync triggering (trigger_sync=False); trigger once below.
-        try:
+        with transaction.atomic():
+            # Id order can't deadlock; no_key, as an UPDATE takes, so reads aren't held.
+            locked_types = dict(
+                Secret.objects.select_for_update(no_key=True)
+                .filter(id__in=[secret_obj.id for secret_obj in secret_objects])
+                .order_by("id")
+                .values_list("id", "type")
+            )
+            refuse_agent_config_of_a_secret(
+                request,
+                request_body["secrets"],
+                [secret_obj.type for secret_obj in secret_objects],
+                [locked_types.get(secret_obj.id) for secret_obj in secret_objects],
+            )
+            _create_batch_folders(request_body["secrets"], env.id)
             for secret, secret_obj in zip(request_body["secrets"], secret_objects):
 
                 tags, err = _resolve_secret_tags(secret.get("tags") or [], env.app.organisation)
                 if err is not None:
+                    transaction.set_rollback(True)
                     return err
 
                 if "key" not in secret:
@@ -520,6 +602,7 @@ class E2EESecretsView(APIView):
                     try:
                         secret["keyDigest"] = secret_obj.key_digest
                     except:
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "A key was supplied without a digest"}, status=400
                         )
@@ -537,12 +620,14 @@ class E2EESecretsView(APIView):
 
                 for encrypted_field in encrypted_fields:
                     if not validate_encrypted_string(encrypted_field):
+                        transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "Invalid ciphertext format"}, status=400
                         )
 
                 # Enforce seal permanence
                 if secret_obj.type == "sealed" and secret.get("type") is not None and secret.get("type") != "sealed":
+                    transaction.set_rollback(True)
                     return JsonResponse(
                         {"error": "Sealed secrets cannot be unsealed. Delete and recreate the secret instead."},
                         status=400,
@@ -595,26 +680,27 @@ class E2EESecretsView(APIView):
                             "updated_at": timezone.now(),
                         },
                     )
-        finally:
-            if updated_secrets:
-                env.save()
 
-        log_secret_events_bulk(
-            updated_secrets,
-            SecretEvent.UPDATE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        # Saving the environment queues its syncs, so it runs only once the
+        # writes are committed.
+        if updated_secrets:
+            env.save()
+
+        self._log_events(
+            request, updated_secrets, SecretEvent.UPDATE, ip_address, user_agent
         )
 
-        return Response(status=status.HTTP_200_OK)
+        return self._written_response(request, env, updated_secrets)
 
     def delete(self, request, *args, **kwargs):
 
         env = request.auth["environment"]
 
         request_body, err = _parse_json_body(request)
+        if err is not None:
+            return err
+
+        err = _secrets_list(request_body, lambda secret: isinstance(secret, str))
         if err is not None:
             return err
 
@@ -653,22 +739,28 @@ class E2EESecretsView(APIView):
             if deleted_secrets:
                 env.save()
 
-        log_secret_events_bulk(
-            deleted_secrets,
-            SecretEvent.DELETE,
-            request.auth["org_member"],
-            request.auth["service_account_token"],
-            ip_address,
-            user_agent,
+        self._log_events(
+            request, deleted_secrets, SecretEvent.DELETE, ip_address, user_agent
         )
 
         return Response(status=status.HTTP_200_OK)
 
+    def _written_response(self, request, env, secrets):
+        """Ids alone for an Agent that may not read this environment."""
 
-class PublicSecretsView(AgentSecretsMixin, APIView):
-    # Agent tokens are accepted here, and only here among the secrets
-    # endpoints; an Agent call is decided from its Workflow's app Connections.
-    authentication_classes = [SecretsAPIAuthentication]
+        auth = request.auth
+        if auth.get("auth_type") == "Agent" and not AgentSecretsReader(
+            auth["workflow"]
+        ).can_read_environment(env.id):
+            return Response(
+                [{"id": str(secret.id)} for secret in secrets],
+                status=status.HTTP_200_OK,
+            )
+        return Response(status=status.HTTP_200_OK)
+
+
+class PublicSecretsView(_SecretLogMixin, APIView):
+    authentication_classes = [PhaseTokenAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
     throttle_classes = [PlanBasedRateThrottle]
     renderer_classes = [
@@ -677,10 +769,6 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-
-        if request.auth.get("auth_type") == "Agent":
-            authorize_agent_secrets_call(request)
-            return
 
         # Determine the action based on the request method
         action = METHOD_TO_ACTION.get(request.method)
@@ -711,76 +799,25 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
                 f"You don't have permission to {action} secrets in this environment."
             )
 
-    def _reference_account(self, request):
-        """Whose access a secret reference is checked against."""
-
-        if request.auth.get("auth_type") == "Agent":
-            return AgentSecretsReader(request.auth["workflow"])
-        account, _ = get_request_principal(request)
-        return account
-
-    def _serializer_context(self, request, env, account, *, raw=False):
-        context = {
+    def _serializer_context(self, request, env, account):
+        return {
             "org_member": request.auth["org_member"],
             "account": account,
             "sse": True,
             "crypto_context": get_environment_crypto_context(env),
             "context_cache": {},
         }
-        if request.auth.get("auth_type") == "Agent":
-            context["agent"] = True
-            # Values as stored, references left unresolved.
-            context["raw"] = raw
-            # A write must not read back what the Workflow may not read.
-            context["hide_values"] = not account.can_read_environment(env.id)
-        return context
 
     def _written_response(self, request, env, secrets):
-        """What a write answers with: the secrets as they now are or, for an
-        Agent that may not read this environment, their ids alone. A key name,
-        path or tag it did not send is as unread to it as a value."""
+        """What a write answers with: the secrets as they now are."""
 
-        account = self._reference_account(request)
-        is_agent = request.auth.get("auth_type") == "Agent"
-        if is_agent and not account.can_read_environment(env.id):
-            return Response(
-                [{"id": str(secret.id)} for secret in secrets],
-                status=status.HTTP_200_OK,
-            )
+        account, _ = get_request_principal(request)
         serializer = SecretSerializer(
             secrets,
             many=True,
             context=self._serializer_context(request, env, account),
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
-
-    def _log_events(self, request, secrets, event_type, ip_address, user_agent):
-        auth = request.auth
-        log_secret_events_bulk(
-            secrets,
-            event_type,
-            auth["org_member"],
-            auth["service_account_token"],
-            ip_address,
-            user_agent,
-            agent=auth.get("agent"),
-            agent_token=auth.get("agent_token"),
-            agent_workflow=auth.get("workflow"),
-        )
-
-    def _log_read(self, request, secrets, ip_address, user_agent):
-        auth = request.auth
-        if auth.get("auth_type") == "Agent":
-            # The read log has no Agent columns: these stay one event per secret
-            self._log_events(request, secrets, SecretEvent.READ, ip_address, user_agent)
-            return
-        log_secret_read(
-            secrets,
-            auth["org_member"],
-            auth["service_account_token"],
-            ip_address,
-            user_agent,
-        )
 
     def get(self, request, *args, **kwargs):
         env = request.auth["environment"]
@@ -793,7 +830,7 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
 
         secrets_filter = {"environment": env, "deleted_at": None}
 
-        account = self._reference_account(request)
+        account, _ = get_request_principal(request)
 
         # Filter by key
         key = request.GET.get("key")
@@ -827,12 +864,7 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
         serializer = SecretSerializer(
             secrets,
             many=True,
-            context=self._serializer_context(
-                request,
-                env,
-                account,
-                raw=request.GET.get("raw", "false").lower() == "true",
-            ),
+            context=self._serializer_context(request, env, account),
         )
 
         include_dynamic_secrets = (
@@ -1223,17 +1255,11 @@ class PublicSecretsView(AgentSecretsMixin, APIView):
         # Defer per-secret sync triggering (trigger_sync=False); trigger once below.
         with transaction.atomic():
             # Id order can't deadlock; no_key, as an UPDATE takes, so reads aren't held.
-            locked_types = dict(
+            list(
                 Secret.objects.select_for_update(no_key=True)
                 .filter(id__in=[secret_obj.id for secret_obj in secret_objects])
                 .order_by("id")
-                .values_list("id", "type")
-            )
-            refuse_agent_config_of_a_secret(
-                request,
-                secrets,
-                [secret_obj.type for secret_obj in secret_objects],
-                [locked_types.get(secret_obj.id) for secret_obj in secret_objects],
+                .values_list("id", flat=True)
             )
             _create_batch_folders(secrets, env.id)
             for secret, secret_obj in zip(secrets, secret_objects):

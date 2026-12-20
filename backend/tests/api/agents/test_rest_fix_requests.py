@@ -181,7 +181,7 @@ def _member_with(space, request_actions):
             },
             "agent_permissions": {
                 "AgentWorkflows": ACTIONS,
-                "AgentSessions": ACTIONS,
+                "AgentRuntime": ["create"],
                 "AgentTokens": ACTIONS,
                 "AgentMemberships": ACTIONS,
             },

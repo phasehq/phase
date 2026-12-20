@@ -23,11 +23,9 @@ from api.utils.agent_access import (
     prune_temporary_allows,
 )
 from api.utils.agent_config.access_policy import (
-    ACCESS_POLICY_FEATURE,
     compile_policy,
     has_path_rules,
     method_effects,
-    requires_client_feature,
 )
 from api.utils.agent_credentials import (
     CredentialResolutionError,
@@ -49,29 +47,11 @@ from api.utils.agent_config import (
     load_definition,
 )
 from api.utils.agent_config.http_definition import compile_service
-from api.utils.agent_config.registry import (
-    PROVIDER_RULES_FEATURE,
-    WHEN_ABSENT_FEATURE,
-)
 from api.views.agents.base import AgentRuntimeError, SCHEMA_VERSION
 
 
-def _normalise_material_key(value):
-    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
-
-
-def _material_value(material, field):
-    if field in material:
-        return str(material[field])
-    wanted = _normalise_material_key(field)
-    for key, value in material.items():
-        if _normalise_material_key(key) == wanted:
-            return str(value)
-    return None
-
-
 def connection_authorization(grant, *, custom=False):
-    """Return the authorization block the proxy receives for one Grant.
+    """Whether one Grant's value may be released now.
 
     A custom Connection is ready once it holds a sealed value; a packaged one needs a live credential.
     """
@@ -86,7 +66,7 @@ def connection_authorization(grant, *, custom=False):
             connection.authentication_id
             and connection.authentication.deleted_at is None
         )
-    active = bool(
+    return bool(
         grant.is_active
         and grant.workflow.deleted_at is None
         and grant.workflow.agent.deleted_at is None
@@ -95,13 +75,6 @@ def connection_authorization(grant, *, custom=False):
         and connection.state == AgentConnection.ACTIVE
         and credential_ready
     )
-    return {
-        "version": 1,
-        "mode": "connection",
-        "access_mode": "allow" if active else "deny",
-        "state": "allowed" if active else "denied",
-        "approval": None,
-    }
 
 
 def connection_host_rules_are_approved(connection, service):
@@ -135,17 +108,14 @@ def _workflow_config_env(connections):
     return config_env
 
 
-# A CLI that doesn't list the environment-binding sources it supports is
-# assumed to support the four that schema 1 shipped with. Any newer source must
-# be listed, so an older CLI is refused its config rather than failing on what
-# it was sent.
+# The environment-binding sources every client of schema 1 supports.
 BASELINE_ENVIRONMENT_BINDING_SOURCES = frozenset(
     {"connection_config", "decoy", "identifier", "runtime"}
 )
 
 
 def _client_strings(client, field, wire_name):
-    value = client.get(field) or client.get(wire_name)
+    value = client.get(field)
     if value and (
         not isinstance(value, list)
         or not all(isinstance(item, str) for item in value)
@@ -181,23 +151,9 @@ def _required_material_fields(service):
 
 
 def required_client_features(item):
-    """What a client must list in ``client.features`` to be sent this grant.
+    """What a client must list in ``client.features`` to be sent this grant."""
 
-    Each feature is needed by part of the grant: injection, policies or the secret guard.
-    """
-
-    service = item["service"]
-    required = list(service.get("required_features") or ())
-    if WHEN_ABSENT_FEATURE not in required and any(
-        injection.get("when_absent") == "attach"
-        for injection in _service_injections(service)
-    ):
-        required.append(WHEN_ABSENT_FEATURE)
-    if requires_client_feature(item["grant"].connection.policy):
-        required.append(ACCESS_POLICY_FEATURE)
-    if service.get("secret_guard"):
-        required.append(PROVIDER_RULES_FEATURE)
-    return required
+    return list(item["service"].get("required_features") or ())
 
 
 def client_can_enforce(client, item):
@@ -216,11 +172,10 @@ def client_can_enforce(client, item):
         )
     except (AgentRuntimeError, AttributeError):
         return False
-    # A client that lists protocols or injection actions is held to them.
-    if protocols and service["protocol"] not in protocols:
+    if service["protocol"] not in protocols:
         return False
     needed = {injection["action"] for injection in _service_injections(service)}
-    if (required or actions) and not needed <= actions:
+    if not needed <= actions:
         return False
     return set(required) <= features
 
@@ -229,8 +184,6 @@ def negotiate_client(client, prepared_grants):
     if not isinstance(client, dict):
         raise AgentRuntimeError("invalid_client", "client must be an object.")
     versions = client.get("supported_schema_versions")
-    if versions is None:
-        versions = client.get("supportedSchemaVersions")
     if not isinstance(versions, list) or SCHEMA_VERSION not in versions:
         raise AgentRuntimeError(
             "unsupported_schema_version",
@@ -241,12 +194,7 @@ def negotiate_client(client, prepared_grants):
     actions = set(
         _client_strings(client, "injection_actions", "injectionActions")
     )
-    sources = set(
-        _client_strings(
-            client, "environment_binding_sources", "environmentBindingSources"
-        )
-        or BASELINE_ENVIRONMENT_BINDING_SOURCES
-    )
+    sources = BASELINE_ENVIRONMENT_BINDING_SOURCES
     features = set(_client_strings(client, "features", "features"))
     required_protocols = {item["service"]["protocol"] for item in prepared_grants}
     required_actions = {
@@ -427,12 +375,7 @@ def prepare_workflow(workflow, *, service_type=None):
                     "connection_name": connection.name,
                 },
             )
-        item = {
-            "grant": grant,
-            "service": service,
-            "hosts": hosts,
-            "authorization": connection_authorization(grant, custom=custom),
-        }
+        item = {"grant": grant, "service": service, "hosts": hosts}
         if custom:
             item["definition"] = definition
         prepared.append(item)
@@ -448,18 +391,6 @@ def _enforceable_grants(caller, *, service_type=None):
         for item in prepare_workflow(caller.workflow, service_type=service_type)
         if client_can_enforce(caller.client, item)
     ]
-
-
-def _wants_sealed_material(caller):
-    """An Agent token whose client can open a value sealed to its Agent."""
-
-    if caller.agent_token is None:
-        return False
-    try:
-        features = _client_strings(caller.client, "features", "features")
-    except (AgentRuntimeError, AttributeError):
-        return False
-    return "sealed_material" in features
 
 
 def _custom_credential(connection):
@@ -483,7 +414,6 @@ def _decoy_for(authentication, field, format_string, *, grant):
     return create_decoy(
         authentication=authentication,
         field_name=field,
-        kind=field,
         format_string=format_string,
         grant=grant,
     ).decoy_value
@@ -536,8 +466,7 @@ def _connection_payload(item, caller, *, key_shares=None):
     credential = (
         _custom_credential(connection) if custom else connection.authentication
     )
-    authorization = connection_authorization(grant, custom=custom)
-    should_resolve = authorization["state"] == "allowed"
+    should_resolve = connection_authorization(grant, custom=custom)
     material = {}
     # A custom Connection's identifiers are part of its definition. They need
     # no resolving and are never sent as secret material.
@@ -552,10 +481,7 @@ def _connection_payload(item, caller, *, key_shares=None):
         try:
             if custom:
                 resolved = resolve_custom_connection(
-                    caller,
-                    grant,
-                    custom_definition,
-                    sealed=_wants_sealed_material(caller),
+                    caller, grant, custom_definition
                 )
                 credential.revision = resolved.revision
             else:
@@ -593,12 +519,11 @@ def _connection_payload(item, caller, *, key_shares=None):
             ) from exc
 
         for field in service["fields"]:
-            value = _material_value(resolved.material, field)
-            if value is not None:
-                material[field] = value
+            if field in resolved.material:
+                material[field] = str(resolved.material[field])
         # A custom Connection's config is its definition; a secret field of
         # that name must never be copied into it.
-        region = None if custom else _material_value(resolved.material, "region")
+        region = None if custom else resolved.material.get("region")
         if region:
             runtime_config["region"] = region
         # A value released still sealed is checked by the proxy that opens it.
@@ -704,18 +629,17 @@ def _connection_payload(item, caller, *, key_shares=None):
         "protocol": service["protocol"],
         "hosts": item["hosts"],
         "connection_config": runtime_config,
-        "injection": service["injection"],
-        "on_refresh": service["on_refresh"],
         "identifiers": identifiers,
         "decoy_material": decoy_material,
         "agent_env": agent_env,
         "environment_bindings": environment_bindings,
-        "authorization": authorization,
     }
     payload.update(provider_rules(service))
     if custom:
         payload["injections"] = service["injections"]
         payload["allow_plain_http"] = service["allow_plain_http"]
+    else:
+        payload["injection"] = service["injection"]
     if service["protocol"] == "http":
         # The rules are the Connection's, the same for every Workflow granted
         # it; the temporary allows are this Workflow's own. Both are read from
@@ -885,9 +809,9 @@ def _context_identifiers(caller, item):
     except CredentialResolutionError:
         return {}
     return {
-        field: value
+        field: str(resolved.material[field])
         for field in named
-        if (value := _material_value(resolved.material, field)) is not None
+        if field in resolved.material
     }
 
 

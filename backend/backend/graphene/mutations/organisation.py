@@ -895,6 +895,16 @@ class TransferOrganisationOwnershipMutation(graphene.Mutation):
 
         # Transfer ownership atomically to prevent inconsistent state
         with transaction.atomic():
+            # The organisation, then both members in id order, as creating an
+            # Agent locks them.
+            Organisation.objects.select_for_update(no_key=True).get(pk=org.pk)
+            list(
+                OrganisationMember.objects.select_for_update(no_key=True)
+                .filter(id__in=[current_member.id, new_owner_member.id])
+                .order_by("id")
+                .values_list("id", flat=True)
+            )
+
             # 1. Set new owner's role to Owner
             new_owner_member.role = owner_role
             new_owner_member.save()

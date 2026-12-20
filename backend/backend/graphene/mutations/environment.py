@@ -948,7 +948,7 @@ class CreateUserTokenMutation(graphene.Mutation):
         # Give both to pin the token to the device behind a pending CLI login
         # request, or neither.
         pin_session_id = graphene.ID(required=False)
-        pin_session_key = graphene.String(required=False)
+        pin_link_key = graphene.String(required=False)
         # False keeps the CLI from storing this token's key share on disk, so
         # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
         offline_access = graphene.Boolean(required=False)
@@ -968,7 +968,7 @@ class CreateUserTokenMutation(graphene.Mutation):
         wrapped_key_share,
         expiry,
         pin_session_id=None,
-        pin_session_key=None,
+        pin_link_key=None,
         offline_access=None,
     ):
         user = info.context.user
@@ -978,7 +978,7 @@ class CreateUserTokenMutation(graphene.Mutation):
             )
 
             # Raises when a pin was asked for and cannot be made: no token then.
-            pin_session = session_for_pin(pin_session_id, pin_session_key)
+            pin_session = session_for_pin(pin_session_id, pin_link_key)
 
             if expiry is not None:
                 expires_at = datetime.fromtimestamp(expiry / 1000, tz=dt_timezone.utc)

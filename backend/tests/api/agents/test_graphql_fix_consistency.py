@@ -39,6 +39,7 @@ from backend.graphene.agents.mutations import (
 )
 from backend.graphene.mutations.syncing import UpdateProviderCredentials
 
+from .agent_keys import server_held_keys
 from .custom_connections import (
     ACTIONS,
     AWS_MATERIAL,
@@ -185,9 +186,10 @@ def test_creating_an_agent_locks_the_organisation_before_adding_it():
             name="Second Agent",
             harness_type=Agent.OTHER,
             created_by=space.member,
+            **server_held_keys(),
         )
 
-    [lock] = _statements(captured, '"api_organisation"', "FOR UPDATE")
+    [lock] = _statements(captured, '"api_organisation"', "FOR NO KEY UPDATE")
     [insert] = _statements(captured, 'INSERT INTO "api_agent"')
     assert lock < insert
 

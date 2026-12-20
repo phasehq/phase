@@ -62,7 +62,7 @@ export const groupIntegrationCredentials = <T extends IntegrationCredentialSumma
     const syncCount = credential.syncCount ?? 0
     const agentConnectionCount = credential.agentConnectionCount ?? 0
     const createdAt = credential.createdAt ?? null
-    const updatedAt = credential.updatedAt ?? credential.createdAt ?? null
+    const updatedAt = credential.updatedAt ?? null
 
     if (!existing) {
       grouped.set(id, {
@@ -108,8 +108,8 @@ export const groupIntegrationCredentials = <T extends IntegrationCredentialSumma
     .map((group) => ({
       ...group,
       credentials: [...group.credentials].sort((left, right) => {
-        const rightDate = timestamp(right.updatedAt ?? right.createdAt) ?? 0
-        const leftDate = timestamp(left.updatedAt ?? left.createdAt) ?? 0
+        const rightDate = timestamp(right.updatedAt) ?? 0
+        const leftDate = timestamp(left.updatedAt) ?? 0
         return rightDate - leftDate || left.name.localeCompare(right.name)
       }),
     }))

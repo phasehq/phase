@@ -6,7 +6,6 @@ import {
   allowDraftProblem,
   allowEdited,
   allowFromDraft,
-  approvalLabel,
   editedAllowAction,
   editedContextAction,
   editedRequestAction,
@@ -137,12 +136,6 @@ describe('request actions', () => {
     expect(
       editedRequestAction({ ...update, name: 'Example' }, 'Example', definition, 'Example')
     ).toMatchObject({ name: 'Example' })
-  })
-
-  test('says how a request was approved', () => {
-    expect(approvalLabel({ version: 1, assurance: 'session' })).toBe('a signed-in Console session')
-    expect(approvalLabel({ version: 2, assurance: 'hardware_touch' })).toBe('hardware touch')
-    expect(approvalLabel(null)).toBe('')
   })
 })
 

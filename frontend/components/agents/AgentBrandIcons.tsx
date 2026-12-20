@@ -1,4 +1,4 @@
-// Cursor, OpenCode and Claude marks are copied from the phase.dev site; react-icons lacks them.
+// OpenCode and Claude marks are copied from the phase.dev site; react-icons lacks them.
 
 import type { IconBaseProps, IconType } from 'react-icons'
 import { FaGlobe, FaRobot, FaServer } from 'react-icons/fa'
@@ -22,22 +22,6 @@ import {
 } from 'react-icons/si'
 import { meshServiceLabel } from '@/components/agents/AgentMeshUtils'
 import { LogoMark } from '@/components/common/LogoMark'
-
-/** Official Cursor cube mark — the 2D variant from the Cursor brand kit. */
-export const SiCursor: IconType = (props: IconBaseProps) => (
-  <svg
-    viewBox="0 0 466.73 532.09"
-    width="1em"
-    height="1em"
-    xmlns="http://www.w3.org/2000/svg"
-    {...props}
-  >
-    <path
-      fill="currentColor"
-      d="M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z"
-    />
-  </svg>
-)
 
 /** The Phase mark, for a Connection to an app's own secrets. */
 export const PhaseAppMark: IconType = (props: IconBaseProps) => (
@@ -81,13 +65,6 @@ export const GENERIC_MARK = 'text-neutral-500'
 export const AGENT_HARNESS_META: AgentBrandMeta[] = [
   { value: 'claude_code', label: 'Claude Code', Icon: SiClaude, iconClass: 'text-[#D97757]' },
   { value: 'codex', label: 'Codex', Icon: SiOpenai, iconClass: MONOCHROME_MARK },
-  // Cursor is now named Grok Build. It keeps its value and its mark.
-  {
-    value: 'cursor',
-    label: 'Grok Build',
-    Icon: SiCursor,
-    iconClass: MONOCHROME_MARK,
-  },
   {
     value: 'opencode',
     label: 'OpenCode',
@@ -98,18 +75,6 @@ export const AGENT_HARNESS_META: AgentBrandMeta[] = [
 ]
 
 const FALLBACK_HARNESS = AGENT_HARNESS_META[AGENT_HARNESS_META.length - 1]
-
-/**
- * Harnesses that are no longer offered for a new Agent. Phase does not read Grok
- * Build's model traffic, so it is not offered: an Agent that already has it keeps it.
- */
-const HARNESSES_NOT_OFFERED = ['cursor']
-
-/** What a harness picker offers: every harness still offered, and the one already chosen. */
-export const agentHarnessOptions = (current: string): AgentBrandMeta[] =>
-  AGENT_HARNESS_META.filter(
-    (meta) => !HARNESSES_NOT_OFFERED.includes(meta.value) || meta.value === current.toLowerCase()
-  )
 
 export const agentHarnessMeta = (harnessType: string): AgentBrandMeta =>
   AGENT_HARNESS_META.find((meta) => meta.value === harnessType.toLowerCase()) || FALLBACK_HARNESS

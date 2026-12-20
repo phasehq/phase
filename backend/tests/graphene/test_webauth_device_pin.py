@@ -44,7 +44,7 @@ EXPIRED = "This login request has expired. Run `phase auth` again."
 LINK_NOT_VALID = "This link is not valid."
 ALREADY_APPROVED = "This login request has already been approved."
 DENIED = "This login request was denied."
-PIN_ARGUMENTS = "To pin a token, give both pinSessionId and pinSessionKey."
+PIN_ARGUMENTS = "To pin a token, give both pinSessionId and pinLinkKey."
 NO_DEVICE = "This login request has no device key, so the token cannot be pinned."
 
 DEVICE_FIELDS = "device { id name kind model chip os osVersion keyKind fingerprint createdAt }"
@@ -53,12 +53,12 @@ CREATE_USER_TOKEN = (
     """
 mutation Create(
   $orgId: ID!, $name: String!, $identityKey: String!, $token: String!,
-  $wrappedKeyShare: String!, $expiry: BigInt, $pinSessionId: ID, $pinSessionKey: String
+  $wrappedKeyShare: String!, $expiry: BigInt, $pinSessionId: ID, $pinLinkKey: String
 ) {
   createUserToken(
     orgId: $orgId, name: $name, identityKey: $identityKey, token: $token,
     wrappedKeyShare: $wrappedKeyShare, expiry: $expiry,
-    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
+    pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey
   ) { ok userToken { id name %s } }
 }
 """
@@ -70,12 +70,12 @@ CREATE_SERVICE_ACCOUNT_TOKEN = (
 mutation Create(
   $serviceAccountId: ID, $name: String!, $identityKey: String!, $token: String!,
   $wrappedKeyShare: String!, $signature: String!, $expiry: BigInt,
-  $pinSessionId: ID, $pinSessionKey: String
+  $pinSessionId: ID, $pinLinkKey: String
 ) {
   createServiceAccountToken(
     serviceAccountId: $serviceAccountId, name: $name, identityKey: $identityKey,
     token: $token, wrappedKeyShare: $wrappedKeyShare, signature: $signature,
-    expiry: $expiry, pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
+    expiry: $expiry, pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey
   ) { token { id name %s } }
 }
 """
@@ -86,11 +86,11 @@ CREATE_SERVER_SIDE_TOKEN = (
     """
 mutation Create(
   $serviceAccountId: ID!, $name: String!, $expiry: BigInt,
-  $pinSessionId: ID, $pinSessionKey: String
+  $pinSessionId: ID, $pinLinkKey: String
 ) {
   createServerSideServiceAccountToken(
     serviceAccountId: $serviceAccountId, name: $name, expiry: $expiry,
-    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
+    pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey
   ) { tokenString token { id name %s } }
 }
 """
@@ -169,7 +169,7 @@ def _create_user_token(browser, account, value="a1" * 32, **pin):
 
 
 def _pin(session_id, key=LINK_KEY):
-    return {"pinSessionId": session_id, "pinSessionKey": key}
+    return {"pinSessionId": session_id, "pinLinkKey": key}
 
 
 def _refused(body, message, code):
@@ -269,7 +269,7 @@ def test_without_pin_arguments_the_token_is_not_pinned(browser, account, key):
 
 def test_null_pin_arguments_mean_no_pin(browser, account):
     body = _create_user_token(
-        browser, account, pinSessionId=None, pinSessionKey=None
+        browser, account, pinSessionId=None, pinLinkKey=None
     )
 
     assert body["data"]["createUserToken"]["ok"] is True
@@ -299,12 +299,12 @@ def test_the_token_mutation_still_works_without_the_new_arguments(browser, accou
     "pin",
     [
         {"pinSessionId": "PLACEHOLDER"},
-        {"pinSessionKey": LINK_KEY},
-        {"pinSessionId": "PLACEHOLDER", "pinSessionKey": None},
-        {"pinSessionId": None, "pinSessionKey": LINK_KEY},
-        {"pinSessionId": "PLACEHOLDER", "pinSessionKey": ""},
-        {"pinSessionId": "", "pinSessionKey": LINK_KEY},
-        {"pinSessionId": "", "pinSessionKey": ""},
+        {"pinLinkKey": LINK_KEY},
+        {"pinSessionId": "PLACEHOLDER", "pinLinkKey": None},
+        {"pinSessionId": None, "pinLinkKey": LINK_KEY},
+        {"pinSessionId": "PLACEHOLDER", "pinLinkKey": ""},
+        {"pinSessionId": "", "pinLinkKey": LINK_KEY},
+        {"pinSessionId": "", "pinLinkKey": ""},
     ],
 )
 def test_one_pin_argument_without_the_other_creates_no_token(browser, account, key, pin):
@@ -881,7 +881,7 @@ def test_a_pin_that_cannot_be_made_creates_no_service_account_token(
     if case == "only id":
         pin = {"pinSessionId": session_id}
     elif case == "only key":
-        pin = {"pinSessionKey": LINK_KEY}
+        pin = {"pinLinkKey": LINK_KEY}
     elif case == "missing":
         pin = _pin("A" * 22)
     elif case == "denied":
@@ -1129,12 +1129,12 @@ AUDITED_USER_TOKEN = """
 mutation Create(
   $orgId: ID!, $name: String!, $identityKey: String!, $token: String!,
   $wrappedKeyShare: String!, $expiry: BigInt, $pinSessionId: ID,
-  $pinSessionKey: String, $offlineAccess: Boolean
+  $pinLinkKey: String, $offlineAccess: Boolean
 ) {
   createUserToken(
     orgId: $orgId, name: $name, identityKey: $identityKey, token: $token,
     wrappedKeyShare: $wrappedKeyShare, expiry: $expiry, pinSessionId: $pinSessionId,
-    pinSessionKey: $pinSessionKey, offlineAccess: $offlineAccess
+    pinLinkKey: $pinLinkKey, offlineAccess: $offlineAccess
   ) { userToken { id } }
 }
 """
@@ -1143,12 +1143,12 @@ AUDITED_SERVICE_ACCOUNT_TOKEN = """
 mutation Create(
   $serviceAccountId: ID, $name: String!, $identityKey: String!, $token: String!,
   $wrappedKeyShare: String!, $signature: String!, $expiry: BigInt,
-  $pinSessionId: ID, $pinSessionKey: String, $offlineAccess: Boolean
+  $pinSessionId: ID, $pinLinkKey: String, $offlineAccess: Boolean
 ) {
   createServiceAccountToken(
     serviceAccountId: $serviceAccountId, name: $name, identityKey: $identityKey,
     token: $token, wrappedKeyShare: $wrappedKeyShare, signature: $signature,
-    expiry: $expiry, pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey,
+    expiry: $expiry, pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey,
     offlineAccess: $offlineAccess
   ) { token { id } }
 }
@@ -1157,11 +1157,11 @@ mutation Create(
 AUDITED_SERVER_SIDE_TOKEN = """
 mutation Create(
   $serviceAccountId: ID!, $name: String!, $expiry: BigInt, $pinSessionId: ID,
-  $pinSessionKey: String, $offlineAccess: Boolean
+  $pinLinkKey: String, $offlineAccess: Boolean
 ) {
   createServerSideServiceAccountToken(
     serviceAccountId: $serviceAccountId, name: $name, expiry: $expiry,
-    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey,
+    pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey,
     offlineAccess: $offlineAccess
   ) { tokenString token { id } }
 }

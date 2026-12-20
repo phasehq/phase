@@ -40,7 +40,6 @@ fragment AgentRequestFields on AgentRequestType {
   createdAt
   action
   appliedAction
-  approval
   actionReview
   appRestricted
   hiddenEnvironmentCount
@@ -50,6 +49,8 @@ fragment AgentRequestFields on AgentRequestType {
     id
     name
     harnessType
+    identityKey
+    serverSideKeyManagementEnabled
   }
   workflow {
     id
@@ -61,6 +62,10 @@ fragment AgentRequestFields on AgentRequestType {
     serviceType
     definition
     encryptionPublicKey
+    app {
+      id
+      sseEnabled
+    }
     authentication {
       id
       name

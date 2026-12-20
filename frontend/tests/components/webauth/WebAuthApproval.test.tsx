@@ -14,10 +14,12 @@ import {
   encryptAsymmetric,
   getUserKxPublicKey,
 } from '@/utils/crypto'
+import { AgentKeyring, newAgentKeyring, wrapAgentKeyring } from '@/utils/crypto/agents'
 import { WebAuthSealedField, verificationCode } from '@/utils/webAuthV2'
 import { LoginKeyPair, newLoginKeyPair, openSealedForLogin } from '../../helpers/webAuthXWing'
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
+  CreateAgentTokenOp: 'CreateAgentTokenOp',
   MintAgentTokenOp: 'MintAgentTokenOp',
   RevokeAgentTokenOp: 'RevokeAgentTokenOp',
 }))
@@ -222,7 +224,6 @@ const pendingSession = (extra: Record<string, unknown> = {}): any => ({
   tokenName: 'nimish@Nimishs-MacBook-Pro',
   requestedLifetime: null,
   ipAddress: '203.0.113.7',
-  sameAddress: true,
   status: 'pending',
   createdAt: '2026-12-09T12:00:00Z',
   expiresAt: '2026-12-09T12:10:00Z',
@@ -307,6 +308,9 @@ describe('the CLI login approval form', () => {
           mintAgentToken: { minted: { fullToken: 'pss_agent:v1:minted', token: { id: 'agt-1' } } },
         },
       }),
+      CreateAgentTokenOp: jest
+        .fn()
+        .mockResolvedValue({ data: { createAgentToken: { token: { id: 'agt-2' } } } }),
       RevokeUserToken: jest.fn().mockResolvedValue({ data: { deleteUserToken: { ok: true } } }),
       DeleteServiceAccountTokenOp: jest
         .fn()
@@ -475,13 +479,6 @@ describe('the CLI login approval form', () => {
       expect(text()).toContain('203.0.113.7')
       // Of what the CLI says about itself, only the machine is shown
       expect(text()).not.toMatch(/iTerm|CLI version|Terminal|User|2\.5\.0/)
-      // The same network is not remarked on
-      expect(text()).not.toMatch(/Network|network/)
-    })
-
-    test('says nothing about the network the request came from', async () => {
-      await mount({ session: pendingSession({ sameAddress: false }) })
-      expect(text()).not.toMatch(/Network|network/)
     })
 
     test('the three ways to sign in, each with its line', async () => {
@@ -836,22 +833,79 @@ describe('the CLI login approval form', () => {
       expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
     })
 
-    test('an Agent needs no keyring, so the dialog is not mounted', async () => {
-      queries.GetAgents = {
-        agents: [
-          {
-            id: 'agent-1',
-            name: 'Deploy Agent',
-            harnessType: 'CLAUDE_CODE',
-            status: 'ACTIVE',
-            workflows: [{ id: 'wf-1', name: 'Default' }],
-          },
-        ],
+    describe('for an Agent', () => {
+      let held: Record<string, unknown>
+      const base = {
+        id: 'agent-1',
+        name: 'Deploy Agent',
+        harnessType: 'CLAUDE_CODE',
+        status: 'ACTIVE',
+        workflows: [{ id: 'wf-1', name: 'Default' }],
       }
-      await mount({ keyring: null, session: pendingSession({ requestedType: 'agent' }) })
-      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
-      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
-      expect(button('Approve').disabled).toBe(false)
+
+      beforeAll(async () => {
+        const heldKeyring = await newAgentKeyring()
+        held = {
+          ...base,
+          identityKey: heldKeyring.publicKey,
+          serverSideKeyManagementEnabled: false,
+          wrappedKeyring: await wrapAgentKeyring(heldKeyring, userKeyring.publicKey),
+        }
+      })
+
+      const mountLocked = async (agent: Record<string, unknown>) => {
+        queries.GetAgents = { agents: [agent] }
+        await mount({ keyring: null, session: pendingSession({ requestedType: 'agent' }) })
+        await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      }
+
+      test('one whose key the member holds is not asked for until Approve, which makes nothing yet', async () => {
+        await mountLocked(held)
+        expect(unlockDialog()).toBeNull()
+        expect(button('Approve').disabled).toBe(false)
+
+        await approve()
+        expect(unlockDialog()!.getAttribute('data-organisation')).toBe('org-1')
+        expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
+        expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+        expect(onDone).not.toHaveBeenCalled()
+      })
+
+      test('once it is open the approval carries on by itself, in the browser, once', async () => {
+        await mountLocked(held)
+        await approve()
+        await mount({ keyring: userKeyring, session: pendingSession({ requestedType: 'agent' }) })
+        await act(async () => settle())
+
+        expect(mutations.CreateAgentTokenOp).toHaveBeenCalledTimes(1)
+        expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+        expect(mutations.SubmitWebAuthTokenOp).toHaveBeenCalledTimes(1)
+        expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ result: 'approved' }))
+      })
+
+      test('one whose key the server holds needs no keyring', async () => {
+        await mountLocked({ ...base, serverSideKeyManagementEnabled: true, wrappedKeyring: null })
+        await approve()
+
+        expect(unlockDialog()).toBeNull()
+        expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
+        expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ result: 'approved' }))
+      })
+
+      test('with the keyring locked, the server makes it when both hold the key', async () => {
+        await mountLocked({ ...held, serverSideKeyManagementEnabled: true })
+        await approve()
+
+        expect(unlockDialog()).toBeNull()
+        expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
+        expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
+      })
+
+      test('a key this browser kept unlocks it without asking, so the dialog is mounted', async () => {
+        setMemberDeviceKey('member-1', 'aa'.repeat(32))
+        await mountLocked(held)
+        expect(unlockDialog()!.getAttribute('data-organisation')).toBe('org-1')
+      })
     })
   })
 
@@ -1134,7 +1188,7 @@ describe('the CLI login approval form', () => {
         orgId: 'org-1',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(variables.identityKey).toBe(await getUserKxPublicKey(userKeyring.publicKey))
       expect(variables.token).toMatch(/^[0-9a-f]{64}$/)
@@ -1155,7 +1209,6 @@ describe('the CLI login approval form', () => {
       await setValue(byId<HTMLSelectElement>('webauth-expiry')!, '0')
       await approve()
       expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.expiry).toBeNull()
-      expect(submitted().payload.lifetime).toBe(0)
     })
 
     test('the edited name and the chosen expiry are what the token gets', async () => {
@@ -1163,8 +1216,9 @@ describe('the CLI login approval form', () => {
       await setValue(byId<HTMLInputElement>('webauth-token-name')!, '  work-laptop  ')
       await setValue(byId<HTMLSelectElement>('webauth-expiry')!, String(7 * DAY))
       await approve()
-      expect(mutations.CreateNewUserToken.mock.calls[0][0].variables.name).toBe('work-laptop')
-      expect(submitted().payload.lifetime).toBe(7 * DAY)
+      const { name, expiry } = mutations.CreateNewUserToken.mock.calls[0][0].variables
+      expect(name).toBe('work-laptop')
+      expect(expiry).toBeLessThanOrEqual(Date.now() + 7 * DAY * 1000)
     })
 
     test('sends no pin arguments when the box is unticked', async () => {
@@ -1184,8 +1238,7 @@ describe('the CLI login approval form', () => {
       await approve()
       const { variables } = mutations.CreateNewUserToken.mock.calls[0][0]
       expect(variables).not.toHaveProperty('pinSessionId')
-      expect(variables).not.toHaveProperty('pinSessionKey')
-      expect(submitted().payload.pinned).toBe(false)
+      expect(variables).not.toHaveProperty('pinLinkKey')
     })
 
     test('offline access is on unless unticked', async () => {
@@ -1211,7 +1264,6 @@ describe('the CLI login approval form', () => {
       expect(mutations.CreateNewUserToken.mock.calls[0][0].variables).not.toHaveProperty(
         'pinSessionId'
       )
-      expect(submitted().payload.pinned).toBe(false)
     })
 
     test("seals the token and the email to the request's key", async () => {
@@ -1225,9 +1277,7 @@ describe('the CLI login approval form', () => {
       expect(variables).not.toHaveProperty('cliPublicKey')
       expect(payload.pss.startsWith('ph:xw1:')).toBe(true)
       expect(payload.email.startsWith('ph:xw1:')).toBe(true)
-      expect(Object.keys(payload).sort()).toEqual(['email', 'lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
-      expect(payload.lifetime).toBe(DAY)
+      expect(Object.keys(payload).sort()).toEqual(['email', 'pss'])
 
       const made = mutations.CreateNewUserToken.mock.calls[0][0].variables
       const token = await open(payload.pss)
@@ -1440,13 +1490,12 @@ describe('the CLI login approval form', () => {
         name: 'nimish@Nimishs-MacBook-Pro',
         identityKey: await getUserKxPublicKey(accountKeyring.publicKey),
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(variables.signature).toMatch(/^[0-9a-f]{128}$/)
 
       const { payload } = submitted()
-      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
+      expect(Object.keys(payload)).toEqual(['pss'])
       expect((await open(payload.pss)).startsWith(`pss_service:v2:${variables.token}:`)).toBe(true)
       expect(onDone.mock.calls[0][0]).toMatchObject({
         kind: 'service_account',
@@ -1465,7 +1514,7 @@ describe('the CLI login approval form', () => {
         serviceAccountId: 'sa-2',
         name: 'nimish@Nimishs-MacBook-Pro',
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(typeof variables.expiry).toBe('number')
       expect(await open(submitted().payload.pss)).toBe('pss_service:v2:server-made')
@@ -1522,37 +1571,73 @@ describe('the CLI login approval form', () => {
   })
 
   describe('approving as an Agent', () => {
-    const agents = [
-      {
-        id: 'agent-1',
-        name: 'Deploy Agent',
-        harnessType: 'CLAUDE_CODE',
-        status: 'ACTIVE',
-        workflows: [
-          { id: 'wf-1', name: 'Default' },
-          { id: 'wf-2', name: 'Releases' },
-        ],
-      },
-      {
-        id: 'agent-2',
-        name: 'Paused Agent',
-        harnessType: 'CODEX',
-        status: 'DISABLED',
-        workflows: [{ id: 'wf-3', name: 'Default' }],
-      },
-      {
-        id: 'agent-3',
-        name: 'Empty Agent',
-        harnessType: 'OPENCODE',
-        status: 'ACTIVE',
-        workflows: [],
-      },
-    ]
+    let agentKeyring: AgentKeyring
+    // The member holds the key of the first: its tokens are made in the browser
+    let agents: Record<string, any>[]
+    // Its key is held by the server only
+    let serverKept: Record<string, any>
+    // Neither the member nor the server holds its key
+    const outOfReach = {
+      id: 'agent-5',
+      name: 'Other Agent',
+      harnessType: 'CODEX',
+      status: 'ACTIVE',
+      serverSideKeyManagementEnabled: false,
+      wrappedKeyring: null,
+      workflows: [{ id: 'wf-5', name: 'Default' }],
+    }
 
-    const mountAsAgent = async (extra: Mounted = {}) => {
-      queries.GetAgents = { agents }
+    beforeAll(async () => {
+      agentKeyring = await newAgentKeyring()
+      agents = [
+        {
+          id: 'agent-1',
+          name: 'Deploy Agent',
+          harnessType: 'CLAUDE_CODE',
+          status: 'ACTIVE',
+          identityKey: agentKeyring.publicKey,
+          serverSideKeyManagementEnabled: false,
+          wrappedKeyring: await wrapAgentKeyring(agentKeyring, userKeyring.publicKey),
+          workflows: [
+            { id: 'wf-1', name: 'Default' },
+            { id: 'wf-2', name: 'Releases' },
+          ],
+        },
+        {
+          id: 'agent-2',
+          name: 'Paused Agent',
+          harnessType: 'CODEX',
+          status: 'DISABLED',
+          serverSideKeyManagementEnabled: true,
+          wrappedKeyring: null,
+          workflows: [{ id: 'wf-3', name: 'Default' }],
+        },
+        {
+          id: 'agent-3',
+          name: 'Empty Agent',
+          harnessType: 'OPENCODE',
+          status: 'ACTIVE',
+          serverSideKeyManagementEnabled: true,
+          wrappedKeyring: null,
+          workflows: [],
+        },
+      ]
+      serverKept = {
+        id: 'agent-4',
+        name: 'Server Agent',
+        harnessType: 'CODEX',
+        status: 'ACTIVE',
+        serverSideKeyManagementEnabled: true,
+        wrappedKeyring: null,
+        workflows: [{ id: 'wf-4', name: 'Default' }],
+      }
+    })
+
+    const mountAsAgent = async (extra: Mounted = {}, listed = agents) => {
+      queries.GetAgents = { agents: listed }
       await mount({ session: pendingSession({ requestedType: 'agent' }), ...extra })
     }
+    const created = () => mutations.CreateAgentTokenOp.mock.calls[0][0].variables
 
     test('asks which Agent and which Workflow', async () => {
       await mountAsAgent()
@@ -1569,11 +1654,40 @@ describe('the CLI login approval form', () => {
       expect(offered).toEqual(['Deploy Agent'])
     })
 
+    test('greys out one whose key neither the member nor the server holds, and says why', async () => {
+      await mountAsAgent({}, [agents[0], serverKept, outOfReach])
+      const options = Array.from(byId<HTMLSelectElement>('webauth-agent')!.options)
+      expect(options.find((option) => option.value === 'agent-5')!.disabled).toBe(true)
+      expect(options.find((option) => option.value === 'agent-1')!.disabled).toBe(false)
+      expect(options.find((option) => option.value === 'agent-4')!.disabled).toBe(false)
+      const note = (id: string) =>
+        container
+          .querySelector(`[data-option-mark="webauth-agent:${id}"]`)!
+          .getAttribute('data-note')
+      expect(note('agent-5')).toBe("You do not hold this Agent's key")
+      expect(note('agent-1')).toBeNull()
+      expect(note('agent-4')).toBeNull()
+    })
+
+    test('one that cannot be given a token is never approved, even if it gets chosen', async () => {
+      await mountAsAgent({}, [outOfReach])
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-5')
+      expect(button('Approve').disabled).toBe(true)
+      await act(async () => {
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        await settle()
+      })
+      expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
+      expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-testid="unlock-keyring"]')).toBeNull()
+    })
+
     test.each([
       ['CLAUDE_CODE', 'claude_code'],
       ['CODEX', 'codex'],
       ['OPENCODE', 'opencode'],
-      ['CURSOR', 'cursor'],
       ['SOMETHING_NEW', 'other'],
     ])("each Agent carries its own AI tool's mark: %s", async (harnessType, expected) => {
       queries.GetAgents = { agents: [{ ...agents[0], harnessType }] }
@@ -1593,14 +1707,15 @@ describe('the CLI login approval form', () => {
       const creator = organisation({
         role: { name: 'Developer', description: '', color: '', permissions: createPermissions },
       })
-      const made = {
+      // As the dialog leaves it: the member holds the new Agent's key
+      const made = () => ({
+        ...agents[0],
         id: 'agent-new',
         name: 'fresh-agent',
-        harnessType: 'CLAUDE_CODE',
-        status: 'ACTIVE',
         workflows: [{ id: 'wf-new', name: 'Default' }],
-      }
+      })
       const dialog = () => container.querySelector<HTMLElement>('[data-testid="create-agent"]')
+      const unlockDialog = () => container.querySelector('[data-testid="unlock-keyring"]')
 
       test('is not offered to a member who may not make Agents', async () => {
         await mountAsAgent()
@@ -1639,7 +1754,7 @@ describe('the CLI login approval form', () => {
       })
 
       test('the new Agent and its Workflow are chosen, ready to approve', async () => {
-        queries.GetAgents = { agents: [...agents, made] }
+        queries.GetAgents = { agents: [...agents, made()] }
         await mount({
           organisations: [creator],
           session: pendingSession({ requestedType: 'agent' }),
@@ -1648,12 +1763,61 @@ describe('the CLI login approval form', () => {
         expect(byId<HTMLSelectElement>('webauth-agent')!.value).toBe('agent-new')
         expect(byId<HTMLSelectElement>('webauth-workflow')!.value).toBe('wf-new')
         expect(button('Approve').disabled).toBe(false)
-        expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+        expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
         await approve()
-        expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables).toMatchObject({
-          agentId: 'agent-new',
-          workflowId: 'wf-new',
+        expect(created()).toMatchObject({ agentId: 'agent-new', workflowId: 'wf-new' })
+        expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+      })
+
+      test.each([
+        ['New Agent', () => [...agents, made()]],
+        ['Create Agent', () => []],
+      ])(
+        'with the keyring locked, %s asks for it first and opens the dialog once it is open',
+        async (label, listed) => {
+          queries.GetAgents = { agents: listed() }
+          const session = pendingSession({ requestedType: 'agent' })
+          await mount({ organisations: [creator], session, keyring: null })
+          expect(unlockDialog()).toBeNull()
+
+          await click(button(label))
+          // The dialog that makes the Agent's key has not been opened
+          expect(unlockDialog()!.getAttribute('data-organisation')).toBe('org-1')
+          expect(byId<HTMLSelectElement>('webauth-agent')?.value ?? '').toBe('')
+
+          queries.GetAgents = { agents: [...agents, made()] }
+          await mount({ organisations: [creator], session, keyring: userKeyring })
+          await act(async () => settle())
+          expect(byId<HTMLSelectElement>('webauth-agent')!.value).toBe('agent-new')
+          expect(byId<HTMLSelectElement>('webauth-workflow')!.value).toBe('wf-new')
+          // Nothing was approved by unlocking
+          expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
+        }
+      )
+
+      test('choosing another organisation drops a new Agent that was waiting for the keyring', async () => {
+        const globex = organisation({
+          id: 'org-2',
+          name: 'globex',
+          memberId: 'member-2',
+          role: creator.role,
         })
+        const session = pendingSession({ requestedType: 'agent' })
+        queries.GetAgents = { agents: [...agents, made()] }
+        await mount({ organisations: [creator, globex], active: creator, session, keyring: null })
+        await click(button('New Agent'))
+        expect(unlockDialog()).toBeTruthy()
+
+        await mount({ organisations: [creator, globex], active: globex, session, keyring: null })
+        expect(unlockDialog()).toBeNull()
+        await mount({
+          organisations: [creator, globex],
+          active: globex,
+          session,
+          keyring: userKeyring,
+        })
+        await act(async () => settle())
+        expect(byId<HTMLSelectElement>('webauth-agent')!.value).toBe('')
       })
 
       test('with no Agents yet it is the one thing offered, in the middle', async () => {
@@ -1691,7 +1855,7 @@ describe('the CLI login approval form', () => {
       expect(view.getAttribute('rel')).toBe('noopener noreferrer')
       // Opening it does not answer the request
       expect(view.closest('button')).toBeNull()
-      expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+      expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
     })
 
     test('choosing an Agent opens on its first Workflow, which can be changed', async () => {
@@ -1702,39 +1866,54 @@ describe('the CLI login approval form', () => {
       expect(button('Approve').disabled).toBe(false)
     })
 
-    test('the server mints the token, pinned to the device as the others are', async () => {
+    test("a member who holds the Agent's key makes the token in the browser, pinned to the device as the others are", async () => {
       await mountAsAgent()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await setValue(byId<HTMLSelectElement>('webauth-workflow')!, 'wf-2')
       const before = Date.now()
       await approve()
 
-      expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
-      const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
+      expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
+      expect(mutations.CreateAgentTokenOp).toHaveBeenCalledTimes(1)
+      const variables = created()
       expect(Object.keys(variables).sort()).toEqual([
         'agentId',
         'expiresAt',
+        'identityKey',
         'name',
+        'pinLinkKey',
         'pinSessionId',
-        'pinSessionKey',
+        'tokenDigest',
         'workflowId',
+        'wrappedKeyShare',
       ])
       expect(variables).toMatchObject({
         agentId: 'agent-1',
         workflowId: 'wf-2',
         name: 'nimish@Nimishs-MacBook-Pro',
+        identityKey: await getUserKxPublicKey(agentKeyring.publicKey),
         // The request and the key from the link, never ones the backend names
         pinSessionId: SESSION_ID,
-        pinSessionKey: cli.linkKey,
+        pinLinkKey: cli.linkKey,
       })
       expect(Date.parse(variables.expiresAt)).toBeGreaterThanOrEqual(before + DAY * 1000)
       expect(variables.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
-      expect(mutations.CreateNewUserToken).not.toHaveBeenCalled()
 
+      // The CLI is sealed the token made here: the backend was sent only its digest
       const { payload } = submitted()
-      expect(Object.keys(payload).sort()).toEqual(['lifetime', 'pinned', 'pss'])
-      expect(payload.pinned).toBe(true)
-      expect(await open(payload.pss)).toBe('pss_agent:v1:minted')
+      expect(Object.keys(payload)).toEqual(['pss'])
+      const token = await open(payload.pss)
+      const [prefix, version, value, identityKey, share, wrapKey] = token.split(':')
+      expect([prefix, version, identityKey]).toEqual(['pss_agent', 'v1', variables.identityKey])
+      expect(variables.tokenDigest).toBe(
+        _sodium.to_hex(_sodium.crypto_generichash(32, _sodium.from_string(value), null))
+      )
+      const sent = JSON.stringify([
+        variables,
+        mutations.SubmitWebAuthTokenOp.mock.calls[0][0].variables,
+      ])
+      for (const secret of [value, share, wrapKey]) expect(sent).not.toContain(secret)
       expect(onDone.mock.calls[0][0]).toMatchObject({
         kind: 'agent',
         signedInAs: 'Deploy Agent',
@@ -1743,14 +1922,55 @@ describe('the CLI login approval form', () => {
       })
     })
 
+    test('the server makes the token when it holds the key and the member does not', async () => {
+      await mountAsAgent({}, [serverKept])
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-4')
+      await approve()
+
+      expect(mutations.CreateAgentTokenOp).not.toHaveBeenCalled()
+      expect(mutations.MintAgentTokenOp).toHaveBeenCalledTimes(1)
+      const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
+      expect(Object.keys(variables).sort()).toEqual([
+        'agentId',
+        'expiresAt',
+        'name',
+        'pinLinkKey',
+        'pinSessionId',
+        'workflowId',
+      ])
+      expect(variables).toMatchObject({
+        agentId: 'agent-4',
+        workflowId: 'wf-4',
+        pinSessionId: SESSION_ID,
+        pinLinkKey: cli.linkKey,
+      })
+      expect(await open(submitted().payload.pss)).toBe('pss_agent:v1:minted')
+      expect(onDone.mock.calls[0][0]).toMatchObject({ kind: 'agent', signedInAs: 'Server Agent' })
+    })
+
+    test('the browser makes it when the member and the server both hold the key', async () => {
+      await mountAsAgent({}, [{ ...agents[0], serverSideKeyManagementEnabled: true }])
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await approve()
+
+      expect(mutations.CreateAgentTokenOp).toHaveBeenCalledTimes(1)
+      expect(mutations.MintAgentTokenOp).not.toHaveBeenCalled()
+    })
+
     test('with the pin unticked, or no device key, the Agent token is not pinned', async () => {
       await mountAsAgent()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await click(pinBox()!)
       await approve()
-      const { variables } = mutations.MintAgentTokenOp.mock.calls[0][0]
-      expect(Object.keys(variables).sort()).toEqual(['agentId', 'expiresAt', 'name', 'workflowId'])
-      expect(submitted().payload.pinned).toBe(false)
+      expect(Object.keys(created()).sort()).toEqual([
+        'agentId',
+        'expiresAt',
+        'identityKey',
+        'name',
+        'tokenDigest',
+        'workflowId',
+        'wrappedKeyShare',
+      ])
       expect(onDone.mock.calls[0][0].pinnedTo).toBeNull()
     })
 
@@ -1762,6 +1982,9 @@ describe('the CLI login approval form', () => {
       expect(box.textContent).toContain('Not available for an Agent token.')
       await click(box)
       expect(offlineBox()!.getAttribute('aria-checked')).toBe('false')
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await approve()
+      expect(created()).not.toHaveProperty('offlineAccess')
     })
 
     test('an Agent login from a CLI with no device key has no pin box', async () => {
@@ -1770,24 +1993,42 @@ describe('the CLI login approval form', () => {
       expect(pinBox()).toBeNull()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await approve()
-      expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables.pinSessionId).toBeUndefined()
-      expect(submitted().payload.pinned).toBe(false)
+      expect(created().pinSessionId).toBeUndefined()
     })
 
-    test('Never mints a token without an expiry', async () => {
+    test('Never makes a token without an expiry', async () => {
       await mountAsAgent()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await setValue(byId<HTMLSelectElement>('webauth-expiry')!, '0')
       await approve()
-      expect(mutations.MintAgentTokenOp.mock.calls[0][0].variables.expiresAt).toBeNull()
+      expect(created().expiresAt).toBeNull()
     })
 
-    test('a token the CLI never got is revoked', async () => {
+    test('a token made in the browser that the CLI never got is revoked', async () => {
       mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
       await mountAsAgent()
       await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
       await approve()
+      expect(mutations.RevokeAgentTokenOp).toHaveBeenCalledWith({ variables: { tokenId: 'agt-2' } })
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    test('a token made by the server that the CLI never got is revoked', async () => {
+      mutations.SubmitWebAuthTokenOp.mockRejectedValue(refusal('No'))
+      await mountAsAgent({}, [serverKept])
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-4')
+      await approve()
       expect(mutations.RevokeAgentTokenOp).toHaveBeenCalledWith({ variables: { tokenId: 'agt-1' } })
+    })
+
+    test('a token the backend did not record is not handed to the CLI', async () => {
+      mutations.CreateAgentTokenOp.mockResolvedValue({ data: { createAgentToken: null } })
+      await mountAsAgent()
+      await setValue(byId<HTMLSelectElement>('webauth-agent')!, 'agent-1')
+      await approve()
+      expect(mutations.SubmitWebAuthTokenOp).not.toHaveBeenCalled()
+      expect(mutations.RevokeAgentTokenOp).not.toHaveBeenCalled()
+      expect(onDone).not.toHaveBeenCalled()
     })
 
     test('a member who may not make Agent tokens is told so', async () => {

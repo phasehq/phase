@@ -30,6 +30,8 @@ from api.utils.agents import (
 from backend.schema import schema
 from ee.licensing.utils import organisation_has_valid_license
 
+from .agent_keys import new_agent_variables, server_held_keys
+
 
 def _organisation(plan=Organisation.FREE_PLAN, name="Agent limits org"):
     return Organisation.objects.create(name=name, identity_key="00" * 32, plan=plan)
@@ -56,6 +58,7 @@ def _agent(organisation, member, name="Agent"):
         name=name,
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     return agent
 
@@ -221,14 +224,19 @@ def test_graphql_mutations_report_the_plan_limit():
 
     created = _execute(
         """
-        mutation($organisationId: ID!) {
-          createAgent(organisationId: $organisationId, name: "Over", harnessType: "other") {
+        mutation(
+          $organisationId: ID!, $identityKey: String!, $handlers: [AgentHandlerInput!]!
+        ) {
+          createAgent(
+            organisationId: $organisationId, name: "Over", harnessType: "other",
+            identityKey: $identityKey, handlers: $handlers
+          ) {
             agent { id }
           }
         }
         """,
         owner,
-        {"organisationId": str(organisation.id)},
+        {"organisationId": str(organisation.id), **new_agent_variables(owner)},
     )
     workflow = _execute(
         """

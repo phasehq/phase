@@ -21,6 +21,14 @@ jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
   __esModule: true,
   default: Symbol('GetServerKey'),
 }))
+// The member's own environment keys, wrapped for the Agent. Tested with the hook itself.
+const mockWrapEnvironmentKeys = jest.fn()
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useAgentEnvironmentKeys: () => ({
+    wrapEnvironmentKeys: mockWrapEnvironmentKeys,
+    wrapping: false,
+  }),
+}))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useMutation: jest.fn(),
@@ -46,7 +54,7 @@ const base = {
   status: 'pending',
   revision: 'request-v1',
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: { id: 'connection-1', name: 'GitHub' },
 }
 
@@ -663,6 +671,100 @@ describe('reviewing requests for access, renewals and context', () => {
 
       expect(container.textContent).toContain('at least 5 minutes')
       expect(buttonNamed(container, 'Approve renewal')!.disabled).toBe(true)
+    })
+
+    describe("of an app's secrets", () => {
+      const KEYS = [
+        { environmentId: 'env-1', identityKey: 'key-1', wrappedSeed: 'seed', wrappedSalt: 'salt' },
+      ]
+      const SERVER_READS =
+        "Server-side key management is on for this Agent, so Phase's servers can read this app's secrets through it."
+      const appRenewal = (
+        sseEnabled: boolean,
+        serverSideKeyManagementEnabled = false
+      ): AgentActionRequest => {
+        const request = renewRequest()
+        return {
+          ...request,
+          agent: {
+            name: 'Deploy Agent',
+            identityKey: 'agent-identity-key',
+            serverSideKeyManagementEnabled,
+          },
+          connection: {
+            id: 'connection-1',
+            name: 'Orders secrets',
+            serviceType: 'phase_app',
+            app: { id: 'app-1', sseEnabled },
+          },
+          actionReview: {
+            ...request.actionReview!,
+            current: {
+              name: 'Orders secrets',
+              state: 'expired',
+              expiresAt: '2026-11-13T10:00:00Z',
+              app: { id: 'app-1', name: 'Orders' },
+              appRestricted: false,
+              environments: [
+                { id: 'env-1', name: 'Development', envType: 'DEV' },
+                { id: 'env-2', name: 'Production', envType: 'PROD' },
+              ],
+              hiddenEnvironmentCount: 0,
+            },
+          },
+        }
+      }
+
+      beforeEach(() => mockWrapEnvironmentKeys.mockResolvedValue(KEYS))
+
+      test("renewing an end-to-end encrypted app gives the Agent each environment's key again", async () => {
+        await open(appRenewal(false))
+        const variables = await approved('Approve renewal')
+
+        expect(mockWrapEnvironmentKeys).toHaveBeenCalledWith(
+          'app-1',
+          ['env-1', 'env-2'],
+          [{ identityKey: 'agent-identity-key' }]
+        )
+        expect(variables.inputs).toEqual({ environmentKeys: KEYS })
+      })
+
+      test('renewing an app with server-side encryption sends no keys', async () => {
+        await open(appRenewal(true, true))
+        const variables = await approved('Approve renewal')
+
+        expect(mockWrapEnvironmentKeys).not.toHaveBeenCalled()
+        expect(variables).not.toHaveProperty('inputs')
+        expect(container.textContent).not.toContain(SERVER_READS)
+      })
+
+      test('nothing is renewed when the keys cannot be wrapped, and the reason is shown', async () => {
+        mockWrapEnvironmentKeys.mockRejectedValue(new Error('Unlock your keyring to continue.'))
+        await open(appRenewal(false))
+        await click(container, 'Approve renewal')
+        await settle(() => !!container.querySelector('[role="alert"]'))
+
+        expect(approve).not.toHaveBeenCalled()
+        expect(container.querySelector('[role="alert"]')!.textContent).toContain(
+          'Unlock your keyring to continue.'
+        )
+      })
+
+      test("says Phase's servers can read it through an Agent whose key the server holds", async () => {
+        await open(appRenewal(false, true))
+        expect(container.textContent).toContain(SERVER_READS)
+
+        await open(appRenewal(false, false))
+        expect(container.textContent).not.toContain(SERVER_READS)
+      })
+    })
+
+    test('a renewal of a Connection that is no app sends no keys', async () => {
+      await open(renewRequest())
+      const variables = await approved('Approve renewal')
+
+      expect(mockWrapEnvironmentKeys).not.toHaveBeenCalled()
+      expect(variables).not.toHaveProperty('inputs')
     })
   })
 

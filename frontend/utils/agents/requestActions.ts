@@ -616,13 +616,6 @@ export const editedRequestAction = (
   return null
 }
 
-/** How a request was approved, in words. Stored as data so stronger levels can follow. */
-export const approvalLabel = (approval: unknown): string => {
-  if (!isRecord(approval) || typeof approval.assurance !== 'string') return ''
-  if (approval.assurance === 'session') return 'a signed-in Console session'
-  return approval.assurance.replace(/_/g, ' ')
-}
-
 // --- Narrowing an allow ---------------------------------------------------
 
 export type AllowDraft = {

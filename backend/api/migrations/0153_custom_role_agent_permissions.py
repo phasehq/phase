@@ -72,7 +72,7 @@ _MANAGER_BEFORE = {
 _AGENT_PERMISSIONS = {
     "AgentWorkflows": ["create", "read", "update", "delete"],
     "AgentTokens": ["create", "read", "delete"],
-    "AgentSessions": ["create", "read", "delete"],
+    "AgentRuntime": ["create"],
 }
 
 _DEVELOPER_GAINED = {

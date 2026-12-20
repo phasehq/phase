@@ -15,6 +15,8 @@ from api.models import (
 )
 from api.utils.agents import create_agent_with_default_workflow, mint_agent_token
 
+from ..agent_keys import server_held_keys
+
 
 @pytest.fixture
 def identity(db):
@@ -29,7 +31,7 @@ def identity(db):
                 "Agents": ["read"],
             },
             "agent_permissions": {
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
                 # Minting the token below takes it.
                 "AgentTokens": ["create"],
             }
@@ -46,6 +48,7 @@ def identity(db):
         name="Identity Agent",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
     token, _, bearer = mint_agent_token(
         agent=agent,

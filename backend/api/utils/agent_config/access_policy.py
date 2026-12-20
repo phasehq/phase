@@ -37,7 +37,6 @@ from .errors import ConfigRegistryError
 
 
 POLICY_VERSION = 1
-ACCESS_POLICY_FEATURE = "access_policy"
 
 EFFECTS = ("allow", "ask", "block")
 USER_CLASSES = ("read", "create", "update", "delete")
@@ -229,15 +228,6 @@ def full_policy(stored: Any) -> dict[str, Any]:
         "default": stored.get("default", "allow"),
         "rules": deepcopy(stored.get("rules", [])),
     }
-
-
-def requires_client_feature(stored: Any) -> bool:
-    """Whether a client must enforce policies to be sent this Connection."""
-
-    policy = full_policy(stored)
-    return policy["default"] != "allow" or any(
-        rule["effect"] != "allow" for rule in policy["rules"]
-    )
 
 
 def validate_allow(value: Any, location: str = "allow") -> dict[str, Any]:
@@ -494,13 +484,7 @@ def allow_is_blocked(stored: Any, allow: Mapping[str, Any]) -> bool:
     """
 
     policy = full_policy(stored)
-    # A rule this Console cannot read, such as a stored rule by AWS action, is
-    # left out, so the allow is judged on the rules it knows.
-    rules = [
-        rule
-        for rule in policy["rules"]
-        if "match" in rule or rule.get("class") in USER_CLASSES
-    ]
+    rules = policy["rules"]
     blocks = [rule for rule in rules if rule["effect"] == "block"]
     if _blocks_cover(blocks, allow):
         return True

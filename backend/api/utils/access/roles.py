@@ -24,7 +24,7 @@ AGENT_PERMISSIONS_KEY = "agent_permissions"
 # Agent resources act within an Agent and are routed by name, as app_permissions is.
 # Agent lifecycle and Connections stay organisation scoped.
 AGENT_PERMISSION_RESOURCES = frozenset(
-    {"AgentWorkflows", "AgentMemberships", "AgentTokens", "AgentSessions"}
+    {"AgentWorkflows", "AgentMemberships", "AgentTokens", "AgentRuntime"}
 )
 
 
@@ -84,7 +84,7 @@ default_roles = {
             "AgentWorkflows": ["create", "read", "update", "delete"],
             "AgentMemberships": ["create", "read", "update", "delete"],
             "AgentTokens": ["create", "read", "update", "delete"],
-            "AgentSessions": ["create", "read", "update", "delete"],
+            "AgentRuntime": ["create"],
         },
         "global_access": True,
     },
@@ -131,7 +131,7 @@ default_roles = {
             "AgentWorkflows": ["create", "read", "update", "delete"],
             "AgentMemberships": ["create", "read", "update", "delete"],
             "AgentTokens": ["create", "read", "update", "delete"],
-            "AgentSessions": ["create", "read", "update", "delete"],
+            "AgentRuntime": ["create"],
         },
         "global_access": True,
     },
@@ -177,7 +177,7 @@ default_roles = {
             "AgentWorkflows": ["create", "read", "update", "delete"],
             "AgentMemberships": [],
             "AgentTokens": ["create", "read", "delete"],
-            "AgentSessions": ["create", "read", "delete"],
+            "AgentRuntime": ["create"],
         },
         "global_access": False,
     },
@@ -227,7 +227,7 @@ default_roles = {
             "AgentWorkflows": ["create", "read", "update", "delete"],
             "AgentMemberships": [],
             "AgentTokens": ["create", "read", "delete"],
-            "AgentSessions": ["create", "read", "delete"],
+            "AgentRuntime": ["create"],
         },
         "global_access": False,
     },
@@ -273,7 +273,7 @@ default_roles = {
             "AgentWorkflows": [],
             "AgentMemberships": [],
             "AgentTokens": [],
-            "AgentSessions": [],
+            "AgentRuntime": [],
         },
         "global_access": False,
     },

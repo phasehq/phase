@@ -25,6 +25,7 @@ from api.utils.agent_access import (
     grant_connection_access,
     granted_duration,
 )
+from api.utils.agent_app_access import AppAccessError
 from api.utils.agent_config import (
     APP_SERVICE_TYPE,
     HTTP_SERVICE_TYPE,
@@ -329,9 +330,7 @@ def _restrictions(policy):
             rule["effect"],
         )
         for rule in policy["rules"]
-        if isinstance(rule, Mapping)
-        and rule.get("effect") in ("block", "ask")
-        and ("class" in rule or "match" in rule)
+        if isinstance(rule, Mapping) and rule.get("effect") in ("block", "ask")
     ]
     if policy["default"] in ("block", "ask"):
         found.append((None, policy["default"]))
@@ -427,12 +426,44 @@ def _granted_access(request, inputs, **rules):
     )
 
 
+_ENVIRONMENT_KEY_MEMBERS = {
+    "environmentId": "environment_id",
+    "identityKey": "identity_key",
+    "wrappedSeed": "wrapped_seed",
+    "wrappedSalt": "wrapped_salt",
+}
+
+
+def _environment_keys(inputs):
+    """The environment key copies in a reviewer's inputs."""
+
+    value = inputs.pop("environmentKeys", None)
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(
+        not isinstance(item, Mapping)
+        or set(item) - {"agentId"} != set(_ENVIRONMENT_KEY_MEMBERS)
+        or any(not isinstance(item[name], str) for name in _ENVIRONMENT_KEY_MEMBERS)
+        for item in value
+    ):
+        raise ActionError(
+            "inputs.environmentKeys must list an environmentId, identityKey, "
+            "wrappedSeed and wrappedSalt for each environment."
+        )
+    return [
+        {ours: item[theirs] for theirs, ours in _ENVIRONMENT_KEY_MEMBERS.items()}
+        for item in value
+    ]
+
+
 @contextmanager
 def _connection_errors():
     try:
         yield
     except (SealedValueError, ConfigRegistryError) as exc:
         raise ActionError(str(exc)) from exc
+    except AppAccessError as exc:
+        raise ActionError(str(exc), code=exc.code) from exc
     except ValidationError as exc:
         raise ActionError("; ".join(exc.messages)) from exc
 

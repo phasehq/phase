@@ -19,6 +19,7 @@ from api.utils.agent_config import ConfigRegistryError, validate_definition
 from api.utils.agents import create_agent_with_default_workflow
 from api.utils.request_actions import action_handler
 
+from .agent_keys import server_held_keys
 from .app_secrets import app_connection, grant_app, lab, member  # noqa: F401
 from .custom_connections import (
     add_member,
@@ -116,6 +117,7 @@ def _other_workflow(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     return workflow
 

@@ -30,18 +30,6 @@ export function agentRequestPath(team: string, requestId: string): string {
   return `${requestsPath(team)}?${new URLSearchParams({ request: requestId })}`
 }
 
-/**
- * Where a link to the old Agents Requests tab goes now. Old links keep their query string
- * whole, repeated parameters included.
- */
-export function requestsRedirectPath(
-  team: string,
-  search?: string | URLSearchParams | null
-): string {
-  const query = typeof search === 'string' ? search.replace(/^\?/, '') : search?.toString() || ''
-  return query ? `${requestsPath(team)}?${query}` : requestsPath(team)
-}
-
 export function activeAgentTab(pathname: string | null | undefined): AgentTabSegment {
   const segments = (pathname || '').split('/').filter(Boolean)
   const agentsIndex = segments.lastIndexOf(AGENTS_ROUTE_SEGMENT)

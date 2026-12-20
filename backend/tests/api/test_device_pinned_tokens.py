@@ -76,15 +76,13 @@ def _get(path, kind, value, proof=None, client=None, **extra):
 def _refused(response, message=None):
     assert response.status_code == 401, response.content
     body = response.json()
-    # DRF's own key, which the CLI reads, and the key the rest of the API uses.
-    assert body["detail"] == body["error"]
-    assert set(body) == {"detail", "error"}
+    assert set(body) == {"error"}
     # Names the DPoP scheme, so a client can tell a refused proof from a
     # token that is gone (which keeps the Bearer challenge).
     assert response["WWW-Authenticate"] == 'DPoP error="invalid_dpop_proof"'
     if message is not None:
-        assert body["detail"] == message
-    return body["detail"]
+        assert body["error"] == message
+    return body["error"]
 
 
 # ---------------------------------------------------------------------------

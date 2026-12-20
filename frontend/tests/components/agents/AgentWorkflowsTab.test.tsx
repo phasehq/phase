@@ -27,12 +27,16 @@ jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   RevokeAgentWorkflowGrantOp: Symbol('RevokeAgentWorkflowGrantOp'),
   UpdateAgentOp: Symbol('UpdateAgentOp'),
 }))
+jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
+  GetServerKey: Symbol('GetServerKey'),
+}))
 jest.mock('@/components/agents/HardenedRequestMarkdown', () => ({
   HardenedRequestMarkdown: ({ text }: { text: string }) => <div>{text}</div>,
 }))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useApolloClient: jest.fn(),
+  useLazyQuery: jest.fn(() => [jest.fn()]),
   useQuery: jest.fn(),
   useMutation: jest.fn(),
 }))
@@ -52,7 +56,13 @@ jest.mock('next/link', () => ({
 }))
 jest.mock('@/components/agents/AgentEventLog', () => ({ AgentEventLog: () => null }))
 jest.mock('@/components/agents/AgentMembers', () => ({
-  AgentMembers: () => null,
+  AgentMembers: ({ wrappedKeyring, serverSideKeyManagementEnabled }: any) => (
+    <div
+      data-testid="members"
+      data-key={wrappedKeyring}
+      data-server-keys={String(serverSideKeyManagementEnabled)}
+    />
+  ),
   useAgentGlobalAccessMembers: () => ({ members: [], loading: false }),
 }))
 jest.mock('@/components/agents/AgentDialogs', () => ({
@@ -75,9 +85,19 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
   CreateWorkflowDialog: () => <button type="button">stub-create-workflow</button>,
   DeleteAgentDialog: () => <button type="button">stub-delete-agent</button>,
   EditWorkflowDialog: () => <button type="button">Edit</button>,
-  GrantWorkflowDialog: () => <button type="button">Add Connection</button>,
-  MintAgentTokenDialog: ({ workflows }: { workflows: Array<{ name: string }> }) => (
-    <button type="button">stub-mint:{workflows.map(({ name }) => name).join(',')}</button>
+  GrantWorkflowDialog: ({ agent }: { agent: { identityKey: string } }) => (
+    <button type="button" data-agent={agent.identityKey}>
+      Add Connection
+    </button>
+  ),
+  MintAgentTokenDialog: ({ workflows, wrappedKeyring, serverSideKeyManagementEnabled }: any) => (
+    <button
+      type="button"
+      data-key={wrappedKeyring}
+      data-server-keys={String(serverSideKeyManagementEnabled)}
+    >
+      stub-mint:{workflows.map(({ name }: { name: string }) => name).join(',')}
+    </button>
   ),
 }))
 const rolePermissions = (permissions: Record<string, string[]>) =>
@@ -183,6 +203,9 @@ const mockDetail = (
                   createdBy: { id: 'member-1', email: 'rohan@phase.dev', fullName: 'Rohan' },
                   memberships: [],
                   canManageMembers: true,
+                  identityKey: 'agent-identity-key',
+                  serverSideKeyManagementEnabled: false,
+                  wrappedKeyring: 'ph:v1:my-copy',
                   tokens,
                 },
               ],
@@ -706,6 +729,24 @@ describe('Agent page', () => {
     expect(grant.className).toContain('px-4')
   })
 
+  test("the member's copy of the Agent's key reaches the dialogs that make tokens and share it", async () => {
+    mockDetail([workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [])])
+
+    await render('workflows')
+    const mint = Array.from(container.querySelectorAll('button')).find((element) =>
+      element.textContent?.startsWith('stub-mint')
+    )!
+    expect(mint.dataset.key).toBe('ph:v1:my-copy')
+    expect(mint.dataset.serverKeys).toBe('false')
+    // An end-to-end app's keys are wrapped for this Agent when it is granted
+    expect(button(section('Default'), 'Add Connection').dataset.agent).toBe('agent-identity-key')
+
+    await render('members')
+    const members = container.querySelector<HTMLElement>('[data-testid="members"]')!
+    expect(members.dataset.key).toBe('ph:v1:my-copy')
+    expect(members.dataset.serverKeys).toBe('false')
+  })
+
   test("keeps the settings in a Settings tab laid out like an App's", async () => {
     setPermissions({ Agents: ['read', 'update', 'delete'] })
     mockDetail([workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [staging])])
@@ -722,7 +763,7 @@ describe('Agent page', () => {
     expect(agentSection.textContent).toContain('agent-1')
     expect(button(agentSection, 'Change').getAttribute('aria-label')).toBe('Change harness')
     expect(container.querySelector('section[aria-label="Encryption"]')!.textContent).toContain(
-      'Server-side KMS'
+      'End-to-end encrypted'
     )
 
     // Both actions sit in the Danger Zone. Disabling is reversible and for emergencies: a plain
@@ -822,7 +863,7 @@ describe('Agent page', () => {
     )
     expect(container.querySelector('section[aria-label="Danger Zone"]')).toBeNull()
     // The header is the Agent's identity; the rest of its metadata is in Settings.
-    expect(container.textContent).not.toContain('Server-side KMS')
+    expect(container.textContent).not.toContain('End-to-end encrypted')
     expect(container.textContent).not.toContain('by Rohan')
     expect(container.textContent).not.toContain('Never seen')
     expect(container.textContent).toContain('platform-ops')

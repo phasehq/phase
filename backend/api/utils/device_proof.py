@@ -96,16 +96,12 @@ def device_fingerprint(public_key_hex):
 class DeviceProofRejected(exceptions.AuthenticationFailed):
     """A pinned token was used without a valid proof from its device (401).
 
-    The response carries the message under `detail` as well as under `error`,
-    the key the rest of the API uses, because the CLI reads `detail` here.
-
-    It also names the DPoP scheme in `WWW-Authenticate` (RFC 9449, section
-    7.1). A client can then tell "this request's proof was refused", which a
-    retry or a fixed clock may cure, from "this token is gone", which nothing
-    cures. Every other 401 keeps the `Bearer` challenge.
+    It names the DPoP scheme in `WWW-Authenticate` (RFC 9449, section 7.1). A
+    client can then tell "this request's proof was refused", which a retry or
+    a fixed clock may cure, from "this token is gone", which nothing cures.
+    Every other 401 keeps the `Bearer` challenge.
     """
 
-    keep_detail = True
     proof_challenge = 'DPoP error="invalid_dpop_proof"'
 
 

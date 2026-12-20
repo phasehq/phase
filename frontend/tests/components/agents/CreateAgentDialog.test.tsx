@@ -6,6 +6,21 @@ import { CreateAgentOp, MintAgentTokenOp } from '@/graphql/mutations/agents/mana
 import { generateAgentName } from '@/utils/agents/names'
 import { GetOrganisationPlan } from '@/graphql/queries/organisation/getOrganisationPlan.gql'
 import * as appConfig from '@/utils/appConfig'
+import { toast } from 'react-toastify'
+
+// The key of a new Agent and its copies, made in the browser. Tested with the hook itself.
+const AGENT_KEYS = {
+  identityKey: 'ab'.repeat(32),
+  handlers: [
+    { memberId: 'member-me', wrappedKeyring: 'ph:v1:mine' },
+    { memberId: 'member-admin', wrappedKeyring: 'ph:v1:theirs' },
+  ],
+}
+const mockNewAgentKeys = jest.fn()
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useNewAgentKeys: () => mockNewAgentKeys,
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
+}))
 
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   CreateAgentOp: Symbol('CreateAgentOp'),
@@ -114,6 +129,7 @@ describe('CreateAgentDialog', () => {
     mintInitialToken = jest.fn().mockResolvedValue({
       data: { mintAgentToken: { minted: { fullToken: 'pss_agent:test' } } },
     })
+    mockNewAgentKeys.mockResolvedValue(AGENT_KEYS)
     ;(useMutation as jest.Mock).mockImplementation((document) => {
       if (document === CreateAgentOp) return [createAgent, { loading: false }]
       if (document === MintAgentTokenOp)
@@ -203,12 +219,15 @@ describe('CreateAgentDialog', () => {
     })
 
     expect(generateAgentName).toHaveBeenCalledTimes(1)
+    // The Agent's key is made here: the server gets its public key and the members' copies
+    expect(mockNewAgentKeys).toHaveBeenCalledWith('org-1')
     expect(createAgent).toHaveBeenCalledWith({
       variables: {
         organisationId: 'org-1',
         name: 'release-assistant',
         defaultWorkflowName: 'Default',
         harnessType: 'claude_code',
+        ...AGENT_KEYS,
       },
     })
     // The CLI's login is approved in the browser as this Agent: no token is made or shown
@@ -242,6 +261,56 @@ describe('CreateAgentDialog', () => {
       include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'],
     })
     expect(container.querySelector('form')).not.toBeNull()
+  })
+
+  const chooseHarnessAndSubmit = async () => {
+    const claudeCode = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+      (option) => option.textContent?.includes('Claude Code')
+    )!
+    await act(async () => claudeCode.click())
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  test('makes no Agent when its key cannot be made, and says why', async () => {
+    mockNewAgentKeys.mockRejectedValue(new Error('Unlock your keyring to continue.'))
+    await act(async () => {
+      root.render(<CreateAgentDialog organisationId="org-1" />)
+    })
+
+    await chooseHarnessAndSubmit()
+
+    expect(createAgent).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith('Unlock your keyring to continue.')
+    expect(container.textContent).not.toContain('Initial setup')
+    // The form can be sent again
+    expect(container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled).toBe(
+      false
+    )
+  })
+
+  test('cannot be sent twice while the key is being made', async () => {
+    let made!: (keys: typeof AGENT_KEYS) => void
+    mockNewAgentKeys.mockReturnValue(new Promise((resolve) => (made = resolve)))
+    await act(async () => {
+      root.render(<CreateAgentDialog organisationId="org-1" />)
+    })
+
+    await chooseHarnessAndSubmit()
+
+    expect(container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled).toBe(
+      true
+    )
+    expect(createAgent).not.toHaveBeenCalled()
+    await act(async () => {
+      made(AGENT_KEYS)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(createAgent).toHaveBeenCalledTimes(1)
   })
 
   test('does not refresh the inventory when a draft is dismissed before creation', async () => {
@@ -495,6 +564,7 @@ describe('CreateAgentDialog', () => {
           name: 'amber-cobalt-forest',
           defaultWorkflowName: 'Default',
           harnessType: 'claude_code',
+          ...AGENT_KEYS,
         },
       })
       expect(refetchQueries).toHaveBeenCalledWith({

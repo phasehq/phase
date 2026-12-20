@@ -83,17 +83,18 @@ export default function AgentsOverviewPage(props: { params: Promise<{ team: stri
           harnessType: agent.harnessType,
           status: agent.status,
           lastSeenAt: agent.lastSeenAt,
+          identityKey: agent.identityKey,
+          wrappedKeyring: agent.wrappedKeyring,
+          serverSideKeyManagementEnabled: agent.serverSideKeyManagementEnabled,
           canMintToken:
-            canCreateTokens &&
-            isAgentActive(agent.status) &&
-            (agent.viewerWorkflowIds?.length ?? 0) > 0,
+            canCreateTokens && isAgentActive(agent.status) && agent.viewerWorkflowIds.length > 0,
         })),
         workflows: (meshQuery.data?.agentWorkflows || []).filter(Boolean).map((workflow: any) => ({
           id: workflow.id,
           name: workflow.name,
           agentId: workflow.agent.id,
           createdAt: workflow.createdAt,
-          grants: (workflow.grants || []).filter(Boolean),
+          grants: workflow.grants,
         })),
         connections: (assetsQuery.data?.agentConnections || []).filter(Boolean),
         requests: (requestsQuery.data?.agentRequests || []).filter(Boolean),

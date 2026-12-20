@@ -44,6 +44,8 @@ def end_connection_access(grants, *, ended_at=None):
     Call inside a transaction. Returns the grants it ended.
     """
 
+    from api.utils.agent_app_access import prune_agent_environment_keys
+
     now = ended_at or timezone.now()
     candidates = list(grants.not_ended().values_list("id", "workflow_id"))
     if not candidates:
@@ -64,14 +66,13 @@ def end_connection_access(grants, *, ended_at=None):
     for grant in ended:
         grant.deleted_at = now
     prune_agent_key_copies({grant.connection_id for grant in ended})
+    prune_agent_environment_keys({grant.workflow_id for grant in ended})
     return ended
 
 
 def end_lapsed_access(grants, *, now=None):
-    """End the grants in a queryset whose expiry has passed.
-
-    Run whenever grants are next read, since there is no scheduler.
-    """
+    """End the grants in a queryset whose expiry has passed. Run whenever
+    grants are next read."""
 
     now = now or timezone.now()
     lapsed = grants.lapsed(now)
@@ -224,17 +225,33 @@ def refuse_contested_names_on_grants(connection):
 
 
 def grant_connection_access(
-    workflow, connection, member, *, expires_at=None, extend=False
+    workflow,
+    connection,
+    member,
+    *,
+    expires_at=None,
+    extend=False,
+    environment_keys=None,
 ):
     """Give a Workflow a Connection, or return its existing grant. Call with the Connection row locked.
 
-    With ``extend``, an expiry only moves later. Returns ``(grant, created)``.
+    With ``extend``, an expiry only moves later. ``environment_keys`` are the copies of an
+    end-to-end encrypted app's environment keys the member made for the Workflow's Agent.
+    Returns ``(grant, created)``.
     """
+
+    from api.utils.agent_app_access import (
+        ensure_agent_environment_keys,
+        prune_agent_environment_keys,
+    )
 
     now = timezone.now()
     pair = AgentWorkflowGrant.objects.filter(workflow=workflow, connection=connection)
     end_connection_access(pair.lapsed(now), ended_at=now)
     grant = pair.select_for_update(of=("self",)).active(now).first()
+    if connection.app_id:
+        # A copy no grant in force covers does not serve this one.
+        prune_agent_environment_keys([workflow.id])
     created = grant is None
     if created:
         _refuse_contested_names(workflow, connection, now)
@@ -253,6 +270,7 @@ def grant_connection_access(
         grant.expires_at = expires_at
         grant.save(update_fields=["expires_at", "updated_at"])
     ensure_agent_key_copy(connection, workflow.agent)
+    ensure_agent_environment_keys(connection, workflow.agent, member, environment_keys)
     return grant, created
 
 
@@ -418,7 +436,7 @@ class AccessError(ValueError):
 def lock_grantable_connection(organisation_id, connection_id):
     """Lock a Connection and check a Workflow can be granted it: active, with
     a live integration credential or, for a custom Connection, a stored value;
-    an app Connection must still cover environments of an SSE app.
+    an app Connection must still cover environments of its app.
     Call inside a transaction."""
 
     from api.utils.agent_app_access import AppAccessError, check_app_connection

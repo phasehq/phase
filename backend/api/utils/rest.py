@@ -150,10 +150,6 @@ def get_live_token(auth_token):
     return token
 
 
-def token_is_expired_or_deleted(auth_token):
-    return get_live_token(auth_token) is None
-
-
 def validate_text_field(value, field_name, max_length=None, required=True):
     """Validate and sanitize a text field from request data.
 

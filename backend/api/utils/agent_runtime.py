@@ -88,7 +88,7 @@ def render_decoy_format(format_string):
     return format_string[: match.start()] + fragment + format_string[match.end() :]
 
 
-def create_decoy(*, authentication, grant, field_name, kind, format_string):
+def create_decoy(*, authentication, grant, field_name, format_string):
     """Mint a grant's decoy for one field, unique among all decoys."""
 
     for _ in range(8):
@@ -102,7 +102,6 @@ def create_decoy(*, authentication, grant, field_name, kind, format_string):
                     agent=grant.workflow.agent,
                     authentication=authentication,
                     grant=grant,
-                    kind=kind,
                     field_name=field_name,
                     decoy_value=value,
                 )

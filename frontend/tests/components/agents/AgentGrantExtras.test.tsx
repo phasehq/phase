@@ -19,8 +19,13 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
       <button type="button" aria-label={`Confirm ${title}`} onClick={() => onConfirm()} />
     </div>
   ),
-  GrantWorkflowDialog: ({ connections, initialConnectionId, triggerLabel }: any) => (
-    <button type="button" data-connection={initialConnectionId} data-count={connections.length}>
+  GrantWorkflowDialog: ({ agent, connections, initialConnectionId, triggerLabel }: any) => (
+    <button
+      type="button"
+      data-connection={initialConnectionId}
+      data-count={connections.length}
+      data-agent={agent.identityKey}
+    >
       {triggerLabel}
     </button>
   ),
@@ -45,6 +50,7 @@ jest.mock('@/components/agents/AgentSelect', () =>
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
+const agent = { identityKey: 'agent-identity-key' }
 const expired = [
   {
     connectionId: 'c1',
@@ -98,8 +104,11 @@ describe('grant expiry on the Agent page', () => {
       root.render(
         <ExpiredConnections
           workflowId="workflow-1"
+          agent={agent}
           expired={readExpiredConnections(expired)}
-          grantable={[{ id: 'c1', name: 'GitHub', serviceType: 'http' }]}
+          grantable={[
+            { id: 'c1', name: 'GitHub', serviceType: 'http', app: null, environments: [] },
+          ]}
           canGrant
         />
       )
@@ -115,6 +124,8 @@ describe('grant expiry on the Agent page', () => {
     expect(rows[0].textContent).toContain('Ended 2 days ago')
     expect(rows[0].querySelector('button')!.textContent).toBe('Grant again')
     expect(rows[0].querySelector('button')!.dataset.connection).toBe('c1')
+    // Granted again for the same Agent
+    expect(rows[0].querySelector('button')!.dataset.agent).toBe('agent-identity-key')
     // Datadog is no longer active, so there is nothing to grant.
     expect(rows[1].querySelector('button')).toBeNull()
   })
@@ -124,8 +135,11 @@ describe('grant expiry on the Agent page', () => {
       root.render(
         <ExpiredConnections
           workflowId="workflow-1"
+          agent={agent}
           expired={readExpiredConnections(expired)}
-          grantable={[{ id: 'c1', name: 'GitHub', serviceType: 'http' }]}
+          grantable={[
+            { id: 'c1', name: 'GitHub', serviceType: 'http', app: null, environments: [] },
+          ]}
           canGrant={false}
         />
       )
@@ -138,7 +152,9 @@ describe('grant expiry on the Agent page', () => {
 
   test('nothing ended, nothing shown', async () => {
     await act(async () =>
-      root.render(<ExpiredConnections workflowId="w" expired={[]} grantable={[]} canGrant />)
+      root.render(
+        <ExpiredConnections workflowId="w" agent={agent} expired={[]} grantable={[]} canGrant />
+      )
     )
     expect(container.textContent).toBe('')
   })

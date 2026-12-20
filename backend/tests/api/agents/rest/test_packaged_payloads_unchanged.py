@@ -25,6 +25,7 @@ from api.models import (
 from api.utils.agent_config import get_config_registry
 from api.utils.agents import create_agent_with_default_workflow, mint_agent_token
 from api.utils.crypto import encrypt_asymmetric
+from ..agent_keys import server_held_keys
 from ..provider_rules import expected_wire
 
 
@@ -45,7 +46,6 @@ _CLIENT = {
     "supportedSchemaVersions": [1],
     "protocols": ["http", "postgres"],
     "injectionActions": ["aws_sigv4", "pg_handshake", "set_header"],
-    "features": ["provider_rules"],
 }
 _RUN = "packaged-payloads-recorded"
 _LIVE = {
@@ -81,7 +81,7 @@ def _workspace():
             "permissions": {"Agents": _ACTIONS, "AgentConnections": _ACTIONS},
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
                 "AgentTokens": _ACTIONS,
             },
         },
@@ -97,6 +97,7 @@ def _workspace():
         name="Packaged Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     registry = get_config_registry()
     for index, service_type in enumerate(("aws", "postgres"), start=1):
@@ -255,7 +256,7 @@ def _recorded(response, values):
     return _without_later_additions(text)
 
 
-def packaged_exchanges(monkeypatch, *, as_agent=False, client=None):
+def packaged_exchanges(monkeypatch, *, as_agent=False):
     """Every runtime response for a Workflow with one AWS and one PostgreSQL
     Connection, with run-specific values replaced."""
 
@@ -268,7 +269,7 @@ def packaged_exchanges(monkeypatch, *, as_agent=False, client=None):
         "schemaVersion": 1,
         "workflowId": str(workflow.id),
         "run": _RUN,
-        "client": client or _CLIENT,
+        "client": _CLIENT,
     }
 
     def call(endpoint, **extra):
@@ -311,25 +312,12 @@ def test_packaged_responses_match_the_recorded_copy(monkeypatch):
 
 @pytest.mark.django_db
 def test_an_agent_token_gets_the_same_packaged_payloads(monkeypatch):
-    """Nothing is added for a client that can open sealed values when no
-    Connection of the Workflow is released that way."""
+    """Nothing is added for an Agent token when no Connection of the Workflow
+    is released sealed."""
 
     recorded = json.loads(GOLDEN.read_text())
 
-    exchanges = packaged_exchanges(
-        monkeypatch,
-        as_agent=True,
-        client={
-            **_CLIENT,
-            "injectionActions": [*_CLIENT["injectionActions"], "basic_auth"],
-            "features": [
-                "injection_list",
-                "when_absent",
-                "sealed_material",
-                "provider_rules",
-            ],
-        },
-    )
+    exchanges = packaged_exchanges(monkeypatch, as_agent=True)
 
     assert exchanges.pop("refresh") == exchanges["config"]
     for name, body in exchanges.items():

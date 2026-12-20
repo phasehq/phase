@@ -35,6 +35,8 @@ from api.utils.crypto import (
 )
 from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 
+from .agent_keys import server_held_keys
+
 
 # CI runs with a SERVER_SECRET that is not a key, so every module on these
 # code paths that derives the server keypair is pointed at this one instead.
@@ -44,6 +46,7 @@ _SERVER_KEYPAIR_USERS = (
     "api.utils.service_accounts",
     "api.utils.agent_connection_values",
     "api.utils.agent_credentials",
+    "api.utils.keys",
     "api.utils.syncing.auth",
 )
 
@@ -183,7 +186,7 @@ def add_member(organisation, label, *, permissions=None, agent_permissions=None)
             "agent_permissions": (
                 {
                     "AgentWorkflows": ACTIONS,
-                    "AgentSessions": ACTIONS,
+                    "AgentRuntime": ["create"],
                     "AgentTokens": ACTIONS,
                     "AgentMemberships": ACTIONS,
                 }
@@ -217,6 +220,7 @@ def workspace(label="workspace"):
         name=f"Agent {label}",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     return SimpleNamespace(
         organisation=organisation,

@@ -152,13 +152,11 @@ mutation FulfillAgentRequestOp(
 mutation ResolveAgentRequestOp(
   $requestId: ID!
   $expectedRevision: String!
-  $approved: Boolean!
   $resolutionNote: String
 ) {
   resolveAgentRequest(
     requestId: $requestId
     expectedRevision: $expectedRevision
-    approved: $approved
     resolutionNote: $resolutionNote
   ) {
     request {
@@ -264,7 +262,6 @@ mutation ApproveAgentRequestActionOp(
       resolutionNote
       resolvedAt
       appliedAction
-      approval
       access
       connection {
         id
@@ -335,12 +332,14 @@ mutation UpdateAgentAppConnectionOp(
   $name: String
   $environmentIds: [ID!]
   $expectedEnvironmentIds: [ID!]
+  $agentEnvironmentKeys: [AgentEnvironmentKeyInput!]
 ) {
   updateAgentAppConnection(
     connectionId: $connectionId
     name: $name
     environmentIds: $environmentIds
     expectedEnvironmentIds: $expectedEnvironmentIds
+    agentEnvironmentKeys: $agentEnvironmentKeys
   ) {
     connection {
       id

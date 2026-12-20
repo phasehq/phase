@@ -63,13 +63,13 @@ const DETAIL_KEYS = [
   'capture',
   'severity',
   'where',
-  'inventoryHits',
-  'ruleRedactions',
-  'ruleAlerts',
-  'signedFindings',
-  'placeholderCount',
-  'replacedCount',
-  'windowSeconds',
+  'inventory_hits',
+  'rule_redactions',
+  'rule_alerts',
+  'signed_findings',
+  'placeholder_count',
+  'replaced_count',
+  'window_seconds',
   'scope',
   'labels',
   'placeholders',
@@ -96,7 +96,6 @@ const KEY_NAMES_NOT_SENT = 'Key names are not sent for this login.'
 
 const TOOLS: Record<string, string> = {
   claude: 'Claude Code',
-  claude_code: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
   cursor: 'Grok Build',
@@ -212,27 +211,18 @@ const sentence = (identifier: string) =>
     .map((part, index) => ownValue(SPELLINGS, part) ?? (index ? part : capitalise(part)))
     .join(' ')
 
-const snakeCase = (key: string) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
-
-const KNOWN_KEYS = new Set<string>(DETAIL_KEYS.flatMap((key) => [key, snakeCase(key)]))
-
-const member = (detail: Detail, key: DetailKey) => detail[key] ?? detail[snakeCase(key)]
+const KNOWN_KEYS = new Set<string>(DETAIL_KEYS)
 
 const text = (detail: Detail, key: DetailKey) => {
-  const value = member(detail, key)
+  const value = detail[key]
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** A count the event carries, as a whole number not below zero; null when it carries none. */
-const given = (detail: Detail, key: DetailKey) => {
-  const value = member(detail, key)
-  const number = typeof value === 'string' && value.trim() ? Number(value) : value
-  return typeof number === 'number' && Number.isFinite(number)
-    ? Math.max(0, Math.floor(number))
-    : null
+/** A count the event carries, as a whole number not below zero; 0 when it carries none. */
+const count = (detail: Detail, key: DetailKey) => {
+  const value = detail[key]
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
-
-const count = (detail: Detail, key: DetailKey) => given(detail, key) ?? 0
 
 /** A count in words: 3, or "more than 10,000" for a count no request holds. */
 const amount = (value: number) => (value > MAX_COUNT ? 'more than 10,000' : `${value}`)
@@ -245,7 +235,7 @@ const pause = (seconds: number) =>
   seconds > MAX_WINDOW_SECONDS ? 'more than a day' : describeDuration(seconds)
 
 const list = (detail: Detail, key: DetailKey) => {
-  const value = member(detail, key)
+  const value = detail[key]
   if (typeof value !== 'string') return []
   const items = value.split(',').map((item) => item.trim())
   return [...new Set(items.filter(Boolean))]
@@ -342,12 +332,12 @@ export const describeLeakProtection = (event: AgentEventRow): LeakProtection | n
   const host = event.host?.trim() || ''
   const severity = lower(text(detail, 'severity'))
   const places = list(detail, 'where').map((place) => place.toLowerCase())
-  const inventory = count(detail, 'inventoryHits')
-  const redactions = count(detail, 'ruleRedactions')
-  const alerts = count(detail, 'ruleAlerts')
-  const signed = count(detail, 'signedFindings')
-  const distinct = count(detail, 'placeholderCount')
-  const window = count(detail, 'windowSeconds')
+  const inventory = count(detail, 'inventory_hits')
+  const redactions = count(detail, 'rule_redactions')
+  const alerts = count(detail, 'rule_alerts')
+  const signed = count(detail, 'signed_findings')
+  const distinct = count(detail, 'placeholder_count')
+  const window = count(detail, 'window_seconds')
   const scope = lower(text(detail, 'scope'))
 
   // The CLI says what an unread reason covers. Without that: a refused
@@ -363,15 +353,9 @@ export const describeLeakProtection = (event: AgentEventRow): LeakProtection | n
         : 'request'
   const to = `a ${unit}${host ? ` to ${host}` : ''}`
   const why = reasonWords(event.reason, unit)
-  // Distinct secrets when the event counts them, else what it found.
-  const found = distinct || inventory + redactions || alerts
-  // What a censored request had replaced: the CLI's own count of distinct secrets
-  // replaced, else known values and token-shaped values replaced, never what was
-  // only noted or left in signed text. null when the event counts nothing at all.
-  const counts = (
-    ['inventoryHits', 'ruleRedactions', 'ruleAlerts', 'signedFindings', 'placeholderCount'] as const
-  ).some((key) => given(detail, key) !== null)
-  const replaced = given(detail, 'replacedCount') ?? (counts ? inventory + redactions : null)
+  // Distinct secrets when the event counts them, else the token-shaped strings it noted.
+  const found = distinct || alerts
+  const replaced = count(detail, 'replaced_count')
 
   const canaries = outcome === 'canary' ? list(detail, 'labels').map(lower) : []
   const sent = canaries.flatMap((label) => ownValue(CANARIES, label) ?? [])
@@ -388,7 +372,7 @@ export const describeLeakProtection = (event: AgentEventRow): LeakProtection | n
     if (outcome === 'censored')
       return replaced === 0
         ? `Checked ${to} and removed nothing`
-        : `Removed ${secretValues(replaced ?? 0)} from ${to}`
+        : `Removed ${secretValues(replaced)} from ${to}`
     if (outcome === 'observed')
       return `Saw ${secretValues(found)} in ${to} (observe mode, nothing changed)`
     if (outcome === 'reported') {

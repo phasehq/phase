@@ -17,7 +17,7 @@ export const AGENT_PERMISSION_RESOURCES = [
   'AgentWorkflows',
   'AgentMemberships',
   'AgentTokens',
-  'AgentSessions',
+  'AgentRuntime',
 ] as const
 
 const agentPermissionResources = new Set<string>(AGENT_PERMISSION_RESOURCES)

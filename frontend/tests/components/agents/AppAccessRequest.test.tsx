@@ -20,6 +20,14 @@ jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
   __esModule: true,
   default: Symbol('GetServerKey'),
 }))
+// The member's own environment keys, wrapped for the Agent. Tested with the hook itself.
+const mockWrapEnvironmentKeys = jest.fn()
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useAgentEnvironmentKeys: () => ({
+    wrapEnvironmentKeys: mockWrapEnvironmentKeys,
+    wrapping: false,
+  }),
+}))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useMutation: jest.fn(),
@@ -53,7 +61,7 @@ const appRequest = (
   title: 'Read and write secrets in orders (Development, Staging, Production)',
   durationSeconds: 3600,
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: null,
   action: {
     type: 'agent_connection.app_access',
@@ -83,7 +91,7 @@ const appAllowRequest = (): AgentActionRequest => ({
   title: 'Allow create, update and delete secrets on orders secrets',
   durationSeconds: 3600,
   workflow: { name: 'Default' },
-  agent: { name: 'Deploy Agent' },
+  agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   connection: { id: 'connection-1', name: 'orders secrets' },
   action: {
     type: 'agent_grant.allow',
@@ -289,6 +297,100 @@ describe('reviewing a request for app secrets', () => {
       expect(variables.inputs).toEqual({ writeDurationSeconds: maximum })
     }
   )
+
+  describe('for an end-to-end encrypted app', () => {
+    const KEYS = [
+      {
+        environmentId: 'env-dev',
+        identityKey: 'dev-key',
+        wrappedSeed: 'seed',
+        wrappedSalt: 'salt',
+      },
+    ]
+    const SERVER_READS =
+      "Server-side key management is on for this Agent, so Phase's servers can read this app's secrets through it."
+    const endToEnd = (
+      access: 'read' | 'read_write' = 'read_write',
+      serverSideKeyManagementEnabled = false
+    ): AgentActionRequest => {
+      const request = appRequest(access)
+      ;(request.actionReview as any).requested.app.sseEnabled = false
+      return {
+        ...request,
+        agent: {
+          name: 'Deploy Agent',
+          identityKey: 'agent-identity-key',
+          serverSideKeyManagementEnabled,
+        },
+      }
+    }
+
+    beforeEach(() => mockWrapEnvironmentKeys.mockResolvedValue(KEYS))
+
+    test("approving gives the Agent each environment's key, beside the write duration", async () => {
+      await open(endToEnd())
+      const variables = await approved()
+
+      expect(mockWrapEnvironmentKeys).toHaveBeenCalledTimes(1)
+      expect(mockWrapEnvironmentKeys).toHaveBeenCalledWith(
+        'app-1',
+        ['env-dev', 'env-stg', 'env-prd'],
+        [{ identityKey: 'agent-identity-key' }]
+      )
+      expect(variables.inputs).toEqual({ writeDurationSeconds: 3600, environmentKeys: KEYS })
+    })
+
+    test('only the environments left ticked get a key', async () => {
+      await open(endToEnd())
+      await toggle('Production')
+      const variables = await approved()
+
+      expect(mockWrapEnvironmentKeys.mock.calls[0][1]).toEqual(['env-dev', 'env-stg'])
+      expect(variables.action).toMatchObject({ environmentIds: ['env-dev', 'env-stg'] })
+    })
+
+    test('read access sends the keys alone', async () => {
+      await open(endToEnd('read'))
+      const variables = await approved()
+
+      expect(variables.inputs).toEqual({ environmentKeys: KEYS })
+    })
+
+    test('nothing is approved when the keys cannot be wrapped, and the reason is shown', async () => {
+      const reason = 'You can give an Agent only the environments you can access.'
+      mockWrapEnvironmentKeys.mockRejectedValue(new Error(reason))
+      await open(endToEnd())
+      await click(container, 'Approve access')
+      await settle(() => !!container.querySelector('[role="alert"]'))
+
+      expect(approve).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain(reason)
+    })
+
+    test("says Phase's servers can read it through an Agent whose key the server holds", async () => {
+      await open(endToEnd('read', true))
+      expect(container.textContent).toContain(SERVER_READS)
+
+      await open(endToEnd('read', false))
+      expect(container.textContent).not.toContain(SERVER_READS)
+    })
+
+    test('an app with server-side encryption needs no keys, and says nothing of the servers', async () => {
+      await open({
+        ...appRequest(),
+        agent: {
+          name: 'Deploy Agent',
+          identityKey: 'agent-identity-key',
+          serverSideKeyManagementEnabled: true,
+        },
+      })
+      const variables = await approved()
+
+      expect(mockWrapEnvironmentKeys).not.toHaveBeenCalled()
+      expect(variables.inputs).toEqual({ writeDurationSeconds: 3600 })
+      expect(container.textContent).not.toContain(SERVER_READS)
+    })
+  })
 
   test('a request whose environments are all gone can no longer be applied', async () => {
     const request = appRequest()

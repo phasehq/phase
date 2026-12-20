@@ -16,7 +16,6 @@ from api.views.agents.views import ProviderRulesJSONRenderer
 from ..custom_connections import (
     ACTIONS,
     AWS_MATERIAL,
-    CLIENT,
     custom_connection,
     fetch_config,
     grant,
@@ -44,9 +43,6 @@ MATERIAL = {
     "render": {"api_key": "live-render-key"},
     "vercel": {"api_token": "live-vercel-token"},
 }
-WITHOUT_PROVIDER_RULES = [
-    feature for feature in CLIENT["features"] if feature != "provider_rules"
-]
 
 
 @pytest.fixture(autouse=True)
@@ -124,64 +120,6 @@ def test_the_emitted_aws_and_github_rules_are_the_recorded_ones(space):
     aws = connections["aws"]
     assert aws["secretGuard"] == expected_wire("aws")["secretGuard"]
     assert connections["github"]["secretGuard"] == expected_wire("github")["secretGuard"]
-
-
-# Client feature
-
-
-def test_a_client_without_the_feature_cannot_open_a_workflow_with_aws(space):
-    _connect(space, "aws")
-
-    refusal = fetch_config(
-        member_client(space),
-        space.workflow,
-        features=WITHOUT_PROVIDER_RULES,
-        expect=400,
-    )
-
-    assert refusal["error"]["code"] == "client_capability_mismatch"
-    assert refusal["error"]["details"]["missingFeatures"] == ["provider_rules"]
-
-
-def test_a_client_without_the_feature_cannot_open_a_workflow_with_github(space):
-    _connect(space, "github")
-
-    refusal = fetch_config(
-        member_client(space),
-        space.workflow,
-        features=WITHOUT_PROVIDER_RULES,
-        expect=400,
-    )
-
-    assert refusal["error"]["details"]["missingFeatures"] == ["provider_rules"]
-
-
-def test_guarded_connections_granted_later_are_not_sent_to_that_client(space):
-    """A refresh is checked as a start is: once a Connection the client
-    cannot guard is granted, its config is refused whole."""
-
-    for service_type in ("postgres", "render"):
-        _connect(space, service_type)
-    grant(space, custom_connection(space))
-    old_client = member_client(space)
-    old = fetch_config(old_client, space.workflow, features=WITHOUT_PROVIDER_RULES)
-    assert set(_by_service(old)) == {"postgres", "render", "http"}
-
-    _connect(space, "aws")
-    _connect(space, "github")
-
-    refusal = runtime_post(old_client, expect=400)["error"]
-    assert refusal["code"] == "client_capability_mismatch"
-    assert refusal["details"]["missingFeatures"] == ["provider_rules"]
-    current_client = member_client(space)
-    current = fetch_config(current_client, space.workflow)
-    assert set(_by_service(current)) == set(_by_service(runtime_post(current_client))) == {
-        "aws",
-        "github",
-        "postgres",
-        "render",
-        "http",
-    }
 
 
 # Refresh

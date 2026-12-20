@@ -1,6 +1,7 @@
 """Agent, Workflow, and reveal-once token helpers."""
 
 from datetime import timedelta
+import re
 
 from django.conf import settings
 from django.db import transaction
@@ -12,6 +13,7 @@ from nacl.hash import blake2b
 from api.models import (
     Agent,
     AgentConnection,
+    AgentHandler,
     AgentMembership,
     AgentRequest,
     AgentToken,
@@ -26,17 +28,16 @@ from api.utils.access.permissions import (
     role_has_global_access,
     role_has_permission,
 )
+from api.utils.access.roles import ADMIN_ROLE_KEY, OWNER_ROLE_KEY
 from api.utils.crypto import (
+    ed25519_pk_to_kx,
     ed25519_to_kx,
     random_hex,
     split_secret_hex,
     wrap_share_hex,
 )
 from api.utils.webauth import device_for_session
-from api.utils.service_accounts import (
-    generate_server_managed_sa_keys,
-    unwrap_server_managed_sa_keyring,
-)
+from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 from backend.quotas import PLAN_CONFIG, can_add_agent, can_add_agent_workflow
 
 
@@ -226,6 +227,76 @@ def retire_member_agent_authentication(
     )
 
 
+def agent_key_recipients(organisation, agent_ids=None, *, lock=False):
+    """The members who should hold a copy of each Agent's key, by Agent ID:
+    active members with account keys whose role reaches every Agent, and
+    those assigned to the Agent. ``agent_ids`` defaults to every live Agent of
+    the organisation. With ``lock``, the memberships and members read are
+    locked, in that order."""
+
+    if agent_ids is None:
+        agent_ids = Agent.objects.filter(
+            organisation=organisation, deleted_at__isnull=True
+        ).values_list("id", flat=True)
+    agent_ids = {str(agent_id) for agent_id in agent_ids}
+    memberships = AgentMembership.objects.filter(
+        agent_id__in=agent_ids, deleted_at__isnull=True
+    ).order_by("id")
+    if lock:
+        memberships = memberships.select_for_update(of=("self",))
+    assigned = list(memberships.values_list("agent_id", "member_id"))
+    members = (
+        OrganisationMember.objects.select_related("role")
+        .filter(
+            Q(
+                role__is_default=True,
+                role__managed_key__in=(OWNER_ROLE_KEY, ADMIN_ROLE_KEY),
+            )
+            | Q(id__in={member_id for _, member_id in assigned}),
+            organisation=organisation,
+            deleted_at__isnull=True,
+            identity_key__isnull=False,
+        )
+        .exclude(identity_key="")
+        .order_by("id")
+    )
+    if lock:
+        members = members.select_for_update(of=("self",), no_key=True)
+    members = {str(member.id): member for member in members}
+    reach_every_agent = {
+        member_id: member
+        for member_id, member in members.items()
+        if role_has_global_access(member.role)
+    }
+    recipients = {agent_id: dict(reach_every_agent) for agent_id in agent_ids}
+    for agent_id, member_id in assigned:
+        if str(member_id) in members:
+            recipients[str(agent_id)][str(member_id)] = members[str(member_id)]
+    return recipients
+
+
+def drop_unreachable_agent_handlers(member_id, agent_id=None):
+    """Delete a member's copies of the keys of Agents they no longer reach."""
+
+    member = (
+        OrganisationMember.objects.select_related("role")
+        .filter(pk=member_id, deleted_at__isnull=True)
+        .first()
+    )
+    handlers = AgentHandler.objects.filter(member_id=member_id)
+    if agent_id is not None:
+        handlers = handlers.filter(agent_id=agent_id)
+    if member is not None:
+        if role_has_global_access(member.role):
+            return
+        handlers = handlers.exclude(
+            agent_id__in=AgentMembership.objects.filter(
+                member_id=member_id, deleted_at__isnull=True
+            ).values("agent_id")
+        )
+    handlers.delete()
+
+
 @transaction.atomic
 def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
     """Retire the live Agent tokens whose creator can no longer run their
@@ -236,6 +307,8 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
     creator lost the access it needs already fails. Retiring it when that
     access is lost, and again before any is given back, keeps it from working
     a second time: the member mints a new one. Returns how many were retired.
+
+    With ``member``, their copies of the keys of Agents they no longer reach go too.
     """
 
     from api.utils.agent_runtime import move_config_generation
@@ -258,23 +331,26 @@ def retire_unusable_agent_tokens(*, member=None, role=None, agent_id=None):
             continue
         decided.add(key)
         if not account_can_access_workflow(
-            token.created_by, token.workflow, "create", resource="AgentSessions"
+            token.created_by, token.workflow, "create", resource="AgentRuntime"
         ):
             unusable.add(key)
-    if not unusable:
-        return 0
-
-    # Every Workflow at once, in key order, as a member removal locks them.
-    move_config_generation({workflow_id for _, workflow_id in unusable})
-    pairs = Q()
-    for member_id, workflow_id in unusable:
-        pairs |= Q(created_by_id=member_id, workflow_id=workflow_id)
-    now = timezone.now()
-    return AgentToken.objects.filter(pairs, deleted_at__isnull=True).update(
-        deleted_at=now,
-        updated_at=now,
-        wrapped_key_share="",
-    )
+    retired = 0
+    if unusable:
+        # Every Workflow at once, in key order, as a member removal locks them.
+        move_config_generation({workflow_id for _, workflow_id in unusable})
+        pairs = Q()
+        for member_id, workflow_id in unusable:
+            pairs |= Q(created_by_id=member_id, workflow_id=workflow_id)
+        now = timezone.now()
+        retired = AgentToken.objects.filter(pairs, deleted_at__isnull=True).update(
+            deleted_at=now,
+            updated_at=now,
+            wrapped_key_share="",
+        )
+    if member is not None:
+        # Key copies after Workflows and tokens, as everything else locks them.
+        drop_unreachable_agent_handlers(member.id, agent_id)
+    return retired
 
 
 @transaction.atomic
@@ -306,11 +382,13 @@ def retire_organisation_member_agent_access(member, *, retired_at=None):
         member_id=member.id,
         deleted_at__isnull=True,
     ).update(deleted_at=now, updated_at=now)
-    return retire_member_agent_authentication(
+    retired = retire_member_agent_authentication(
         member_id=member.id,
         workflow_ids=reached,
         retired_at=now,
     )
+    AgentHandler.objects.filter(member_id=member.id).delete()
+    return retired
 
 
 @transaction.atomic
@@ -366,29 +444,34 @@ def create_agent_with_default_workflow(
     organisation,
     name,
     harness_type,
+    identity_key,
     created_by=None,
     default_workflow_name="Default",
+    server_wrapped_keyring=None,
+    handlers=(),
 ):
     if created_by is None:
         raise ValueError("Agent creator is required")
     # Locked so two Agents created at once are counted one after the other.
-    organisation = Organisation.objects.select_for_update().get(pk=organisation.pk)
+    organisation = Organisation.objects.select_for_update(no_key=True).get(
+        pk=organisation.pk
+    )
     if not can_add_agent(organisation):
         raise AgentPlanLimitReached(agent_limit_message(organisation))
-    identity_key, server_wrapped_keyring, server_wrapped_recovery = (
-        generate_server_managed_sa_keys()
-    )
     agent = Agent(
         organisation=organisation,
         name=name,
         harness_type=harness_type,
         identity_key=identity_key,
         server_wrapped_keyring=server_wrapped_keyring,
-        server_wrapped_recovery=server_wrapped_recovery,
         created_by=created_by,
     )
     agent.full_clean()
     agent.save()
+    AgentHandler.objects.bulk_create(
+        AgentHandler(agent=agent, member=member, wrapped_keyring=wrapped_keyring)
+        for member, wrapped_keyring in handlers
+    )
 
     if not role_has_global_access(created_by.role):
         membership = AgentMembership(
@@ -408,6 +491,32 @@ def create_agent_with_default_workflow(
     return agent, workflow
 
 
+_TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
+_KEY_SHARE = re.compile(r"[0-9a-fA-F]{208}")
+
+
+def _checked_token_material(workflow, material):
+    """Check the material of a token made in a browser."""
+
+    agent = workflow.agent
+    try:
+        digest = material["token_digest"]
+        identity_key = material["identity_key"]
+        share = material["wrapped_key_share"]
+        valid = bool(
+            _TOKEN_DIGEST.fullmatch(digest)
+            and _KEY_SHARE.fullmatch(share)
+            and identity_key == ed25519_pk_to_kx(agent.identity_key)
+        )
+    except (KeyError, TypeError, ValueError, RuntimeError):
+        valid = False
+    if not valid:
+        raise ValueError("Invalid Agent token material")
+    if AgentToken.objects.filter(token=digest).exists():
+        raise ValueError("This token already exists. Make a new one and try again.")
+    return digest, identity_key, share
+
+
 @transaction.atomic
 def mint_agent_token(
     *,
@@ -417,10 +526,12 @@ def mint_agent_token(
     expires_at=None,
     created_by,
     pin_session=None,
+    material=None,
 ):
     """Mint a v1 token carrying a share of the Agent's key exchange private key.
 
     The server enforces the token's Workflow binding; only the digest and wrapped share are stored.
+    With ``material`` the token was made in a browser and the server never sees it.
 
     With `pin_session` (a pending CLI login that offered a device key) the token is pinned to
     that device: the organisation's record of the device is written in the caller's transaction,
@@ -473,23 +584,36 @@ def mint_agent_token(
     ):
         raise AgentTokenNotAllowed("You no longer have access to this Workflow")
 
-    try:
-        keyring = unwrap_server_managed_sa_keyring(
-            workflow.agent.server_wrapped_keyring, workflow.agent.identity_key
+    full_token = bearer = None
+    if material is not None:
+        digest, kx_pub, wrapped_key_share = _checked_token_material(workflow, material)
+    elif not workflow.agent.server_wrapped_keyring:
+        raise ValueError(
+            "This Agent's key is not held by the server. Create its tokens in "
+            "the Console."
         )
-    except ValueError as exc:
-        raise InvalidAgentKeyring("Invalid Agent keyring") from exc
-    kx_pub, kx_priv = ed25519_to_kx(keyring["publicKey"], keyring["privateKey"])
+    else:
+        try:
+            keyring = unwrap_server_managed_sa_keyring(
+                workflow.agent.server_wrapped_keyring, workflow.agent.identity_key
+            )
+        except ValueError as exc:
+            raise InvalidAgentKeyring("Invalid Agent keyring") from exc
+        kx_pub, kx_priv = ed25519_to_kx(keyring["publicKey"], keyring["privateKey"])
 
-    wrap_key = random_hex(32)
-    token_value = random_hex(32)
-    share_a, share_b = split_secret_hex(kx_priv)
+        wrap_key = random_hex(32)
+        token_value = random_hex(32)
+        share_a, share_b = split_secret_hex(kx_priv)
+        digest = hash_agent_token_lookup(token_value)
+        wrapped_key_share = wrap_share_hex(share_b, wrap_key)
+        full_token = f"pss_agent:v1:{token_value}:{kx_pub}:{share_a}:{wrap_key}"
+        bearer = f"Agent {token_value}"
     token = AgentToken(
         workflow=workflow,
         name=name,
-        token=hash_agent_token_lookup(token_value),
+        token=digest,
         identity_key=kx_pub,
-        wrapped_key_share=wrap_share_hex(share_b, wrap_key),
+        wrapped_key_share=wrapped_key_share,
         expires_at=expires_at,
         created_by=created_by,
     )
@@ -499,6 +623,4 @@ def mint_agent_token(
         )
     token.full_clean()
     token.save()
-
-    full_token = f"pss_agent:v1:{token_value}:{kx_pub}:{share_a}:{wrap_key}"
-    return token, full_token, f"Agent {token_value}"
+    return token, full_token, bearer

@@ -27,6 +27,8 @@ from api.utils.agents import create_agent_with_default_workflow, mint_agent_toke
 from backend.graphene.agents import queries as agent_queries
 from backend.schema import schema
 
+from .agent_keys import server_held_keys
+
 
 _ACTIONS = ["create", "read", "update", "delete"]
 
@@ -48,7 +50,7 @@ def agent_org(db):
             },
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
                 "AgentTokens": _ACTIONS,
                 "AgentMemberships": _ACTIONS,
             },
@@ -65,6 +67,7 @@ def agent_org(db):
         name="Queries Agent",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
     mint_agent_token(agent=agent, workflow=workflow, name="laptop", created_by=member)
 

@@ -14,6 +14,8 @@ from api.models import (
 from api.utils.agents import create_agent_with_default_workflow
 from api.utils.agent_config import get_config_registry
 
+from ..agent_keys import server_held_keys
+
 
 @pytest.fixture
 def capability_runtime(db):
@@ -30,7 +32,7 @@ def capability_runtime(db):
                 "AgentConnections": ["read"],
             },
             "agent_permissions": {
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
             }
         },
     )
@@ -48,6 +50,7 @@ def capability_runtime(db):
         name="Capability Agent",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
 
     registry = get_config_registry()
@@ -122,7 +125,22 @@ def _call(runtime, endpoint, **extra):
         {
             "schemaVersion": 1,
             "workflowId": str(runtime["workflow"].id),
-            "client": {"name": "phase-cli", "supportedSchemaVersions": [1]},
+            "client": {
+                "name": "phase-cli",
+                "supportedSchemaVersions": [1],
+                "protocols": ["http", "postgres"],
+                "injectionActions": [
+                    "set_header",
+                    "replace_header",
+                    "remove_header",
+                    "set_param",
+                    "set_path",
+                    "replace_path_regex",
+                    "aws_sigv4",
+                    "pg_handshake",
+                    "basic_auth",
+                ],
+            },
             **extra,
         },
         format="json",
@@ -319,13 +337,22 @@ def test_context_rejects_unknown_or_malformed_service_selectors(
 def test_context_without_a_selector_covers_every_connection_the_client_can_enforce(
     capability_runtime,
 ):
-    response = _call(capability_runtime, "context")
+    response = _call(
+        capability_runtime,
+        "context",
+        client={
+            "name": "phase-cli",
+            "supportedSchemaVersions": [1],
+            "protocols": ["postgres"],
+            "injectionActions": ["pg_handshake"],
+        },
+    )
 
     assert response.status_code == 200, response.content
     body = response.json()
     assert set(body) == {"schemaVersion", "markdown"}
     assert "PostgreSQL connection" in body["markdown"]
-    # This client listed none of what an AWS Connection needs enforced.
+    # This client cannot sign AWS calls.
     assert "Amazon Web Services connection" not in body["markdown"]
 
 

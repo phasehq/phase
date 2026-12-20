@@ -3,12 +3,16 @@ mutation CreateAgentOp(
   $name: String!
   $harnessType: String!
   $defaultWorkflowName: String
+  $identityKey: String!
+  $handlers: [AgentHandlerInput!]!
 ) {
   createAgent(
     organisationId: $organisationId
     name: $name
     harnessType: $harnessType
     defaultWorkflowName: $defaultWorkflowName
+    identityKey: $identityKey
+    handlers: $handlers
   ) {
     agent {
       id
@@ -87,7 +91,7 @@ mutation MintAgentTokenOp(
   $name: String!
   $expiresAt: String
   $pinSessionId: ID
-  $pinSessionKey: String
+  $pinLinkKey: String
 ) {
   mintAgentToken(
     agentId: $agentId
@@ -95,7 +99,7 @@ mutation MintAgentTokenOp(
     name: $name
     expiresAt: $expiresAt
     pinSessionId: $pinSessionId
-    pinSessionKey: $pinSessionKey
+    pinLinkKey: $pinLinkKey
   ) {
     minted {
       fullToken
@@ -109,6 +113,34 @@ mutation MintAgentTokenOp(
           name
         }
       }
+    }
+  }
+}
+
+mutation CreateAgentTokenOp(
+  $agentId: ID!
+  $workflowId: ID!
+  $name: String!
+  $expiresAt: String
+  $tokenDigest: String!
+  $identityKey: String!
+  $wrappedKeyShare: String!
+  $pinSessionId: ID
+  $pinLinkKey: String
+) {
+  createAgentToken(
+    agentId: $agentId
+    workflowId: $workflowId
+    name: $name
+    expiresAt: $expiresAt
+    tokenDigest: $tokenDigest
+    identityKey: $identityKey
+    wrappedKeyShare: $wrappedKeyShare
+    pinSessionId: $pinSessionId
+    pinLinkKey: $pinLinkKey
+  ) {
+    token {
+      id
     }
   }
 }
@@ -128,6 +160,7 @@ mutation GrantAgentWorkflowOp(
   $expiresAt: String
   $grantId: ID
   $createOnly: Boolean
+  $environmentKeys: [AgentEnvironmentKeyInput!]
 ) {
   grantAgentWorkflow(
     workflowId: $workflowId
@@ -135,6 +168,7 @@ mutation GrantAgentWorkflowOp(
     expiresAt: $expiresAt
     grantId: $grantId
     createOnly: $createOnly
+    environmentKeys: $environmentKeys
   ) {
     grant {
       id
@@ -189,10 +223,38 @@ mutation RevokeAgentWorkflowGrantOp($grantId: ID!) {
   }
 }
 
-mutation AssignAgentMemberOp($agentId: ID!, $memberId: ID!, $workflowIds: [ID!]!) {
-  assignAgentMember(agentId: $agentId, memberId: $memberId, workflowIds: $workflowIds) {
+mutation AssignAgentMemberOp(
+  $agentId: ID!
+  $memberId: ID!
+  $workflowIds: [ID!]!
+  $wrappedKeyring: String
+) {
+  assignAgentMember(
+    agentId: $agentId
+    memberId: $memberId
+    workflowIds: $workflowIds
+    wrappedKeyring: $wrappedKeyring
+  ) {
     membership {
       ...AgentMembershipFields
+    }
+  }
+}
+
+mutation UpdateAgentHandlersOp($organisationId: ID!, $handlers: [AgentHandlerInput!]!) {
+  updateAgentHandlers(organisationId: $organisationId, handlers: $handlers) {
+    ok
+  }
+}
+
+mutation EnableAgentServerSideKeyManagementOp($agentId: ID!, $serverWrappedKeyring: String!) {
+  enableAgentServerSideKeyManagement(
+    agentId: $agentId
+    serverWrappedKeyring: $serverWrappedKeyring
+  ) {
+    agent {
+      id
+      serverSideKeyManagementEnabled
     }
   }
 }

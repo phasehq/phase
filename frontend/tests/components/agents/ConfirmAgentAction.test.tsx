@@ -8,6 +8,10 @@ jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({}))
 jest.mock('@/graphql/queries/organisation/getOrganisationPlan.gql', () => ({
   GetOrganisationPlan: Symbol('GetOrganisationPlan'),
 }))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useNewAgentKeys: () => jest.fn(),
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
+}))
 jest.mock('@/contexts/organisationContext', () => ({
   organisationContext: jest
     .requireActual<typeof import('react')>('react')

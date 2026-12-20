@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useApolloClient, useMutation } from '@apollo/client'
 import { toast } from 'react-toastify'
 import { GrantWorkflowDialog } from '@/components/agents/AgentDialogs'
-import { EditGrantExpiryDialog } from '@/components/agents/AgentGrantExtras'
+import { EditGrantExpiryDialog, ExpiredConnections } from '@/components/agents/AgentGrantExtras'
 import { toLocalInputValue } from '@/utils/agents/accessDuration'
 import { buttonNamed, settle } from './customConnectionTestKit'
 
@@ -13,6 +13,15 @@ jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({}))
 jest.mock('@/graphql/queries/organisation/getOrganisationPlan.gql', () => ({
   GetOrganisationPlan: Symbol('GetOrganisationPlan'),
+}))
+// The member's own environment keys, wrapped for the Agent. Tested with the hook itself.
+const mockWrapEnvironmentKeys = jest.fn()
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useNewAgentKeys: () => jest.fn(),
+  useAgentEnvironmentKeys: () => ({
+    wrapEnvironmentKeys: mockWrapEnvironmentKeys,
+    wrapping: false,
+  }),
 }))
 jest.mock('@/contexts/organisationContext', () => ({
   organisationContext: jest
@@ -44,6 +53,35 @@ jest.mock('react-toastify', () => ({ toast: { error: jest.fn(), success: jest.fn
 
 const github = { id: 'connection-1', name: 'GitHub', serviceType: 'http' }
 const postgres = { id: 'connection-2', name: 'Database', serviceType: 'postgresql' }
+const environments = [
+  { id: 'env-1', name: 'Development' },
+  { id: 'env-2', name: 'Production' },
+]
+// An app Connection: the app's secrets are end-to-end encrypted unless it has server-side encryption
+const appSecrets = (sseEnabled: boolean) => ({
+  id: 'connection-3',
+  name: 'orders secrets',
+  serviceType: 'phase_app',
+  app: { id: 'app-1', name: 'orders', sseEnabled },
+  environments,
+})
+const agent = { identityKey: 'agent-identity-key' }
+const KEYS = [
+  {
+    environmentId: 'env-1',
+    identityKey: 'env-1-key',
+    wrappedSeed: 'seed-1',
+    wrappedSalt: 'salt-1',
+  },
+  {
+    environmentId: 'env-2',
+    identityKey: 'env-2-key',
+    wrappedSeed: 'seed-2',
+    wrappedSalt: 'salt-2',
+  },
+]
+const SERVER_READS =
+  "Server-side key management is on for this Agent, so Phase's servers can read this app's secrets through it."
 
 describe('granting a Connection to a Workflow', () => {
   let container: HTMLDivElement
@@ -56,6 +94,7 @@ describe('granting a Connection to a Workflow', () => {
     root = createRoot(container)
     grant = jest.fn().mockResolvedValue({ data: {} })
     ;(useMutation as jest.Mock).mockReturnValue([grant, { loading: false }])
+    mockWrapEnvironmentKeys.mockResolvedValue(KEYS)
   })
 
   afterEach(async () => {
@@ -64,9 +103,17 @@ describe('granting a Connection to a Workflow', () => {
     jest.clearAllMocks()
   })
 
-  const render = async (connections = [github, postgres]) => {
+  const render = async (
+    connections: React.ComponentProps<typeof GrantWorkflowDialog>['connections'] = [
+      github,
+      postgres,
+    ],
+    forAgent: React.ComponentProps<typeof GrantWorkflowDialog>['agent'] = agent
+  ) => {
     await act(async () =>
-      root.render(<GrantWorkflowDialog workflowId="workflow-1" connections={connections} />)
+      root.render(
+        <GrantWorkflowDialog workflowId="workflow-1" agent={forAgent} connections={connections} />
+      )
     )
     await act(async () => buttonNamed(container, 'Add Connection')!.click())
   }
@@ -87,12 +134,16 @@ describe('granting a Connection to a Workflow', () => {
     await choose('workflow-grant-connection', 'connection-2')
     await choose('workflow-grant-ends', '8h')
     await act(async () =>
-      root.render(<GrantWorkflowDialog workflowId="workflow-1" connections={[github]} />)
+      root.render(
+        <GrantWorkflowDialog workflowId="workflow-1" agent={agent} connections={[github]} />
+      )
     )
     expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
     // A later refresh of the list does not fill it in either.
     await act(async () =>
-      root.render(<GrantWorkflowDialog workflowId="workflow-1" connections={[github]} />)
+      root.render(
+        <GrantWorkflowDialog workflowId="workflow-1" agent={agent} connections={[github]} />
+      )
     )
     expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
     expect(grant).not.toHaveBeenCalled()
@@ -111,6 +162,66 @@ describe('granting a Connection to a Workflow', () => {
       connectionId: 'connection-1',
       createOnly: true,
     })
+    // A third-party Connection lends no app's secrets, so no environment keys go with it
+    expect(mockWrapEnvironmentKeys).not.toHaveBeenCalled()
+  })
+
+  describe("an app's secrets", () => {
+    test("an end-to-end encrypted app is granted with each environment's key wrapped for the Agent", async () => {
+      await render([appSecrets(false)])
+
+      expect(await submit()).toEqual({
+        workflowId: 'workflow-1',
+        connectionId: 'connection-3',
+        createOnly: true,
+        environmentKeys: KEYS,
+      })
+      expect(mockWrapEnvironmentKeys).toHaveBeenCalledTimes(1)
+      expect(mockWrapEnvironmentKeys).toHaveBeenCalledWith(
+        'app-1',
+        ['env-1', 'env-2'],
+        [{ identityKey: 'agent-identity-key' }]
+      )
+    })
+
+    test('an app with server-side encryption is granted without any keys', async () => {
+      await render([appSecrets(true)])
+
+      expect(await submit()).toEqual({
+        workflowId: 'workflow-1',
+        connectionId: 'connection-3',
+        createOnly: true,
+      })
+      expect(mockWrapEnvironmentKeys).not.toHaveBeenCalled()
+    })
+
+    test('nothing is granted when the keys cannot be wrapped, and the reason is shown', async () => {
+      const reason = 'You can give an Agent only the environments you can access.'
+      mockWrapEnvironmentKeys.mockRejectedValue(new Error(reason))
+      await render([appSecrets(false)])
+
+      await act(async () => buttonNamed(container, 'Grant access')!.click())
+      await settle(() => !!container.querySelector('[role="alert"]'))
+
+      expect(grant).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')!.textContent).toBe(reason)
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    test("says Phase's servers can read it only for an end-to-end app and an Agent whose key the server holds", async () => {
+      await render([appSecrets(false)], { ...agent, serverSideKeyManagementEnabled: true })
+      expect(container.textContent).toContain(SERVER_READS)
+
+      for (const [sseEnabled, serverSideKeyManagementEnabled] of [
+        [false, false],
+        [true, true],
+      ]) {
+        await render([appSecrets(sseEnabled)], { ...agent, serverSideKeyManagementEnabled })
+        expect(container.textContent).not.toContain(SERVER_READS)
+      }
+      await render([github], { ...agent, serverSideKeyManagementEnabled: true })
+      expect(container.textContent).not.toContain(SERVER_READS)
+    })
   })
 
   test('granting again asks for a new grant only, and says why when one was made meanwhile', async () => {
@@ -120,6 +231,7 @@ describe('granting a Connection to a Workflow', () => {
       root.render(
         <GrantWorkflowDialog
           workflowId="workflow-1"
+          agent={agent}
           connections={[github]}
           initialConnectionId="connection-1"
           triggerLabel="Grant again"
@@ -234,6 +346,66 @@ describe('granting a Connection to a Workflow', () => {
     expect(buttonNamed(container, 'Access rules')).toBeUndefined()
     expect(container.querySelector('[role="radiogroup"]')).toBeNull()
     expect(container.textContent).not.toContain('Secret guard')
+  })
+})
+
+describe('granting a Connection again after its access ended', () => {
+  let container: HTMLDivElement
+  let root: Root
+  let grant: jest.Mock
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    grant = jest.fn().mockResolvedValue({ data: {} })
+    ;(useMutation as jest.Mock).mockReturnValue([grant, { loading: false }])
+    mockWrapEnvironmentKeys.mockResolvedValue(KEYS)
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    jest.clearAllMocks()
+  })
+
+  test("an end-to-end encrypted app is granted again with each environment's key for the Agent", async () => {
+    await act(async () =>
+      root.render(
+        <ExpiredConnections
+          workflowId="workflow-1"
+          agent={agent}
+          expired={[
+            {
+              connectionId: 'connection-3',
+              connectionName: 'orders secrets',
+              serviceType: 'phase_app',
+              expiredAt: new Date(Date.now() - 3600_000).toISOString(),
+            },
+          ]}
+          grantable={[appSecrets(false)]}
+          canGrant
+        />
+      )
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click()
+    )
+    await act(async () => buttonNamed(container, 'Grant again')!.click())
+    await act(async () => buttonNamed(container, 'Grant access')!.click())
+    await settle(() => grant.mock.calls.length > 0)
+
+    expect(mockWrapEnvironmentKeys).toHaveBeenCalledWith(
+      'app-1',
+      ['env-1', 'env-2'],
+      [{ identityKey: 'agent-identity-key' }]
+    )
+    expect(grant.mock.calls[0][0].variables).toEqual({
+      workflowId: 'workflow-1',
+      connectionId: 'connection-3',
+      createOnly: true,
+      environmentKeys: KEYS,
+    })
   })
 })
 

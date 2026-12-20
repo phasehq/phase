@@ -10,6 +10,7 @@ from api.models import (
 )
 from api.utils.agent_runtime import move_config_generation, render_decoy_format
 from api.utils.agents import create_agent_with_default_workflow
+from tests.api.agents.agent_keys import server_held_keys
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def principal(db):
             },
             "agent_permissions": {
                 "AgentWorkflows": ["create", "read", "update", "delete"],
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
             }
         },
     )
@@ -44,6 +45,7 @@ def principal(db):
         name="Runtime agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     return member, agent, workflow
 

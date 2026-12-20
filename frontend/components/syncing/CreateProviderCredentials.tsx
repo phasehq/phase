@@ -62,7 +62,6 @@ export const ProviderCard = (props: { provider: ProviderType }) => {
 }
 
 export const CreateProviderCredentials = (props: {
-  provider?: ProviderType | null
   initialProvider?: ProviderType | null
   initialName?: string
   /** The initial provider names the exact credential type, e.g. AWS access keys. */
@@ -71,9 +70,7 @@ export const CreateProviderCredentials = (props: {
 }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
-  const [provider, setProvider] = useState<ProviderType | null>(
-    props.initialProvider ?? props.provider ?? null
-  )
+  const [provider, setProvider] = useState<ProviderType | null>(props.initialProvider ?? null)
   const [authMethod, setAuthMethod] = useState<'oauth' | 'token'>('token')
   const [name, setName] = useState<string>(props.initialName || '')
   const [credentials, setCredentials] = useState<CredentialState>({})

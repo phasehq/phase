@@ -324,7 +324,6 @@ def test_a_member_of_another_organisation_cannot_deny_a_request(space):
             _outsider(),
             request_id=agent_request.id,
             expected_revision=str(agent_request.revision),
-            approved=False,
         )
 
     agent_request.refresh_from_db()

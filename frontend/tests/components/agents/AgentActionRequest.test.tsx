@@ -24,6 +24,9 @@ jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
   __esModule: true,
   default: Symbol('GetServerKey'),
 }))
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useAgentEnvironmentKeys: () => ({ wrapping: false }),
+}))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useMutation: jest.fn(),
@@ -111,7 +114,7 @@ describe('reviewing a request that carries an action', () => {
     status: 'pending',
     revision: 'request-v5',
     workflow: { name: 'Default' },
-    agent: { name: 'Deploy Agent' },
+    agent: { name: 'Deploy Agent', identityKey: 'agent-identity-key' },
   }
   const createRequest = (): AgentActionRequest => ({
     ...base,
@@ -738,19 +741,17 @@ describe('reviewing a request that carries an action', () => {
       )
     })
 
-    test('an approved one shows what was applied and how it was approved', async () => {
+    test('an approved one shows what was applied', async () => {
       const request = updateRequest(withPath('/v2/*'), false)
       await show({
         ...request,
         status: 'approved',
         appliedAction: { ...(request.action as object), definition: withPath('/v3/*') },
-        approval: { version: 1, assurance: 'session' },
       })
 
       expect(container.textContent).toContain('Applied action')
       expect(container.textContent).toContain('Edited by the reviewer')
       expect(container.textContent).toContain('api.example.com/v3/*')
-      expect(container.textContent).toContain('Approved with a signed-in Console session.')
     })
 
     test('an applied action without its definition does not show the requested one instead', async () => {
@@ -770,12 +771,11 @@ describe('reviewing a request that carries an action', () => {
       expect(container.textContent).not.toContain('api.example.com/v2/*')
     })
 
-    test('a denied one keeps the request, with no approval line', async () => {
+    test('a denied one keeps the request', async () => {
       await show({ ...updateRequest(withPath('/v2/*'), false), status: 'denied' })
 
       expect(container.textContent).toContain('Requested change')
       expect(container.textContent).toContain('api.example.com/v2/*')
-      expect(container.textContent).not.toContain('Approved with')
     })
 
     test('a requested definition that cannot be read is not shown as changing nothing', async () => {

@@ -93,7 +93,7 @@ describe('CreateProviderCredentials', () => {
 
   test('does not show a dead Back action in the provider directory', async () => {
     await act(async () =>
-      root.render(<CreateProviderCredentials provider={null} onComplete={() => {}} />)
+      root.render(<CreateProviderCredentials initialProvider={null} onComplete={() => {}} />)
     )
 
     expect(

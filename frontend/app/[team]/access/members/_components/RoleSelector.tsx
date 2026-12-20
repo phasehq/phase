@@ -21,6 +21,7 @@ import { KeyringContext } from '@/contexts/keyringContext'
 import { unwrapEnvSecretsForUser, wrapEnvSecretsForAccount } from '@/utils/crypto'
 import { userHasPermission } from '@/utils/access/permissions'
 import { updateServiceAccountHandlers } from '@/utils/crypto/service-accounts'
+import { useUpdateAgentHandlers } from '@/hooks/useAgentKeys'
 import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
 import GetApps from '@/graphql/queries/getApps.gql'
 import { GetAppEnvironments } from '@/graphql/queries/secrets/getAppEnvironments.gql'
@@ -62,6 +63,7 @@ export const RoleSelector = (props: {
   const [getEnvKey] = useLazyQuery(GetEnvironmentKey)
   const [updateRole] = useMutation(UpdateMemberRole)
   const [addMemberToApp] = useMutation(AddMemberToApp)
+  const updateAgentHandlers = useUpdateAgentHandlers()
 
   // Use member.role directly if it exists, otherwise initialize useState
   const [role, setRole] = useState<RoleType | undefined | null>(member.role)
@@ -237,6 +239,22 @@ export const RoleSelector = (props: {
       // Update Service Account handlers if the new role grants access
       if (newRoleHasServiceAccountAccess) {
         await updateServiceAccountHandlers(organisationId, keyring!)
+      }
+      if (newRoleHasGlobalAccess) {
+        // The role is updated by now, so the server lists whoever should hold Agent keys
+        try {
+          const { skipped } = await updateAgentHandlers(organisationId)
+          if (skipped.length > 0) throw new Error('An Agent key could not be shared')
+        } catch {
+          toast.update(toastId, {
+            render:
+              'The role was updated, but the Agent keys could not be shared. Choose the role again to retry.',
+            type: 'warning',
+            isLoading: false,
+            autoClose: 5000,
+          })
+          return
+        }
       }
       toast.update(toastId, {
         render: 'Updated role!',

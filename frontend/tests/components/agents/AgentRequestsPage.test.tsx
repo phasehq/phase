@@ -815,7 +815,6 @@ describe('Change request cards', () => {
         variables: {
           requestId: 'request-1',
           expectedRevision: 'request-v5',
-          approved: false,
           resolutionNote: 'Denied in the Phase Console.',
         },
       })
@@ -928,7 +927,6 @@ describe('Change request cards', () => {
 
       expect(button('Review and approve')).toBeUndefined()
       expect(button('Set up Connection')).toBeUndefined()
-      expect(container.textContent).toContain('cannot apply')
       expect(button('Deny')).toBeDefined()
     })
 

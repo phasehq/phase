@@ -6,7 +6,6 @@ from django.db import connection
 from rest_framework.test import APIClient
 
 from api.models import (
-    AgentEvent,
     Environment,
     Secret,
     SecretEvent,
@@ -17,23 +16,18 @@ from api.utils.crypto import decrypt_asymmetric
 from api.utils.secrets import get_environment_keys
 
 from .app_secrets import (
-    app_connection,
-    grant_app,
     lab,  # noqa: F401
     put_secret,
     secrets_url,
-    token_client,
 )
 
 
-ALLOW_ALL = {"version": 1, "default": "allow", "rules": []}
 TOO_LONG = "t" * 65
 
 
 @pytest.fixture
 def writer(lab):
-    grant_app(lab, app_connection(lab, [lab.dev], policy=ALLOW_ALL))
-    lab.client = token_client(lab)
+    lab.client = _member_client(lab)
     lab.url = secrets_url(lab.app, "Development")
     return lab
 
@@ -102,17 +96,13 @@ def _updated_at(lab):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("caller", ["agent", "member"])
-def test_an_update_with_a_bad_tag_in_a_later_entry_writes_nothing(
-    writer, monkeypatch, caller
-):
+def test_an_update_with_a_bad_tag_in_a_later_entry_writes_nothing(writer, monkeypatch):
     first = put_secret(writer.dev, "FIRST", "before")
     second = put_secret(writer.dev, "SECOND", "before")
-    client = writer.client if caller == "agent" else _member_client(writer)
     before = _updated_at(writer)
     saves = _environment_saves(monkeypatch)
 
-    response = client.put(
+    response = writer.client.put(
         writer.url,
         {
             "secrets": [
@@ -130,20 +120,14 @@ def test_an_update_with_a_bad_tag_in_a_later_entry_writes_nothing(
     assert first.path == "/"
     assert _nothing_written(writer, before)
     assert saves == []
-    # The call was allowed, and what it wrote would be in the app's log.
-    assert not AgentEvent.objects.filter(workflow=writer.workflow).exists()
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("caller", ["agent", "member"])
-def test_a_create_with_a_bad_tag_in_a_later_entry_creates_nothing(
-    writer, monkeypatch, caller
-):
-    client = writer.client if caller == "agent" else _member_client(writer)
+def test_a_create_with_a_bad_tag_in_a_later_entry_creates_nothing(writer, monkeypatch):
     before = _updated_at(writer)
     saves = _environment_saves(monkeypatch)
 
-    response = client.post(
+    response = writer.client.post(
         writer.url,
         {
             "secrets": [
@@ -284,7 +268,7 @@ def test_a_create_with_a_comment_that_is_not_text_creates_nothing(
 
 def _logged(lab, event_type):
     events = SecretEvent.objects.filter(environment=lab.dev, event_type=event_type)
-    assert {str(event.agent_id) for event in events} == {str(lab.agent.id)}
+    assert {str(event.user_id) for event in events} == {str(lab.approver.id)}
     return sorted(event.version for event in events)
 
 

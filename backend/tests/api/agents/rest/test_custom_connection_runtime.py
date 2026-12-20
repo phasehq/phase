@@ -85,13 +85,12 @@ def test_a_members_login_receives_the_resolved_value(space):
     assert connection["materialGeneration"] == "1.1"
     assert connection["serviceType"] == "http"
     assert connection["protocol"] == "http"
-    assert connection["onRefresh"] == "none"
     assert connection["hosts"] == definition()["hosts"]
     assert connection["connectionConfig"] == definition()
     assert connection["configEnv"] == {}
     assert connection["identifiers"] == {"username": "alice"}
-    assert connection["authorization"]["state"] == "allowed"
     assert connection["allowPlainHttp"] is False
+    assert not {"injection", "authorization", "onRefresh"} & set(connection)
     # The resolved lane holds exactly the secret fields, the same names a
     # sealed value has. Identifiers are never sent as secret material.
     assert connection["secretMaterial"] == SECRETS
@@ -127,8 +126,6 @@ def test_the_payload_carries_the_compiled_injection_list(space):
             "whenAbsent": "attach",
         },
     ]
-    # Clients that predate the list still validate the singular key.
-    assert connection["injection"] == connection["injections"][0]
 
 
 def test_every_secret_field_gets_a_decoy_and_the_environment_never_a_secret(space):
@@ -215,56 +212,39 @@ def test_an_agent_token_receives_the_value_still_sealed(space):
     }
 
 
-def test_the_sealed_lane_needs_both_an_agent_token_and_a_capable_client(space):
-    without_feature, _ = agent_client(space)
-    as_agent = fetch_config(
-        without_feature, space.workflow, features=["injection_list", "when_absent"]
-    )
-    as_member = fetch_config(member_client(space), space.workflow)
+def test_the_lane_follows_the_token_whatever_the_client_lists(space):
+    as_agent = fetch_config(agent_client(space)[0], space.workflow, features=[])
+    as_member = fetch_config(member_client(space), space.workflow, features=[])
 
-    for payload in (as_agent, as_member):
-        connection = _only(payload)
-        assert connection["secretMaterial"]["token"] == SECRETS["token"]
-        assert "sealedMaterial" not in connection
-        assert "agentKey" not in payload
+    assert "sealedMaterial" in _only(as_agent)
+    assert "secretMaterial" not in _only(as_agent)
+    assert "agentKey" in as_agent
+    assert _only(as_member)["secretMaterial"]["token"] == SECRETS["token"]
+    assert "sealedMaterial" not in _only(as_member)
+    assert "agentKey" not in as_member
 
 
-def test_the_sealed_lane_falls_back_when_the_agent_holds_no_current_copy(space):
+def test_an_agent_token_is_refused_when_the_agent_holds_no_current_copy(space):
     AgentConnectionKeyCopy.objects.filter(agent=space.agent).update(key_version=7)
     client, _ = agent_client(space)
 
-    payload = fetch_config(client, space.workflow)
+    response = fetch_config(client, space.workflow, expect=400)
 
-    assert _only(payload)["secretMaterial"]["token"] == SECRETS["token"]
-    assert "agentKey" not in payload
+    assert response["error"]["code"] == "credential_resolution_failed"
+    assert "holds no copy" in response["error"]["details"]["reason"]
+    for secret in SECRETS.values():
+        assert secret not in str(response)
 
 
-def test_config_is_refused_when_neither_lane_can_release_the_value(space):
+def test_a_members_login_is_refused_when_the_server_holds_no_copy(space):
     space.connection.key_copies.filter(
         reader_type=AgentConnectionKeyCopy.SERVER
     ).delete()
-    client = member_client(space)
 
-    response = client.post(
-        "/v1/agents/runtime/config/",
-        {
-            "schemaVersion": 1,
-            "workflowId": str(space.workflow.id),
-            "run": "no-lane-run",
-            "client": {
-                "supportedSchemaVersions": [1],
-                "protocols": ["http"],
-                "injectionActions": ["set_header", "set_param", "basic_auth"],
-                "features": ["injection_list", "when_absent", "sealed_material"],
-            },
-        },
-        format="json",
-    )
+    error = fetch_config(member_client(space), space.workflow, expect=400)["error"]
 
-    assert response.status_code == 400, response.content
-    error = response.json()["error"]
     assert error["code"] == "credential_resolution_failed"
-    assert "cannot be released to this client" in error["details"]["reason"]
+    assert "server holds no copy" in error["details"]["reason"]
     event = AgentEvent.objects.get(event_type="credential_resolution_error")
     assert str(event.connection_id) == str(space.connection.id)
     assert event.provider == "http"
@@ -278,21 +258,20 @@ def test_config_is_refused_when_neither_lane_can_release_the_value(space):
 
 
 @pytest.mark.parametrize(
-    "features,actions,missing_features,missing_actions",
+    "actions,missing_actions",
     [
-        (None, None, ["injection_list", "when_absent"], ["basic_auth", "set_param"]),
-        (["injection_list"], ["set_header", "set_param"], ["when_absent"], ["basic_auth"]),
-        (["sealed_material"], ["set_header", "set_param", "basic_auth"], ["injection_list", "when_absent"], []),
-        (["injection_list", "when_absent"], ["set_header"], [], ["basic_auth", "set_param"]),
+        (["aws_sigv4", "set_header"], ["basic_auth", "set_param"]),
+        (["set_header", "set_param"], ["basic_auth"]),
     ],
 )
 def test_a_client_that_cannot_enforce_the_connection_is_refused(
-    space, features, actions, missing_features, missing_actions
+    space, actions, missing_actions
 ):
-    client = {"supportedSchemaVersions": [1], "protocols": ["http"]}
-    client["injectionActions"] = ["aws_sigv4", "set_header"] if actions is None else actions
-    if features is not None:
-        client["features"] = features
+    client = {
+        "supportedSchemaVersions": [1],
+        "protocols": ["http"],
+        "injectionActions": actions,
+    }
 
     response = member_client(space).post(
         "/v1/agents/runtime/config/",
@@ -312,7 +291,7 @@ def test_a_client_that_cannot_enforce_the_connection_is_refused(
         "missingProtocols": [],
         "missingInjectionActions": missing_actions,
         "missingEnvironmentBindingSources": [],
-        "missingFeatures": missing_features,
+        "missingFeatures": [],
     }
     # Nothing was released on the way to the refusal.
     assert not AgentDecoy.objects.filter(grant=space.grant).exists()
@@ -371,7 +350,7 @@ def test_a_client_that_cannot_enforce_a_connection_granted_since_is_not_sent_it(
     assert _again(old, refresh=True).json()["connections"] == []
     refusal = _again(old, expect=400).json()["error"]
     assert refusal["code"] == "client_capability_mismatch"
-    assert refusal["details"]["missingFeatures"] == ["injection_list", "when_absent"]
+    assert refusal["details"]["missingInjectionActions"] == ["basic_auth", "set_param"]
     for secret in SECRETS.values():
         assert secret not in str(refusal)
     assert _only(_again(new).json())["serviceType"] == "http"
@@ -396,7 +375,7 @@ def test_plain_http_is_carried_on_the_connection_when_the_definition_allows_it(d
         assert connection["connectionConfig"]["allowPlainHttp"] is True
     # The CLI works from the config it holds, so a refresh has to carry what
     # the start did.
-    for key in ("injection", "injections", "allowPlainHttp"):
+    for key in ("injections", "allowPlainHttp"):
         assert _only(refreshed)[key] == _only(started)[key]
 
 
@@ -566,14 +545,13 @@ def _direct_caller(space, *, with_token):
         workflow=space.workflow,
         agent_token=token,
         member=None if with_token else space.member,
-        client={"features": ["sealed_material"]},
     )
     return caller, token
 
 
-def _release(space, caller, *, sealed):
+def _release(space, caller):
     return resolve_custom_connection(
-        caller, space.grant, load_definition(space.connection.config), sealed=sealed
+        caller, space.grant, load_definition(space.connection.config)
     )
 
 
@@ -589,21 +567,20 @@ def _no_release(monkeypatch):
         monkeypatch.setattr(agent_credentials, release, released)
 
 
-@pytest.mark.parametrize("sealed", [True, False])
-def test_both_lanes_recheck_the_agent_token_before_releasing(
-    space, monkeypatch, sealed
+def test_the_sealed_lane_rechecks_the_agent_token_before_releasing(
+    space, monkeypatch
 ):
     caller, token = _direct_caller(space, with_token=True)
-    assert _release(space, caller, sealed=sealed).generation == "1.1"
+    assert _release(space, caller).generation == "1.1"
     _no_release(monkeypatch)
 
     token.delete()
 
     with pytest.raises(CredentialResolutionError, match="no longer active"):
-        _release(space, caller, sealed=sealed)
+        _release(space, caller)
 
 
-@pytest.mark.parametrize("sealed", [True, False])
+@pytest.mark.parametrize("with_token", [True, False])
 @pytest.mark.parametrize(
     "revoke,message",
     [
@@ -641,15 +618,15 @@ def test_both_lanes_recheck_the_agent_token_before_releasing(
     ],
 )
 def test_both_lanes_recheck_every_binding_before_releasing(
-    space, monkeypatch, sealed, revoke, message
+    space, monkeypatch, with_token, revoke, message
 ):
-    caller, _ = _direct_caller(space, with_token=sealed)
+    caller, _ = _direct_caller(space, with_token=with_token)
     _no_release(monkeypatch)
 
     revoke(space)
 
     with pytest.raises(CredentialResolutionError, match=message):
-        _release(space, caller, sealed=sealed)
+        _release(space, caller)
 
 
 def test_a_value_is_not_released_for_hosts_it_was_not_sealed_for(space):
@@ -662,12 +639,12 @@ def test_a_value_is_not_released_for_hosts_it_was_not_sealed_for(space):
 
     # The caller's definition no longer matches what is stored.
     with pytest.raises(CredentialResolutionError, match="changed while"):
-        resolve_custom_connection(caller, space.grant, moved, sealed=False)
+        resolve_custom_connection(caller, space.grant, moved)
 
     # The stored definition was moved without re-sealing the value.
     type(space.connection).objects.filter(pk=space.connection.pk).update(config=moved)
     with pytest.raises(CredentialResolutionError, match="different hosts"):
-        resolve_custom_connection(caller, space.grant, moved, sealed=False)
+        resolve_custom_connection(caller, space.grant, moved)
     response = fetch_config(member_client(space), space.workflow, expect=400)
     assert response["error"]["code"] == "credential_resolution_failed"
     assert SECRETS["token"] not in str(response)
@@ -680,7 +657,7 @@ def test_a_sealed_release_is_also_refused_when_the_definition_moved(space):
     )
 
     with pytest.raises(CredentialResolutionError, match="changed while"):
-        resolve_custom_connection(caller, space.grant, moved, sealed=True)
+        resolve_custom_connection(caller, space.grant, moved)
 
 
 def test_a_custom_connection_must_not_have_an_integration_credential(space):

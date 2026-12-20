@@ -28,7 +28,13 @@ from api.utils.agent_access import iso_timestamp
 from api.utils.agent_app_access import DEFAULT_POLICY, set_connection_environments
 from api.utils.agent_config import APP_SERVICE_TYPE
 from api.utils.agents import mint_agent_token
-from api.utils.crypto import encrypt_asymmetric, random_hex
+from api.utils.crypto import (
+    blake2b_digest,
+    decrypt_asymmetric,
+    encrypt_asymmetric,
+    env_keypair,
+    random_hex,
+)
 from api.utils.secrets import compute_key_digest, get_environment_keys
 
 from .custom_connections import (
@@ -59,6 +65,9 @@ def lab(db, monkeypatch):
 
 
 def sse_app(space, name="orders-service", environments=("Development", "Staging", "Production"), *, sse=True):
+    """An app whose environments, with server-side encryption, each carry the
+    ``seed``, ``salt`` and ``private_key`` of their server key for the test."""
+
     app = App.objects.create(
         organisation=space.organisation,
         name=name,
@@ -70,12 +79,14 @@ def sse_app(space, name="orders-service", environments=("Development", "Staging"
     )
     created = []
     for index, env_name in enumerate(environments):
+        seed, salt = random_hex(32), random_hex(32)
+        public_key, private_key = env_keypair(seed)
         environment = Environment.objects.create(
             app=app,
             name=env_name,
             env_type=ENV_TYPES.get(env_name, "custom"),
             index=index,
-            identity_key="00" * 32,
+            identity_key=public_key if sse else "00" * 32,
             wrapped_seed="00",
             wrapped_salt="00",
         )
@@ -83,10 +94,12 @@ def sse_app(space, name="orders-service", environments=("Development", "Staging"
             server_public = SERVER_KEYPAIR[0].hex()
             ServerEnvironmentKey.objects.create(
                 environment=environment,
-                identity_key="00" * 32,
-                wrapped_seed=encrypt_asymmetric(random_hex(32), server_public),
-                wrapped_salt=encrypt_asymmetric(random_hex(32), server_public),
+                identity_key=public_key,
+                wrapped_seed=encrypt_asymmetric(seed, server_public),
+                wrapped_salt=encrypt_asymmetric(salt, server_public),
             )
+            environment.seed, environment.salt = seed, salt
+            environment.private_key = private_key
         created.append(environment)
     return app, created
 
@@ -143,7 +156,7 @@ def member(
                 },
                 "agent_permissions": {
                     "AgentWorkflows": ACTIONS,
-                    "AgentSessions": ACTIONS,
+                    "AgentRuntime": ["create"],
                     "AgentTokens": ACTIONS,
                     "AgentMemberships": ACTIONS,
                 },
@@ -224,6 +237,42 @@ def token_client(space, workflow=None):
 def secrets_url(app, environment_name, **query):
     params = {"app_id": str(app.id), "env": environment_name, **query}
     return "/v1/secrets/?" + "&".join(f"{key}={value}" for key, value in params.items())
+
+
+def agent_secrets_url(app, environment_name, **query):
+    """The end-to-end secrets API, the one an Agent token reaches."""
+
+    params = {"app_id": str(app.id), "env": environment_name, **query}
+    return "/secrets/?" + "&".join(f"{key}={value}" for key, value in params.items())
+
+
+def sealed_entries(environment, *entries):
+    """Entries of a write as the CLI sends them to the end-to-end API: each
+    name, value and comment sealed to the environment's key, a name with its
+    digest. A create's entry names its key, value, comment and path."""
+
+    sealed = []
+    for entry in entries:
+        entry = dict(entry)
+        if "key" in entry:
+            entry["keyDigest"] = blake2b_digest(entry["key"], environment.salt)
+        for name in ("key", "value", "comment"):
+            if entry.get(name):
+                entry[name] = encrypt_asymmetric(entry[name], environment.identity_key)
+        sealed.append(entry)
+    return sealed
+
+
+def opened(response, environment):
+    """The keys and values an end-to-end read served, opened with the
+    environment's own key."""
+
+    assert response.status_code == 200, response.content
+
+    def open_text(text):
+        return decrypt_asymmetric(text, environment.private_key, environment.identity_key)
+
+    return {open_text(item["key"]): open_text(item["value"]) for item in response.json()}
 
 
 def refusal(response, status, code):

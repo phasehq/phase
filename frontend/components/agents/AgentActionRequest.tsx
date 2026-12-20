@@ -56,13 +56,16 @@ import {
 import {
   ACCESS_LEVEL_LABEL,
   describeClasses,
+  endToEndApp,
   formatAccessTime,
   readAppVisibility,
   type AppAccessLevel,
+  SERVER_READS_LINE,
   TOKEN_HOLDERS_LINE,
   withheldReviewLine,
   PARTIAL_APPROVAL_LINE,
 } from '@/utils/agents/appAccess'
+import { useAgentEnvironmentKeys } from '@/hooks/useAgentKeys'
 import {
   customConnectionFormFromDefinition,
   emptyCustomConnectionForm,
@@ -87,7 +90,6 @@ import {
   allowDraftProblem,
   allowEdited,
   allowFromDraft,
-  approvalLabel,
   editedAllowAction,
   editedAppAccessAction,
   editedContextAction,
@@ -118,16 +120,20 @@ export type AgentActionRequest = {
   access?: unknown
   action?: unknown
   appliedAction?: unknown
-  approval?: unknown
   actionReview?: unknown
   connection?: {
     id: string
     name: string
     serviceType?: string
     encryptionPublicKey?: string | null
+    app?: { id: string; sseEnabled?: boolean } | null
   } | null
   workflow?: { name: string } | null
-  agent: { name: string }
+  agent: {
+    name: string
+    identityKey: string
+    serverSideKeyManagementEnabled?: boolean | null
+  }
   /** A request about an app the viewer cannot fully access; its names are withheld. */
   appRestricted?: boolean | null
   hiddenEnvironmentCount?: number | null
@@ -327,7 +333,6 @@ export function AgentActionReview({ request }: { request: AgentActionRequest }) 
   const applied = readActionSnapshot(request.appliedAction)
   const filed = readActionSnapshot(request.action)
   const type = requestActionType(request.action)
-  const assurance = approvalLabel(request.approval)
 
   if (!pending) {
     // The server adds what it granted to the applied action; that is not a reviewer's edit.
@@ -388,7 +393,6 @@ export function AgentActionReview({ request }: { request: AgentActionRequest }) 
         )}
         {type === REQUEST_ACTION_TYPES.appAccess && <AppliedAppAccess request={request} />}
         <AgentAccessSummary request={request} />
-        {assurance && <p className="text-xs text-neutral-500">Approved with {assurance}.</p>}
       </section>
     )
   }
@@ -516,6 +520,7 @@ export function AgentActionApproveDialog({
   const [requestChanged, setRequestChanged] = useState(false)
   const [working, setWorking] = useState(false)
   const [approve] = useMutation(ApproveAgentRequestActionOp)
+  const { wrapEnvironmentKeys } = useAgentEnvironmentKeys()
   const { data: serverKeyData } = useQuery(GetServerKey, { skip: !isCreate })
   const serverPublicKey: string = serverKeyData?.serverPublicKey || ''
   // A temporary allow is held to the organisation maximum; a request that names no duration
@@ -682,6 +687,11 @@ export function AgentActionApproveDialog({
     !!review?.appAccess &&
     (accessLevel !== review.appAccess.access ||
       environmentIds.length !== requestedEnvironmentIds.length)
+  const givenApp = isAppAccess ? review?.appAccess?.app : isRenew ? request.connection?.app : null
+  const keyedApp = endToEndApp(givenApp) ? givenApp : null
+  const keyedEnvironmentIds = isAppAccess
+    ? environmentIds
+    : (review?.renew?.environments ?? []).map((environment) => environment.id)
   const overrides = review
     ? overrideLines(
         review,
@@ -754,6 +764,13 @@ export function AgentActionApproveDialog({
       // Write access ends on its own clock, which the reviewer set.
       if (writes && writeResult.seconds)
         inputs = { ...inputs, writeDurationSeconds: writeResult.seconds }
+      if (keyedApp)
+        inputs = {
+          ...inputs,
+          environmentKeys: await wrapEnvironmentKeys(keyedApp.id, keyedEnvironmentIds, [
+            { identityKey: request.agent.identityKey },
+          ]),
+        }
       const result = await approve({
         variables: {
           requestId: request.id,
@@ -1081,6 +1098,9 @@ export function AgentActionApproveDialog({
           />
         )}
         {isAppAccess && !inert && <p className="text-xs text-neutral-500">{TOKEN_HOLDERS_LINE}</p>}
+        {keyedApp && !inert && request.agent.serverSideKeyManagementEnabled && (
+          <p className="text-xs text-neutral-500">{SERVER_READS_LINE}</p>
+        )}
         {writes && !inert && (
           <GrantDurationField
             id={`${id}-write-duration`}

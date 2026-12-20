@@ -66,6 +66,8 @@ from api.views.agents.base import AgentCaller, AgentRuntimeError
 from api.views.agents.runtime import prepare_workflow, resolve_workflow_config
 from api.views.agents.views import _request_response
 
+from .agent_keys import server_held_keys
+
 
 _ACTIONS = ["create", "read", "update", "delete"]
 # An AWS Connection reaches only a client that enforces its rules.
@@ -124,7 +126,7 @@ def _member(organisation, label):
             },
             "agent_permissions": {
                 "AgentWorkflows": _ACTIONS,
-                "AgentSessions": _ACTIONS,
+                "AgentRuntime": ["create"],
                 "AgentTokens": _ACTIONS,
             }
         },
@@ -158,6 +160,7 @@ def contract(db):
         name="AWS operator",
         harness_type=Agent.CODEX,
         created_by=member,
+        **server_held_keys(),
     )
     service = get_config_registry().get_service("aws")
     return {
@@ -497,7 +500,6 @@ def test_denying_a_setup_request_removes_its_unused_connection(contract):
         contract["info"],
         request_id=agent_request.id,
         expected_revision=agent_request.revision,
-        approved=False,
     )
 
     agent_request.refresh_from_db()
@@ -609,13 +611,6 @@ def test_aws_runtime_keeps_live_access_key_server_side_and_emits_stable_decoys(
     assert "AWS_DEFAULT_REGION" not in first["agent_env"]
     assert set(runtime["config_env"]).isdisjoint(first["agent_env"])
     assert set(first["config_env"]).isdisjoint(first["agent_env"])
-    assert first["authorization"] == {
-        "version": 1,
-        "mode": "connection",
-        "access_mode": "allow",
-        "state": "allowed",
-        "approval": None,
-    }
     assert str(grant.id) == first["grant_id"]
     assert second["identifiers"]["access_key_id"] == fake_access_key
     assert another["identifiers"]["access_key_id"] == fake_access_key
@@ -635,7 +630,6 @@ def test_aws_runtime_keeps_live_access_key_server_side_and_emits_stable_decoys(
         "material_generation",
         "credential_expires_at",
         "injection",
-        "on_refresh",
         "identifiers",
         "decoy_material",
         "agent_env",
@@ -1269,7 +1263,6 @@ def test_agent_management_mutations_write_audit_events(contract):
         info,
         request_id=agent_request.id,
         expected_revision=agent_request.revision,
-        approved=False,
     )
     DeleteAgentConnectionMutation.mutate(None, info, connection_id=connection.id)
     DeleteAgentMutation.mutate(None, info, agent_id=agent.id)
@@ -1653,7 +1646,7 @@ def test_credential_update_names_only_the_connections_own_credential(contract):
     assert body["credentialId"] == str(current.id)
     assert body["connectionId"] == str(connection.id)
     assert body["approvalUrl"].startswith("http://localhost/")
-    assert "action=setup" in body["approvalUrl"]
+    assert body["approvalUrl"].endswith(f"/requests?request={body['id']}&action=setup")
 
 
 @pytest.mark.django_db

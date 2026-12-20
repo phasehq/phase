@@ -100,6 +100,8 @@ const connection = (
   state: 'active',
   authentication: { id: `${id}-keys`, name: `${id} keys`, provider: { id: 'aws', name: 'AWS' } },
   config: {},
+  environments: [],
+  hiddenEnvironmentCount: 0,
   updatedAt: '2026-09-07T00:00:00Z',
   hostRulesAuthoredBy: null,
   hostRulesApprovedBy: null,

@@ -426,7 +426,7 @@ class PhaseTokenAuthentication(authentication.BaseAuthentication):
                 agent_token.created_by,
                 workflow,
                 "create",
-                resource="AgentSessions",
+                resource="AgentRuntime",
             )
         ):
             raise exceptions.AuthenticationFailed("Agent token is no longer active")
@@ -466,7 +466,7 @@ class AgentAPIAuthentication(PhaseTokenAuthentication):
 
 
 class SecretsAPIAuthentication(PhaseTokenAuthentication):
-    """The public secrets endpoints, which also take an Agent token.
+    """The secrets endpoints, which also take an Agent token.
 
     The token is authenticated here and nothing more. Every other endpoint keeps refusing it.
     """

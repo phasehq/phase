@@ -287,7 +287,7 @@ def test_revoking_a_grant_needs_to_read_connections():
         space.organisation,
         "developer",
         permissions={"Agents": ACTIONS},
-        agent_permissions={"AgentWorkflows": ACTIONS, "AgentSessions": ACTIONS},
+        agent_permissions={"AgentWorkflows": ACTIONS, "AgentRuntime": ["create"]},
     )
     _assign(space, developer)
 

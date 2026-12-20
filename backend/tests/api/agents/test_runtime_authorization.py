@@ -38,6 +38,8 @@ from backend.graphene.agents.mutations import (
     UpdateAgentMutation,
 )
 
+from .agent_keys import server_held_keys
+
 
 CLIENT = {
     "name": "phase-cli",
@@ -70,7 +72,7 @@ def _runtime(suffix, request_actions):
             },
             "agent_permissions": {
                 "AgentWorkflows": ["create", "read", "update", "delete"],
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
                 "AgentTokens": ["create", "read", "delete"],
             }
         },
@@ -89,6 +91,7 @@ def _runtime(suffix, request_actions):
         name=f"Runtime Agent {suffix}",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     token, _, bearer_token = mint_agent_token(
         agent=agent,
@@ -250,7 +253,7 @@ def _remove_membership(runtime):
 
 def _take_run_permission(runtime):
     role = Role.objects.get(pk=runtime["role"].pk)
-    role.permissions["agent_permissions"]["AgentSessions"] = ["read"]
+    role.permissions["agent_permissions"]["AgentRuntime"] = []
     role.save(update_fields=["permissions"])
 
 

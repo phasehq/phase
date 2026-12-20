@@ -128,11 +128,13 @@ from .graphene.agents.mutations import (
     CreateAgentAppConnectionMutation,
     CreateAgentConnectionMutation,
     CreateAgentMutation,
+    CreateAgentTokenMutation,
     CreateAgentWorkflowMutation,
     CreateCustomAgentConnectionMutation,
     DeleteAgentConnectionMutation,
     DeleteAgentMutation,
     DeleteAgentWorkflowMutation,
+    EnableAgentServerSideKeyManagementMutation,
     FulfillAgentRequestMutation,
     GrantAgentWorkflowMutation,
     MintAgentTokenMutation,
@@ -146,9 +148,9 @@ from .graphene.agents.mutations import (
     SetAgentWorkflowContextMutation,
     UpdateAgentAppConnectionMutation,
     UpdateAgentConnectionMutation,
+    UpdateAgentHandlersMutation,
     UpdateAgentMemberWorkflowsMutation,
     UpdateAgentMutation,
-    UpdateAgentSettingsMutation,
     UpdateAgentWorkflowMutation,
     UpdateCustomAgentConnectionMutation,
 )
@@ -1977,6 +1979,10 @@ class Mutation(graphene.ObjectType):
     update_agent = UpdateAgentMutation.Field()
     delete_agent = DeleteAgentMutation.Field()
     assign_agent_member = AssignAgentMemberMutation.Field()
+    update_agent_handlers = UpdateAgentHandlersMutation.Field()
+    enable_agent_server_side_key_management = (
+        EnableAgentServerSideKeyManagementMutation.Field()
+    )
     update_agent_member_workflows = UpdateAgentMemberWorkflowsMutation.Field()
     remove_agent_member = RemoveAgentMemberMutation.Field()
     create_agent_workflow = CreateAgentWorkflowMutation.Field()
@@ -1998,8 +2004,8 @@ class Mutation(graphene.ObjectType):
     set_agent_connection_policy = SetAgentConnectionPolicyMutation.Field()
     remove_agent_workflow_grant_allow = RemoveAgentWorkflowGrantAllowMutation.Field()
     set_agent_workflow_context = SetAgentWorkflowContextMutation.Field()
-    update_agent_settings = UpdateAgentSettingsMutation.Field()
     mint_agent_token = MintAgentTokenMutation.Field()
+    create_agent_token = CreateAgentTokenMutation.Field()
     revoke_agent_token = RevokeAgentTokenMutation.Field()
     resolve_agent_request = ResolveAgentRequestMutation.Field()
     set_agent_request_reviewers = SetAgentRequestReviewersMutation.Field()

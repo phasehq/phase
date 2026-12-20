@@ -19,6 +19,7 @@ import {
 } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 import GenericDialog from '@/components/common/GenericDialog'
+import { Alert } from '@/components/common/Alert'
 import { Button, ButtonProps, ButtonVariant } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { Textarea } from '@/components/common/TextArea'
@@ -34,19 +35,36 @@ import {
   type AccessEnds,
 } from '@/utils/agents/accessDuration'
 import { generateAgentName } from '@/utils/agents/names'
-import { isAppConnection, TOKEN_HOLDERS_LINE } from '@/utils/agents/appAccess'
+import {
+  SERVER_READS_LINE,
+  TOKEN_HOLDERS_LINE,
+  endToEndApp,
+  isAppConnection,
+  type AppAccessAgent,
+  type AppRef,
+  type EnvironmentRef,
+} from '@/utils/agents/appAccess'
 import { ownValue } from '@/utils/agents/ownValue'
 import { SETUP_LOGIN_LIFETIME } from '@/utils/agents/setupPrompt'
 import { getHostname, isCloudHosted } from '@/utils/appConfig'
 import { agentQuotaReached } from '@/utils/organisation'
 import { toastUnhandledError } from '@/utils/errors'
+import {
+  agentTokenRoute,
+  generateAgentToken,
+  unwrapAgentKeyring,
+  type AgentKeyCustody,
+} from '@/utils/crypto/agents'
+import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
+import { useAgentEnvironmentKeys, useNewAgentKeys } from '@/hooks/useAgentKeys'
 import { ApiOrganisationPlanChoices } from '@/apollo/graphql'
 import { UpsellDialog } from '@/components/settings/organisation/UpsellDialog'
 import { PlanLabel } from '@/components/settings/organisation/PlanLabel'
 import { GetOrganisationPlan } from '@/graphql/queries/organisation/getOrganisationPlan.gql'
 import {
   CreateAgentOp,
+  CreateAgentTokenOp,
   CreateAgentWorkflowOp,
   DeleteAgentOp,
   GrantAgentWorkflowOp,
@@ -68,6 +86,8 @@ const TOKEN_EXPIRY_PRESETS: Array<{ value: string; label: string; seconds?: numb
 const showError = (error: unknown) =>
   toastUnhandledError(error, 'The operation could not be completed')
 
+const NO_AGENT_KEY = "You do not hold this Agent's key, so you cannot generate a token for it."
+
 const AUTH_COMMAND = 'phase auth --mode token'
 // Opens a login to approve in the browser, with Agent already chosen there
 const AGENT_SIGN_IN_COMMAND = `phase auth --token-type agent --token-lifetime ${SETUP_LOGIN_LIFETIME}`
@@ -82,9 +102,7 @@ const authCommandForThisInstance = () => forThisInstance(AUTH_COMMAND)
 const CLI_HARNESS_FLAGS: Record<string, string> = {
   claude_code: 'claude-code',
   codex: 'codex',
-  cursor: 'cursor',
   opencode: 'opencode',
-  copilot: 'copilot',
 }
 
 const aiEnableCommand = (harnessType?: string) => {
@@ -378,6 +396,7 @@ export function CreateAgentDialog({
   children?: (open: () => void) => React.ReactNode
 }) {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const newAgentKeys = useNewAgentKeys()
   const { data: planData } = useQuery(GetOrganisationPlan, {
     variables: { organisationId },
     fetchPolicy: 'cache-and-network',
@@ -389,9 +408,9 @@ export function CreateAgentDialog({
   const [name, setName] = useState(generateAgentName)
   const [harnessType, setHarnessType] = useState(initialHarness)
   const [createdAgent, setCreatedAgent] = useState<{ id: string; name: string } | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
+  const [working, setWorking] = useState(false)
   const client = useApolloClient()
-  const [createAgent, { loading }] = useMutation(CreateAgentOp)
+  const [createAgent] = useMutation(CreateAgentOp)
   const selectedHarness = harnessType ? agentHarnessMeta(harnessType) : null
   const SelectedHarnessIcon = selectedHarness?.Icon
   const dialogTitle = createdAgent ? `Set up ${createdAgent.name}` : 'Create AI Agent'
@@ -400,13 +419,16 @@ export function CreateAgentDialog({
     event.preventDefault()
     // The dialog can be opened from inside another form, whose submit this must not become
     event.stopPropagation()
+    setWorking(true)
     try {
+      const keys = await newAgentKeys(organisationId)
       const result = await createAgent({
         variables: {
           organisationId,
           name: name.trim(),
           defaultWorkflowName: 'Default',
           harnessType,
+          ...keys,
         },
       })
       const created = result.data?.createAgent
@@ -417,11 +439,9 @@ export function CreateAgentDialog({
       if (!setupSteps) {
         // The caller carries on with the new Agent, so its lists hold it before the dialog
         // closes
-        setRefreshing(true)
         await client
           .refetchQueries({ include: ['GetAgents', 'GetAgentMesh', 'GetOrganisationPlan'] })
           .catch(() => undefined)
-        setRefreshing(false)
         setName(generateAgentName())
         setHarnessType(initialHarness)
         dialogRef.current?.closeModal()
@@ -431,8 +451,9 @@ export function CreateAgentDialog({
       // No token is made here: the CLI's login is approved in the browser as this Agent
       setCreatedAgent({ id: created.agent.id, name: created.agent.name })
     } catch (error) {
-      setRefreshing(false)
       showError(error)
+    } finally {
+      setWorking(false)
     }
   }
 
@@ -534,7 +555,7 @@ export function CreateAgentDialog({
               <Button
                 type="submit"
                 icon={FaPlus}
-                isLoading={loading || refreshing}
+                isLoading={working}
                 disabled={!name.trim() || !harnessType}
               >
                 Create
@@ -703,6 +724,9 @@ export function DeleteAgentDialog({
 
 export function MintAgentTokenDialog({
   agentId,
+  identityKey,
+  wrappedKeyring,
+  serverSideKeyManagementEnabled,
   workflows,
   harnessType,
   triggerVariant,
@@ -711,8 +735,12 @@ export function MintAgentTokenDialog({
   workflows: NamedItem[]
   harnessType?: string
   triggerVariant?: ButtonVariant
-}) {
+} & AgentKeyCustody) {
   const dialogRef = useRef<DialogHandle>(null)
+  const { keyring } = useContext(KeyringContext)
+  const custody = { wrappedKeyring, serverSideKeyManagementEnabled }
+  const route = agentTokenRoute(custody, !!keyring)
+  const canGenerate = agentTokenRoute(custody, true) !== null
   const [name, setName] = useState(generateAgentName)
   const [workflowId, setWorkflowId] = useState(workflows[0]?.id || '')
   const [expiryPreset, setExpiryPreset] = useState('none')
@@ -721,7 +749,9 @@ export function MintAgentTokenDialog({
   const [tokenCopied, setTokenCopied] = useState(false)
   // The token is shown once, so the dialog stays until it is copied.
   const awaitingCopy = !!revealedToken && !tokenCopied
-  const [mint, { loading, reset: resetMint }] = useMutation(MintAgentTokenOp)
+  const [mint, { loading: minting, reset: resetMint }] = useMutation(MintAgentTokenOp)
+  const [createToken, { loading: creating }] = useMutation(CreateAgentTokenOp)
+  const loading = minting || creating
 
   useEffect(() => {
     if (!workflowId && workflows[0]) setWorkflowId(workflows[0].id)
@@ -753,16 +783,28 @@ export function MintAgentTokenDialog({
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     try {
-      const result = await mint({
-        variables: {
-          agentId,
-          workflowId,
-          name: name.trim(),
-          expiresAt: tokenExpiry(),
-        },
-        refetchQueries: ['GetAgentDetail'],
-      })
-      const token = result.data?.mintAgentToken?.minted.fullToken
+      const variables = { agentId, workflowId, name: name.trim(), expiresAt: tokenExpiry() }
+      let token: string | undefined
+      const agentKeyring =
+        route === 'client' && wrappedKeyring && keyring
+          ? await unwrapAgentKeyring(wrappedKeyring, keyring, identityKey).catch((error) => {
+              if (!serverSideKeyManagementEnabled) throw error
+              return null
+            })
+          : null
+      if (agentKeyring) {
+        const { pssAgent, mutationPayload } = await generateAgentToken(agentKeyring)
+        const result = await createToken({
+          variables: { ...variables, ...mutationPayload },
+          refetchQueries: ['GetAgentDetail'],
+        })
+        if (result.data?.createAgentToken?.token?.id) token = pssAgent
+      } else if (route) {
+        const result = await mint({ variables, refetchQueries: ['GetAgentDetail'] })
+        token = result.data?.mintAgentToken?.minted.fullToken
+      } else {
+        throw new Error(canGenerate ? 'Unlock your keyring to continue.' : NO_AGENT_KEY)
+      }
       if (!token) throw new Error('The token was not returned')
       setRevealedToken(token)
       toast.success('Agent token generated')
@@ -880,12 +922,22 @@ export function MintAgentTokenDialog({
                     } from now.`}
             </p>
           </RadioGroup>
+          {!canGenerate && (
+            <Alert variant="warning" icon size="sm">
+              <span className="text-xs">{NO_AGENT_KEY}</span>
+            </Alert>
+          )}
           <div className="flex justify-end pt-1">
             <Button
               type="submit"
               icon={FaKey}
               isLoading={loading}
-              disabled={!name.trim() || !workflowId || (expiryPreset === 'custom' && !customExpiry)}
+              disabled={
+                !canGenerate ||
+                !name.trim() ||
+                !workflowId ||
+                (expiryPreset === 'custom' && !customExpiry)
+              }
             >
               Generate token
             </Button>
@@ -1018,13 +1070,17 @@ export function EditWorkflowDialog({ workflow }: { workflow: { id: string; name:
 
 export function GrantWorkflowDialog({
   workflowId,
+  agent,
   connections,
   initialConnectionId,
   triggerLabel = 'Add Connection',
   onDone,
 }: {
   workflowId: string
-  connections: Array<NamedItem & { serviceType: string }>
+  agent: AppAccessAgent
+  connections: Array<
+    NamedItem & { serviceType: string; app?: AppRef | null; environments?: EnvironmentRef[] | null }
+  >
   credentials?: Array<NamedItem & { serviceType: string }>
   /** The Connection the dialog starts on, for granting one again. */
   initialConnectionId?: string
@@ -1039,6 +1095,9 @@ export function GrantWorkflowDialog({
   const [connectionId, setConnectionId] = useState(startId)
   const [ends, setEnds] = useState<AccessEnds>(UNTIL_REVOKED)
   const [grant, { loading }] = useMutation(GrantAgentWorkflowOp)
+  const { wrapEnvironmentKeys, wrapping } = useAgentEnvironmentKeys()
+  const chosen = connections.find((connection) => connection.id === connectionId)
+  const endToEnd = isAppConnection(chosen?.serviceType) && endToEndApp(chosen?.app)
   // A chosen Connection that disappears is cleared, never swapped for another: the expiry
   // was picked for it. Until then, an empty choice follows the first Connection to load.
   const cleared = useRef(false)
@@ -1068,6 +1127,14 @@ export function GrantWorkflowDialog({
       return
     }
     try {
+      const environmentKeys =
+        endToEnd && chosen?.app
+          ? await wrapEnvironmentKeys(
+              chosen.app.id,
+              (chosen.environments ?? []).map((environment) => environment.id),
+              [{ identityKey: agent.identityKey }]
+            )
+          : undefined
       await grant({
         // An expiry left out is left alone, which for a new grant means none: only
         // "until revoked" leaves it out.
@@ -1077,6 +1144,7 @@ export function GrantWorkflowDialog({
           // Refused if the Workflow was given this Connection since the dialog opened.
           createOnly: true,
           ...fresh.args,
+          ...(environmentKeys ? { environmentKeys } : {}),
         },
         refetchQueries: ['GetAgentDetail'],
         awaitRefetchQueries: true,
@@ -1120,12 +1188,13 @@ export function GrantWorkflowDialog({
         </div>
         <AccessEndsField id="workflow-grant-ends" value={ends} onChange={changeEnds} />
         <p className="text-xs text-neutral-500">
-          {isAppConnection(
-            connections.find((connection) => connection.id === connectionId)?.serviceType
-          )
+          {isAppConnection(chosen?.serviceType)
             ? `This Workflow can use the app's secrets in the Connection's environments, as its access rules allow. ${TOKEN_HOLDERS_LINE}`
             : 'This Workflow uses the third-party credentials bound to the selected Connection.'}
         </p>
+        {endToEnd && agent.serverSideKeyManagementEnabled && (
+          <p className="text-xs text-neutral-500">{SERVER_READS_LINE}</p>
+        )}
         {(problem || failure) && (
           <p role="alert" className="text-xs text-red-600 dark:text-red-400">
             {problem || failure}
@@ -1135,7 +1204,7 @@ export function GrantWorkflowDialog({
           <Button
             type="submit"
             icon={FaPlus}
-            isLoading={loading}
+            isLoading={loading || wrapping}
             disabled={!connectionId || !!problem}
           >
             Grant access

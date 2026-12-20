@@ -36,6 +36,7 @@ from backend.graphene.agents.mutations import (
 )
 from backend.schema import schema
 
+from .agent_keys import server_held_keys
 from .custom_connections import (
     SECRETS,
     SERVER_KEYPAIR,
@@ -936,6 +937,7 @@ def test_a_secret_write_moves_the_generation_of_every_granted_workflow(space):
         name="Unrelated Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     grant(space, connection)
     grant(space, connection, second)
@@ -1040,6 +1042,7 @@ def test_an_agent_keeps_its_copy_until_its_last_grant_goes(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     first_grant = grant(space, connection)
     second_grant = grant(space, connection, second)
@@ -1074,6 +1077,7 @@ def test_every_way_access_ends_removes_the_copy_and_moves_the_generation(space):
         name="Other Agent",
         harness_type="other",
         created_by=space.member,
+        **server_held_keys(),
     )
     by_helper = grant(space, connections[0], workflows[0])
     by_model = grant(space, connections[1], workflows[0])

@@ -17,13 +17,14 @@ from api.utils.secrets import (
     SecretReferenceException,
     decrypt_secret_value,
 )
+from tests.api.agents.agent_keys import sealed_secret
 from tests.api.agents.app_secrets import (
     SERVER_KEYPAIR,
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     put_secret,
-    secrets_url,
     sse_app,
     token_client,
 )
@@ -72,7 +73,7 @@ def _synced(environment, path="/"):
 def test_three_writes_no_longer_carry_a_secret_out_of_the_agents_reach(world):
     grant_app(world, app_connection(world, [world.dev], policy=ALLOW_ALL))
     client = token_client(world)
-    url = secrets_url(world.app, "Development")
+    url = agent_secrets_url(world.app, "Development")
 
     # None of these holds a reference to Production as it is written.
     for key, value in (
@@ -81,7 +82,7 @@ def test_three_writes_no_longer_carry_a_secret_out_of_the_agents_reach(world):
         ("U", "${orders-service::Development.T}"),
     ):
         response = client.post(
-            url, {"secrets": [{"key": key, "value": value}]}, format="json"
+            url, {"secrets": [sealed_secret(world.dev, key, value)]}, format="json"
         )
         assert response.status_code == 200, response.content
 
@@ -89,8 +90,6 @@ def test_three_writes_no_longer_carry_a_secret_out_of_the_agents_reach(world):
     assert synced["T"] == "${Production.SHARED}"
     assert synced["U"] == "${Production.SHARED}"
     assert "prod-value" not in "".join(synced.values())
-    read = {item["key"]: item["value"] for item in client.get(url).json()}
-    assert read["U"] == "${Production.SHARED}"
 
 
 ASSEMBLED = {

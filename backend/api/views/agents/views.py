@@ -355,7 +355,7 @@ def _request_approval_url(agent_request):
     organisation_path = quote(agent_request.organisation.name, safe="")
     # The console opens the same dialog for setup and credential replacement.
     query = urlencode({"request": str(agent_request.id), "action": "setup"})
-    return f"{origin}/{organisation_path}/agents/requests?{query}"
+    return f"{origin}/{organisation_path}/requests?{query}"
 
 
 # Only Agent and User tokens reach these views (AgentAPIAuthentication).
@@ -405,7 +405,7 @@ def _confirmed_config(caller, build):
         released = {
             connection["grant_id"]
             for connection in config["connections"]
-            if connection["authorization"]["state"] == "allowed"
+            if "sealed_material" in connection or "secret_material" in connection
         }
         unchanged = AgentWorkflow.objects.filter(
             pk=caller.workflow.pk,

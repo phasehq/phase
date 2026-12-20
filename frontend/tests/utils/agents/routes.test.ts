@@ -3,7 +3,6 @@ import {
   agentRequestPath,
   agentsPath,
   requestsPath,
-  requestsRedirectPath,
   type AgentTabSegment,
 } from '@/utils/agents/routes'
 
@@ -26,8 +25,6 @@ describe('Agent routes', () => {
     expect(activeAgentTab('/phase/agents/secrets')).toBe('all')
     expect(activeAgentTab('/phase/agents/secrets/source-id')).toBe('all')
     expect(activeAgentTab('/phase/agents/policies')).toBe('all')
-    // The Requests path under Agents only redirects, so it marks no Agents tab of its own.
-    expect(activeAgentTab('/phase/agents/requests')).toBe('all')
   })
 
   it('does not treat unrelated paths as canonical Agent tabs', () => {
@@ -47,42 +44,5 @@ describe('Agent routes', () => {
     expect(requestsPath('phase')).toBe('/phase/requests')
     expect(agentRequestPath('phase', 'request-1')).toBe('/phase/requests?request=request-1')
     expect(agentRequestPath('phase', 'request/id')).toBe('/phase/requests?request=request%2Fid')
-  })
-})
-
-describe('the old Agents Requests path', () => {
-  it('redirects to the Requests section', () => {
-    expect(requestsRedirectPath('phase')).toBe('/phase/requests')
-    expect(requestsRedirectPath('phase', null)).toBe('/phase/requests')
-    expect(requestsRedirectPath('phase', '')).toBe('/phase/requests')
-    expect(requestsRedirectPath('phase', new URLSearchParams())).toBe('/phase/requests')
-  })
-
-  it('keeps an approval link working, query string and all', () => {
-    // The URL the backend hands an Agent for every request kind.
-    expect(
-      requestsRedirectPath('phase', new URLSearchParams('request=request-1&action=setup'))
-    ).toBe('/phase/requests?request=request-1&action=setup')
-    expect(requestsRedirectPath('phase', '?request=request-1&action=setup')).toBe(
-      '/phase/requests?request=request-1&action=setup'
-    )
-    expect(requestsRedirectPath('phase', 'request=request-1')).toBe(
-      '/phase/requests?request=request-1'
-    )
-  })
-
-  it('keeps encoded values, repeated parameters and their order', () => {
-    const search = new URLSearchParams()
-    search.append('request', 'a/b c')
-    search.append('tag', 'one')
-    search.append('tag', 'two')
-    search.append('action', 'setup')
-    const target = requestsRedirectPath('acme', search)
-
-    expect(target.startsWith('/acme/requests?')).toBe(true)
-    const kept = new URLSearchParams(target.split('?')[1])
-    expect(kept.get('request')).toBe('a/b c')
-    expect(kept.getAll('tag')).toEqual(['one', 'two'])
-    expect(Array.from(kept.keys())).toEqual(['request', 'tag', 'tag', 'action'])
   })
 })

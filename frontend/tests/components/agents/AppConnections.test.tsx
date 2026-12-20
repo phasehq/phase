@@ -1,6 +1,6 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { useApolloClient, useMutation, useQuery } from '@apollo/client'
+import { ApolloError, useApolloClient, useMutation, useQuery } from '@apollo/client'
 import AgentConnectionsPage from '@/app/[team]/agents/connections/page'
 import {
   CreateAppConnectionForm,
@@ -9,6 +9,7 @@ import {
 import { PolicyEditor } from '@/components/agents/AgentAccessPolicy'
 import { GrantTemporaryAllows } from '@/components/agents/AgentGrantExtras'
 import { GetAgentAssets } from '@/graphql/queries/agents/getAgentAssets.gql'
+import { GetAgentMesh } from '@/graphql/queries/agents/getAgentMesh.gql'
 import { draftFromPolicy } from '@/utils/agents/accessPolicy'
 import { buttonNamed, click, field, settle, type } from './customConnectionTestKit'
 
@@ -16,6 +17,9 @@ jest.mock('@/graphql/queries/agents/getAgentAssets.gql', () => ({
   GetAgentAssets: Symbol('GetAgentAssets'),
 }))
 jest.mock('@/graphql/queries/getApps.gql', () => ({ GetApps: Symbol('GetApps') }))
+jest.mock('@/graphql/queries/agents/getAgentMesh.gql', () => ({
+  GetAgentMesh: Symbol('GetAgentMesh'),
+}))
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   CreateAgentAppConnectionOp: 'create-app',
   UpdateAgentAppConnectionOp: 'update-app',
@@ -26,6 +30,15 @@ jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   GrantAgentWorkflowOp: 'grant',
   RemoveAgentWorkflowGrantAllowOp: 'remove-allow',
+}))
+// The member's own environment keys, wrapped for the Agents that hold a Connection. Tested
+// with the hook itself.
+const mockWrapConnectionEnvironmentKeys = jest.fn()
+jest.mock('@/hooks/useAgentKeys', () => ({
+  useAgentEnvironmentKeys: () => ({
+    wrapConnectionEnvironmentKeys: mockWrapConnectionEnvironmentKeys,
+    wrapping: false,
+  }),
 }))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
@@ -64,7 +77,7 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
 jest.mock('@/components/common/GenericDialog', () =>
   jest.requireActual('./customConnectionTestKit').dialogMock()
 )
-// The shared select, with the disabled flag an app without encryption carries.
+// The shared select, with the disabled flag an option may carry.
 jest.mock('@/components/agents/AgentSelect', () => ({
   AgentSelect: ({ id, value, onChange, options, placeholder }: any) => (
     <select id={id} value={value} onChange={(event) => onChange(event.target.value)}>
@@ -130,6 +143,7 @@ const appConnection = (overrides: Record<string, unknown> = {}) => ({
     { id: 'env-dev', name: 'Development', envType: 'dev' },
     { id: 'env-stg', name: 'Staging', envType: 'staging' },
   ],
+  hiddenEnvironmentCount: 0,
   updatedAt: '2026-11-17T00:00:00Z',
   hostRulesAuthoredBy: null,
   hostRulesApprovedBy: null,
@@ -324,7 +338,12 @@ describe('creating an app Connection', () => {
         { id: 'env-prd', name: 'Production', envType: 'prod' },
       ],
     },
-    { id: 'app-2', name: 'legacy', sseEnabled: false, environments: [] },
+    {
+      id: 'app-2',
+      name: 'legacy',
+      sseEnabled: false,
+      environments: [{ id: 'env-legacy', name: 'Development', envType: 'dev' }],
+    },
   ]
 
   beforeEach(async () => {
@@ -356,15 +375,27 @@ describe('creating an app Connection', () => {
       (box) => box.textContent === name
     )!
 
-  test('lists apps without server-side encryption, disabled, with the reason', async () => {
-    await render()
-    const legacy = Array.from(appSelect().options).find((option) => option.value === 'app-2')!
+  test('an app without server-side encryption can be chosen like any other', async () => {
+    const onCreated = await render()
+    const options = Array.from(appSelect().options).filter((option) => option.value)
 
-    expect(legacy.disabled).toBe(true)
-    expect(Array.from(appSelect().options).find((o) => o.value === 'app-1')!.disabled).toBe(false)
-    expect(container.textContent).toContain(
-      "Agent access needs server-side encryption. Enable it in the app's settings."
-    )
+    expect(options.map((option) => [option.textContent, option.disabled])).toEqual([
+      ['orders', false],
+      ['legacy', false],
+    ])
+    expect(container.textContent).not.toMatch(/server-side encryption/i)
+
+    await chooseApp('app-2')
+    await act(async () => checkbox('Development').click())
+    await click(container, 'Create Connection')
+    await settle(() => onCreated.mock.calls.length > 0)
+
+    expect(create.mock.calls[0][0].variables).toEqual({
+      organisationId: 'org-1',
+      name: 'legacy secrets',
+      appId: 'app-2',
+      environmentIds: ['env-legacy'],
+    })
   })
 
   test('choosing an app ticks nothing and names the Connection after it', async () => {
@@ -432,6 +463,172 @@ describe('creating an app Connection', () => {
 })
 
 describe('editing an app Connection', () => {
+  const AGENT_KEYS = [
+    {
+      agentId: 'agent-1',
+      environmentId: 'env-prd',
+      identityKey: 'env-prd-key',
+      wrappedSeed: 'seed',
+      wrappedSalt: 'salt',
+    },
+  ]
+  const allEnvironments = {
+    data: {
+      apps: [
+        {
+          id: 'app-1',
+          name: 'orders',
+          sseEnabled: false,
+          environments: [
+            { id: 'env-dev', name: 'Development' },
+            { id: 'env-stg', name: 'Staging' },
+            { id: 'env-prd', name: 'Production' },
+          ],
+        },
+      ],
+    },
+  }
+  const endToEnd = () =>
+    appConnection({ app: { id: 'app-1', name: 'orders', sseEnabled: false } }) as any
+  const tick = async (name: string) =>
+    act(async () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="checkbox"]'))
+        .find((box) => box.textContent === name)!
+        .click()
+    )
+
+  describe('of an end-to-end encrypted app', () => {
+    let save: jest.Mock
+
+    beforeEach(() => {
+      save = jest.fn().mockResolvedValue({})
+      ;(useMutation as jest.Mock).mockReturnValue([save, { loading: false }])
+      ;(useQuery as jest.Mock).mockReturnValue(allEnvironments)
+      mockWrapConnectionEnvironmentKeys.mockResolvedValue(AGENT_KEYS)
+    })
+
+    test('an added environment is saved with its key for each Agent that holds the Connection', async () => {
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      await tick('Production')
+      await click(container, 'Save Connection')
+      await settle(() => save.mock.calls.length > 0)
+
+      // Only the environment being added: the Agents hold the others already
+      expect(mockWrapConnectionEnvironmentKeys).toHaveBeenCalledTimes(1)
+      expect(mockWrapConnectionEnvironmentKeys).toHaveBeenCalledWith(
+        'org-1',
+        'app-connection',
+        'app-1',
+        ['env-prd']
+      )
+      expect(save.mock.calls[0][0].variables).toEqual({
+        connectionId: 'app-connection',
+        environmentIds: ['env-dev', 'env-stg', 'env-prd'],
+        expectedEnvironmentIds: ['env-dev', 'env-stg'],
+        agentEnvironmentKeys: AGENT_KEYS,
+      })
+    })
+
+    test("an added environment says Phase's servers can read it through an Agent whose key they hold", async () => {
+      const held = (serverSideKeyManagementEnabled: boolean) => ({
+        data: {
+          agentWorkflows: [
+            {
+              id: 'workflow-1',
+              agent: { id: 'agent-1', name: 'Deploy bot', serverSideKeyManagementEnabled },
+              grants: [{ id: 'grant-1', connection: { id: 'app-connection' } }],
+            },
+          ],
+        },
+      })
+      const holders = (serverSideKeyManagementEnabled: boolean) =>
+        (useQuery as jest.Mock).mockImplementation((document) =>
+          document === GetAgentMesh ? held(serverSideKeyManagementEnabled) : allEnvironments
+        )
+      const SERVER_READS =
+        "Server-side key management is on for Deploy bot, so Phase's servers can read this app's secrets through it."
+
+      holders(true)
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      expect(container.textContent).not.toContain(SERVER_READS)
+      await tick('Production')
+      expect(container.textContent).toContain(SERVER_READS)
+
+      holders(false)
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      expect(container.textContent).not.toContain(SERVER_READS)
+    })
+
+    test('with no Agent holding the Connection, no keys are sent', async () => {
+      mockWrapConnectionEnvironmentKeys.mockResolvedValue([])
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      await tick('Production')
+      await click(container, 'Save Connection')
+      await settle(() => save.mock.calls.length > 0)
+
+      expect(save.mock.calls[0][0].variables).not.toHaveProperty('agentEnvironmentKeys')
+    })
+
+    test('taking an environment away, or renaming, wraps nothing', async () => {
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      await tick('Staging')
+      await type(field(container, 'Connection name'), 'orders reader')
+      await click(container, 'Save Connection')
+      await settle(() => save.mock.calls.length > 0)
+
+      expect(mockWrapConnectionEnvironmentKeys).not.toHaveBeenCalled()
+      expect(save.mock.calls[0][0].variables).toEqual({
+        connectionId: 'app-connection',
+        name: 'orders reader',
+        environmentIds: ['env-dev'],
+        expectedEnvironmentIds: ['env-dev', 'env-stg'],
+      })
+    })
+
+    test('nothing is saved when the keys cannot be wrapped, and the reason is shown', async () => {
+      const reason = 'You can give an Agent only the environments you can access.'
+      mockWrapConnectionEnvironmentKeys.mockRejectedValue(new Error(reason))
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      await tick('Production')
+      await click(container, 'Save Connection')
+      await settle(() => !!container.querySelector('[role="alert"]'))
+
+      expect(save).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain(reason)
+    })
+
+    test('a refusal over an Agent the member is not assigned to says who can add the environment', async () => {
+      save.mockRejectedValue(
+        new ApolloError({
+          graphQLErrors: [
+            {
+              message: "An Agent has no copy of the key of 'Production'.",
+              extensions: { code: 'environment_keys_required' },
+            },
+          ],
+        })
+      )
+      await act(async () => root.render(<EditAppConnectionDialog connection={endToEnd()} />))
+      await click(container, 'Edit')
+      await tick('Production')
+      await click(container, 'Save Connection')
+      await settle(() => !!container.querySelector('[role="alert"]'))
+
+      expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+        'An Agent you are not assigned to uses this Connection, so an Owner or Admin has to add this environment.'
+      )
+      // The server's sentence is not raised as a toast beside it
+      expect(useMutation).toHaveBeenCalledWith('update-app', {
+        context: { suppressGlobalErrorToast: true },
+      })
+    })
+  })
+
   test('sends only what changed: the environments', async () => {
     const save = jest.fn().mockResolvedValue({})
     ;(useMutation as jest.Mock).mockReturnValue([save, { loading: false }])
@@ -470,6 +667,8 @@ describe('editing an app Connection', () => {
       environmentIds: ['env-dev', 'env-stg', 'env-prd'],
       expectedEnvironmentIds: ['env-dev', 'env-stg'],
     })
+    // The server reads an app with server-side encryption itself: no Agent needs a key
+    expect(mockWrapConnectionEnvironmentKeys).not.toHaveBeenCalled()
   })
 
   test('a save refused because the environments changed starts again from the stored ones', async () => {

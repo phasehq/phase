@@ -1,4 +1,4 @@
-import { agentHarnessMeta, agentHarnessOptions } from '@/components/agents/AgentBrandIcons'
+import { agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import type { AgentEventRow } from '@/components/agents/AgentEventLogUtils'
 import { describeLeakProtection, leakSecretPath } from '@/components/agents/AgentLeakProtection'
 
@@ -46,72 +46,49 @@ const BYPASS = {
 
 describe('leak protection headlines', () => {
   test('a censored request says how many secret values were removed, and where it was going', () => {
-    expect(headline({}, { placeholderCount: 3, replacedCount: 3 })).toBe(
+    expect(headline({}, { placeholder_count: 3, replaced_count: 3 })).toBe(
       'Removed 3 secret values from a request to api.anthropic.com'
     )
-    expect(headline({}, { placeholderCount: 1, replacedCount: 1 })).toBe(
+    expect(headline({}, { placeholder_count: 1, replaced_count: 1 })).toBe(
       'Removed 1 secret value from a request to api.anthropic.com'
     )
   })
 
   test('counts the secrets the CLI says it replaced, whatever else was found', () => {
     expect(
-      headline({}, { placeholderCount: 5, replacedCount: 2, inventoryHits: 9, ruleAlerts: 4 })
+      headline({}, { placeholder_count: 5, replaced_count: 2, inventory_hits: 9, rule_alerts: 4 })
     ).toBe('Removed 2 secret values from a request to api.anthropic.com')
-    expect(headline({}, { placeholder_count: 5, replaced_count: 1, rule_alerts: 4 })).toBe(
-      'Removed 1 secret value from a request to api.anthropic.com'
-    )
-    expect(headline({}, { replacedCount: '4' })).toBe(
-      'Removed 4 secret values from a request to api.anthropic.com'
-    )
-  })
-
-  test('without that count, counts known values and token-shaped values replaced', () => {
-    expect(headline({}, { placeholderCount: 2, inventoryHits: 9, ruleRedactions: 4 })).toBe(
-      'Removed 13 secret values from a request to api.anthropic.com'
-    )
-    expect(headline({}, { inventoryHits: 2, ruleRedactions: 1, ruleAlerts: 5 })).toBe(
-      'Removed 3 secret values from a request to api.anthropic.com'
-    )
-    expect(headline({}, { ruleRedactions: 1, signedFindings: 3 })).toBe(
-      'Removed 1 secret value from a request to api.anthropic.com'
-    )
-    // An event that counts nothing at all does not say how many.
-    expect(headline({}, { mode: 'censor', replacedCount: 'many' })).toBe(
-      'Removed secret values from a request to api.anthropic.com'
-    )
   })
 
   test('a censored request that had nothing replaced does not say anything was removed', () => {
     const nothing = 'Checked a request to api.anthropic.com and removed nothing'
-    expect(headline({}, { placeholderCount: 3, ruleAlerts: 3, replacedCount: 0 })).toBe(nothing)
-    expect(headline({}, { inventoryHits: 2, replacedCount: 0 })).toBe(nothing)
-    expect(headline({}, { replaced_count: 0, signed_findings: 2 })).toBe(nothing)
-    // Alerts and signed findings are never counted as removed.
-    expect(headline({}, { ruleAlerts: 2, placeholderCount: 2 })).toBe(nothing)
-    expect(headline({}, { signedFindings: 1 })).toBe(nothing)
-    expect(headline({ host: '' }, { ruleAlerts: 1 })).toBe('Checked a request and removed nothing')
+    expect(headline({}, { placeholder_count: 3, rule_alerts: 3, replaced_count: 0 })).toBe(nothing)
+    expect(headline({}, { inventory_hits: 2, placeholder_count: 2, replaced_count: 0 })).toBe(
+      nothing
+    )
+    expect(headline({}, { signed_findings: 1 })).toBe(nothing)
+    expect(headline({ host: '' }, { rule_alerts: 1 })).toBe('Checked a request and removed nothing')
     // The rows still list what was noted.
-    expect(row('Found', {}, { ruleAlerts: 2, signedFindings: 1, replacedCount: 0 })).toEqual([
+    expect(row('Found', {}, { rule_alerts: 2, signed_findings: 1, replaced_count: 0 })).toEqual([
       '2 token-shaped strings noted, not replaced',
       '1 found in signed text, left alone',
     ])
   })
 
   test('an observed request says nothing was changed', () => {
-    expect(headline({ outcome: 'observed' }, { mode: 'observe', placeholderCount: 1 })).toBe(
+    expect(headline({ outcome: 'observed' }, { mode: 'observe', placeholder_count: 1 })).toBe(
       'Saw 1 secret value in a request to api.anthropic.com (observe mode, nothing changed)'
     )
-    expect(headline({ outcome: 'observed' }, { mode: 'observe', placeholderCount: 4 })).toBe(
+    expect(headline({ outcome: 'observed' }, { mode: 'observe', placeholder_count: 4 })).toBe(
       'Saw 4 secret values in a request to api.anthropic.com (observe mode, nothing changed)'
     )
   })
 
   test('a blocked request says where the secret sat', () => {
-    expect(headline(BLOCKED, { where: 'url', inventoryHits: 1, placeholderCount: 1 })).toBe(
+    expect(headline(BLOCKED, { where: 'url', inventory_hits: 1, placeholder_count: 1 })).toBe(
       'Blocked a request to api.anthropic.com with a secret in its URL'
     )
-    expect(headline(BLOCKED, { where: 'url', placeholderCount: 2 })).toBe(
+    expect(headline(BLOCKED, { where: 'url', placeholder_count: 2 })).toBe(
       'Blocked a request to api.anthropic.com with 2 secrets in its URL'
     )
     expect(headline(BLOCKED, { where: 'body,url' })).toBe(
@@ -129,27 +106,27 @@ describe('leak protection headlines', () => {
 
   test('a reported finding says where it was left', () => {
     const reported = { outcome: 'reported' }
-    expect(headline(reported, { where: 'body', signedFindings: 1 })).toBe(
+    expect(headline(reported, { where: 'body', signed_findings: 1 })).toBe(
       'Found a secret in signed text sent to api.anthropic.com and left it'
     )
-    expect(headline(reported, { where: 'body', signedFindings: 3 })).toBe(
+    expect(headline(reported, { where: 'body', signed_findings: 3 })).toBe(
       'Found 3 secrets in signed text sent to api.anthropic.com and left them'
     )
-    expect(headline(reported, { where: 'header', inventoryHits: 1, placeholderCount: 1 })).toBe(
+    expect(headline(reported, { where: 'header', inventory_hits: 1, placeholder_count: 1 })).toBe(
       'Found a secret in a header sent to api.anthropic.com and left it'
     )
     expect(
       headline(reported, {
         where: 'body,header',
-        inventoryHits: 1,
-        placeholderCount: 1,
-        signedFindings: 1,
+        inventory_hits: 1,
+        placeholder_count: 1,
+        signed_findings: 1,
       })
     ).toBe(
       'Found 2 secrets in the body, a header and signed text sent to api.anthropic.com and left them'
     )
     expect(headline(reported)).toBe('Found a secret in a request to api.anthropic.com and left it')
-    expect(headline({ ...reported, host: '' }, { signedFindings: 1 })).toBe(
+    expect(headline({ ...reported, host: '' }, { signed_findings: 1 })).toBe(
       'Found a secret in signed text and left it'
     )
   })
@@ -259,7 +236,7 @@ describe('leak protection headlines', () => {
     expect(headline({ outcome: 'unread', reason: null })).toBe(
       'Did not read a request to api.anthropic.com'
     )
-    expect(headline({ ...BYPASS, reason: 'pinned_certificate' }, { windowSeconds: 40 })).toBe(
+    expect(headline({ ...BYPASS, reason: 'pinned_certificate' }, { window_seconds: 40 })).toBe(
       'Not reading chatgpt.com for 40 seconds: pinned certificate'
     )
     // On an outcome whose headline has no room for it, it gets a row of its own.
@@ -269,30 +246,30 @@ describe('leak protection headlines', () => {
   })
 
   test('a bypass names the host and how long it is not read', () => {
-    expect(headline(BYPASS, { windowSeconds: 40 })).toBe(
+    expect(headline(BYPASS, { window_seconds: 40 })).toBe(
       "Not reading chatgpt.com for 40 seconds: the tool refused Phase's certificate"
     )
-    expect(headline(BYPASS, { windowSeconds: 1 })).toBe(
+    expect(headline(BYPASS, { window_seconds: 1 })).toBe(
       "Not reading chatgpt.com for 1 second: the tool refused Phase's certificate"
     )
-    expect(headline(BYPASS, { windowSeconds: 600 })).toBe(
+    expect(headline(BYPASS, { window_seconds: 600 })).toBe(
       "Not reading chatgpt.com for 10 minutes: the tool refused Phase's certificate"
     )
     expect(headline({ ...BYPASS, reason: '' })).toBe(
       "Not reading chatgpt.com for a while: the tool refused Phase's certificate"
     )
-    expect(row('Not reading for', BYPASS, { windowSeconds: 40 })).toEqual(['40 seconds'])
+    expect(row('Not reading for', BYPASS, { window_seconds: 40 })).toEqual(['40 seconds'])
   })
 
   test('a pause longer than a day reads "more than a day"', () => {
-    expect(headline(BYPASS, { windowSeconds: 86400 })).toBe(
+    expect(headline(BYPASS, { window_seconds: 86400 })).toBe(
       "Not reading chatgpt.com for 1 day: the tool refused Phase's certificate"
     )
-    for (const windowSeconds of [86401, 1e30])
-      expect(headline(BYPASS, { windowSeconds })).toBe(
+    for (const seconds of [86401, 1e30])
+      expect(headline(BYPASS, { window_seconds: seconds })).toBe(
         "Not reading chatgpt.com for more than a day: the tool refused Phase's certificate"
       )
-    expect(row('Not reading for', BYPASS, { windowSeconds: 1e30 })).toEqual(['more than a day'])
+    expect(row('Not reading for', BYPASS, { window_seconds: 1e30 })).toEqual(['more than a day'])
   })
 
   test('an outcome not known here is still shown, in words', () => {
@@ -310,7 +287,7 @@ describe('leak protection headlines', () => {
   })
 
   test('an event without a host or any detail still has a headline', () => {
-    expect(headline({ host: '' })).toBe('Removed secret values from a request')
+    expect(headline({ host: '' })).toBe('Checked a request and removed nothing')
     expect(headline({ host: null, outcome: 'observed' })).toBe(
       'Saw secret values in a request (observe mode, nothing changed)'
     )
@@ -319,7 +296,7 @@ describe('leak protection headlines', () => {
     )
     for (const detail of [null, undefined, {}])
       expect(describeLeakProtection(event({ detail }))).toMatchObject({
-        headline: 'Removed secret values from a request to api.anthropic.com',
+        headline: 'Checked a request to api.anthropic.com and removed nothing',
         tone: 'neutral',
         severity: null,
         outcome: 'Censored',
@@ -376,17 +353,6 @@ describe('leak protection tone and severity', () => {
   })
 })
 
-describe('harnesses offered for an Agent', () => {
-  test('Grok Build is not offered for a new Agent, and an Agent that has it keeps it', () => {
-    const offered = (current: string) => agentHarnessOptions(current).map((meta) => meta.label)
-    expect(offered('other')).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Other'])
-    expect(offered('claude_code')).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Other'])
-    expect(offered('CURSOR')).toEqual(['Claude Code', 'Codex', 'Grok Build', 'OpenCode', 'Other'])
-    // It is still named wherever an Agent that has it is shown.
-    expect(agentHarnessMeta('cursor').label).toBe('Grok Build')
-  })
-})
-
 describe('leak protection detail rows', () => {
   test('names the tool and how its request reached Phase', () => {
     const tools = ['claude', 'codex', 'opencode', 'cursor'].map(
@@ -394,8 +360,8 @@ describe('leak protection detail rows', () => {
     )
     expect(tools).toEqual(['Claude Code', 'Codex', 'OpenCode', 'Grok Build'])
     // The same names the Agents screens use.
-    expect(tools).toEqual(
-      ['claude_code', 'codex', 'opencode', 'cursor'].map((type) => agentHarnessMeta(type).label)
+    expect(tools.slice(0, 3)).toEqual(
+      ['claude_code', 'codex', 'opencode'].map((type) => agentHarnessMeta(type).label)
     )
     expect(described({}, { capture: 'proxy' }).capture).toBe('Phase AI proxy')
     expect(described({}, { capture: 'tunnel' }).capture).toBe('phase up')
@@ -420,11 +386,11 @@ describe('leak protection detail rows', () => {
           capture: 'proxy',
           severity: 'high',
           where: 'body,url',
-          inventoryHits: 3,
-          ruleRedactions: 1,
-          ruleAlerts: 2,
-          signedFindings: 1,
-          placeholderCount: 3,
+          inventory_hits: 3,
+          rule_redactions: 1,
+          rule_alerts: 2,
+          signed_findings: 1,
+          placeholder_count: 3,
           labels: 'aws_access_key_id,github_token,phase_agent_token',
         }
       ).rows
@@ -454,11 +420,11 @@ describe('leak protection detail rows', () => {
         'Found',
         {},
         {
-          inventoryHits: 1,
-          ruleRedactions: 2,
-          ruleAlerts: 1,
-          signedFindings: 2,
-          placeholderCount: 1,
+          inventory_hits: 1,
+          rule_redactions: 2,
+          rule_alerts: 1,
+          signed_findings: 2,
+          placeholder_count: 1,
         }
       )
     ).toEqual([
@@ -469,41 +435,42 @@ describe('leak protection detail rows', () => {
       '1 distinct secret in the request',
     ])
     expect(
-      row('Found', {}, { inventoryHits: 2, ruleRedactions: 0, ruleAlerts: 0, signedFindings: 0 })
+      row(
+        'Found',
+        {},
+        { inventory_hits: 2, rule_redactions: 0, rule_alerts: 0, signed_findings: 0 }
+      )
     ).toEqual(['2 known secret values'])
-    expect(row('Found', {}, { inventoryHits: 0, ruleRedactions: 0 })).toBeUndefined()
-    expect(row('Found', {}, { inventoryHits: -1, ruleAlerts: 'many' })).toBeUndefined()
+    expect(row('Found', {}, { inventory_hits: 0, rule_redactions: 0 })).toBeUndefined()
+    expect(row('Found', {}, { inventory_hits: -1, rule_alerts: 'many' })).toBeUndefined()
   })
 
   test('says a token format was replaced only when the request was censored', () => {
-    expect(row('Found', { outcome: 'observed' }, { ruleRedactions: 2 })).toEqual([
+    expect(row('Found', { outcome: 'observed' }, { rule_redactions: 2 })).toEqual([
       '2 token-shaped values found',
     ])
-    expect(row('Found', BLOCKED, { ruleRedactions: 1 })).toEqual(['1 token-shaped value found'])
-    expect(row('Found', {}, { ruleRedactions: 1 })).toEqual(['1 token-shaped value replaced'])
-    expect(row('Found', { protocol: 'websocket', method: 'GET' }, { placeholderCount: 2 })).toEqual(
-      ['2 distinct secrets in the message']
-    )
+    expect(row('Found', BLOCKED, { rule_redactions: 1 })).toEqual(['1 token-shaped value found'])
+    expect(row('Found', {}, { rule_redactions: 1 })).toEqual(['1 token-shaped value replaced'])
+    expect(
+      row('Found', { protocol: 'websocket', method: 'GET' }, { placeholder_count: 2 })
+    ).toEqual(['2 distinct secrets in the message'])
   })
 
   test('a count no request holds reads "more than 10,000", never as an exponent', () => {
     const huge = 1e30
-    expect(headline({}, { replacedCount: huge })).toBe(
+    expect(headline({}, { replaced_count: huge })).toBe(
       'Removed more than 10,000 secret values from a request to api.anthropic.com'
     )
-    expect(headline({}, { inventoryHits: huge })).toBe(
-      'Removed more than 10,000 secret values from a request to api.anthropic.com'
-    )
-    expect(headline({ outcome: 'observed' }, { placeholderCount: 10001 })).toBe(
+    expect(headline({ outcome: 'observed' }, { placeholder_count: 10001 })).toBe(
       'Saw more than 10,000 secret values in a request to api.anthropic.com (observe mode, nothing changed)'
     )
-    expect(headline(BLOCKED, { where: 'url', placeholderCount: huge })).toBe(
+    expect(headline(BLOCKED, { where: 'url', placeholder_count: huge })).toBe(
       'Blocked a request to api.anthropic.com with more than 10,000 secrets in its URL'
     )
-    expect(headline({ outcome: 'reported' }, { signedFindings: huge })).toBe(
+    expect(headline({ outcome: 'reported' }, { signed_findings: huge })).toBe(
       'Found more than 10,000 secrets in signed text sent to api.anthropic.com and left them'
     )
-    expect(headline({}, { replacedCount: 10000 })).toBe(
+    expect(headline({}, { replaced_count: 10000 })).toBe(
       'Removed 10000 secret values from a request to api.anthropic.com'
     )
     expect(
@@ -511,11 +478,11 @@ describe('leak protection detail rows', () => {
         'Found',
         {},
         {
-          inventoryHits: huge,
-          ruleRedactions: huge,
-          ruleAlerts: huge,
-          signedFindings: huge,
-          placeholderCount: huge,
+          inventory_hits: huge,
+          rule_redactions: huge,
+          rule_alerts: huge,
+          signed_findings: huge,
+          placeholder_count: huge,
         }
       )
     ).toEqual([
@@ -525,39 +492,14 @@ describe('leak protection detail rows', () => {
       'more than 10,000 found in signed text, left alone',
       'more than 10,000 distinct secrets in the request',
     ])
-    const { headline: said, rows } = described({}, { inventoryHits: huge, placeholderCount: huge })
+    const { headline: said, rows } = described(
+      {},
+      { inventory_hits: huge, placeholder_count: huge }
+    )
     expect(JSON.stringify([said, rows])).not.toMatch(/e\+/)
     expect(
-      described({}, { placeholders: 'ph:secret:a1', placeholderCount: huge }).unlistedNote
+      described({}, { placeholders: 'ph:secret:a1', placeholder_count: huge }).unlistedNote
     ).toBe('More than 10,000 more not named in this event')
-  })
-
-  test('reads the snake case keys the Console stores as well as the camel case ones', () => {
-    const camel = {
-      inventoryHits: 3,
-      ruleRedactions: 1,
-      ruleAlerts: 2,
-      signedFindings: 1,
-      placeholderCount: 2,
-      replacedCount: 1,
-      windowSeconds: 40,
-      scope: 'request',
-    }
-    const snake = {
-      inventory_hits: 3,
-      rule_redactions: 1,
-      rule_alerts: 2,
-      signed_findings: 1,
-      placeholder_count: 2,
-      replaced_count: 1,
-      window_seconds: 40,
-      scope: 'request',
-    }
-    expect(described({}, snake)).toEqual(described({}, camel))
-    expect(described(BYPASS, snake).headline).toBe(
-      "Not reading chatgpt.com for 40 seconds: the tool refused Phase's certificate"
-    )
-    expect(row('Found', {}, { inventory_hits: '3' })).toEqual(['3 known secret values'])
   })
 
   test('puts token-format labels in words', () => {
@@ -595,13 +537,13 @@ describe('leak protection detail rows', () => {
         {
           mode: 'censor',
           inventory_hits: 2,
-          windowSeconds: 20,
+          window_seconds: 20,
           secrets: [],
-          ruleVersion: 7,
+          rule_version: 7,
           note: 'kept',
         }
       ).other
-    ).toEqual({ ruleVersion: 7, note: 'kept' })
+    ).toEqual({ rule_version: 7, note: 'kept' })
   })
 })
 
@@ -620,14 +562,14 @@ describe('leak protection placeholders', () => {
 
   test('counts the distinct secrets the event does not name', () => {
     const listed = 'ph:secret:a1,ph:secret:b2'
-    expect(described({}, { placeholders: listed, placeholderCount: 5 }).unlistedPlaceholders).toBe(
+    expect(described({}, { placeholders: listed, placeholder_count: 5 }).unlistedPlaceholders).toBe(
       3
     )
-    expect(described({}, { placeholders: listed, placeholderCount: 2 }).unlistedPlaceholders).toBe(
+    expect(described({}, { placeholders: listed, placeholder_count: 2 }).unlistedPlaceholders).toBe(
       0
     )
     expect(described({}, { placeholders: listed }).unlistedPlaceholders).toBe(0)
-    expect(described({}, { placeholders: listed, placeholderCount: 5 }).unlistedNote).toBe(
+    expect(described({}, { placeholders: listed, placeholder_count: 5 }).unlistedNote).toBe(
       '+3 more not named in this event'
     )
     expect(described({}, { placeholders: listed }).unlistedNote).toBe('')
@@ -789,8 +731,8 @@ describe.each([
     expect(headline({ protocol: 'websocket', outcome: 'unread', reason: name })).toBe(
       `Did not read a message to api.anthropic.com: ${words}`
     )
-    expect(row('Reason', { reason: name }, { inventoryHits: 1 })).toEqual([sentence])
-    expect(headline({ ...BYPASS, reason: name }, { windowSeconds: 40 })).toBe(
+    expect(row('Reason', { reason: name }, { inventory_hits: 1 })).toEqual([sentence])
+    expect(headline({ ...BYPASS, reason: name }, { window_seconds: 40 })).toBe(
       `Not reading chatgpt.com for 40 seconds: ${words}`
     )
   })
@@ -816,10 +758,10 @@ describe.each([
   })
 
   test('reads a place and a token format as words', () => {
-    expect(headline(BLOCKED, { where: name, inventoryHits: 1 })).toBe(
+    expect(headline(BLOCKED, { where: name, inventory_hits: 1 })).toBe(
       `Blocked a request to api.anthropic.com with a secret in its ${words}`
     )
-    expect(headline({ outcome: 'reported' }, { where: name, ruleAlerts: 1 })).toBe(
+    expect(headline({ outcome: 'reported' }, { where: name, rule_alerts: 1 })).toBe(
       `Found a secret in the ${words} sent to api.anthropic.com and left it`
     )
     expect(row('Found in', {}, { where: name })).toEqual([sentence])

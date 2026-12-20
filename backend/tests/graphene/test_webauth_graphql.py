@@ -40,7 +40,7 @@ UNAVAILABLE = "Login requests are unavailable right now. Try again shortly."
 SESSION_QUERY = """
 query Session($id: ID!, $key: String!) {
   webAuthSession(sessionId: $id, linkKey: $key) {
-    id publicKey requestedType tokenName requestedLifetime ipAddress sameAddress status
+    id publicKey requestedType tokenName requestedLifetime ipAddress status
     createdAt expiresAt
     client {
       cliVersion os osVersion arch kind model chip modelId hostname user
@@ -161,7 +161,6 @@ def test_the_session_type_matches_the_contract():
         "tokenName": "String",
         "requestedLifetime": "Int",
         "ipAddress": "String",
-        "sameAddress": "Boolean",
         "client": "WebAuthSessionClientType",
         "status": "String",
         "createdAt": "DateTime",
@@ -269,11 +268,11 @@ def test_the_token_mutations_take_two_optional_pin_arguments(mutation):
     arguments = _arguments(mutation)
 
     assert arguments["pinSessionId"] == "ID"
-    assert arguments["pinSessionKey"] == "String"
+    assert arguments["pinLinkKey"] == "String"
     # An Agent token is never kept for offline use; the others may be.
     assert arguments.get("offlineAccess") == (None if mutation == "mintAgentToken" else "Boolean")
     field = schema.graphql_schema.mutation_type.fields[mutation]
-    for name in ("pinSessionId", "pinSessionKey"):
+    for name in ("pinSessionId", "pinLinkKey"):
         assert not isinstance(field.args[name].type, GraphQLNonNull)
 
 
@@ -297,7 +296,6 @@ def test_a_pending_request_shows_what_the_cli_sent(clock):
     assert session["tokenName"] == "nimish@Nimishs-MacBook-Pro"
     assert session["requestedLifetime"] == 2592000
     assert session["ipAddress"] == "203.0.113.7"
-    assert session["sameAddress"] is True
     assert session["status"] == "pending"
     assert session["client"] == client_body()
     assert session["device"] == {
@@ -322,7 +320,6 @@ def test_a_request_with_no_preferences_and_no_device():
     assert session["requestedLifetime"] is None
     assert session["device"] is None
     assert session["ipAddress"] is None
-    assert session["sameAddress"] is False
     assert set(session["client"].values()) == {None}
 
 
@@ -363,36 +360,6 @@ def test_a_request_the_cli_has_confirmed_is_null():
     webauth.complete_session(session_id)
 
     assert _session(session_id) is None
-
-
-@pytest.mark.parametrize(
-    "opener,browser,same",
-    [
-        ("203.0.113.7", "203.0.113.7", True),
-        ("203.0.113.7", "203.0.113.8", False),
-        ("2001:db8:1:2::10", "2001:db8:1:2:aaaa:bbbb:cccc:dddd", True),
-        ("2001:db8:1:2::10", "2001:db8:1:3::10", False),
-        ("203.0.113.7", "::ffff:203.0.113.7", True),
-        ("203.0.113.7", "2001:db8:1:2::10", False),
-        (None, "203.0.113.7", False),
-        ("203.0.113.7", "", False),
-        (None, "", False),
-    ],
-)
-def test_same_address_compares_the_opener_with_this_browser(opener, browser, same):
-    session_id, _ = _open(ip=opener)
-
-    assert _session(session_id, ip=browser)["sameAddress"] is same
-
-
-def test_the_browser_address_is_the_one_the_proxy_reports():
-    session_id, _ = _open(ip="203.0.113.7")
-
-    behind_proxy = _session(session_id, ip="10.0.0.1", HTTP_X_REAL_IP="203.0.113.7")
-    other = _session(session_id, ip="203.0.113.7", HTTP_X_REAL_IP="198.51.100.9")
-
-    assert behind_proxy["sameAddress"] is True
-    assert other["sameAddress"] is False
 
 
 def test_the_session_query_needs_a_signed_in_user():
@@ -670,11 +637,6 @@ def test_submit_checks_sign_in_without_the_middleware_too():
     [
         {"pss": sealed()},
         {"pss": sealed(), "email": sealed("b")},
-        {"pss": sealed(), "pinned": False},
-        {"pss": sealed(), "pinned": True, "lifetime": 0},
-        {"pss": sealed(), "lifetime": 60},
-        {"pss": sealed(), "lifetime": 86400},
-        {"pss": sealed(), "lifetime": 315360000},
         {"pss": sealed("A"), "email": sealed("F")},
         # The smallest there can be: the box of an empty value is its tag.
         {"pss": sealed(body=b"t" * 16)},
@@ -718,19 +680,12 @@ def test_a_payload_in_the_expected_form_is_accepted(payload):
         json.dumps({"pss": " " + sealed()}),
         json.dumps({"pss": sealed(), "email": ""}),
         json.dumps({"pss": sealed(), "email": "nimish@example.com"}),
-        json.dumps({"pss": sealed(), "pinned": "true"}),
-        json.dumps({"pss": sealed(), "pinned": 1}),
-        json.dumps({"pss": sealed(), "lifetime": 59}),
-        json.dumps({"pss": sealed(), "lifetime": 1}),
-        json.dumps({"pss": sealed(), "lifetime": -1}),
-        json.dumps({"pss": sealed(), "lifetime": 315360001}),
-        json.dumps({"pss": sealed(), "lifetime": 3600.0}),
-        json.dumps({"pss": sealed(), "lifetime": "3600"}),
-        json.dumps({"pss": sealed(), "lifetime": True}),
+        json.dumps({"pss": sealed(), "pinned": True}),
+        json.dumps({"pss": sealed(), "lifetime": 3600}),
         json.dumps({"pss": sealed(), "token": "pss_user:v1:abc"}),
         json.dumps({"pss": sealed(), "linkKey": "ab" * 32}),
         json.dumps({"pss": sealed(), "status": "complete"}),
-        '{"pss": "%s", "lifetime": NaN}' % sealed(),
+        '{"pss": "%s", "email": NaN}' % sealed(),
         "[" * 3000 + "]" * 3000,
     ],
 )
@@ -748,9 +703,7 @@ def test_an_optional_field_given_as_null_is_left_out():
     """What a page sends when it has no email to seal, as for a service
     account or an Agent."""
     session_id, poll_secret = _open()
-    payload = json.dumps(
-        {"pss": sealed(), "email": None, "pinned": None, "lifetime": None}
-    )
+    payload = json.dumps({"pss": sealed(), "email": None})
 
     assert _submit(session_id, payload).errors is None
 
@@ -795,12 +748,13 @@ def test_the_payload_is_written_out_again_before_it_is_kept():
     hidden in the spacing."""
     session_id, poll_secret = _open()
     first, last = sealed("1"), sealed("2")
-    payload = '\n{ "pss" : "%s",\t"pinned":true , "pss": "%s" }  ' % (first, last)
+    email = sealed("e")
+    payload = '\n{ "pss" : "%s",\t"email":"%s" , "pss": "%s" }  ' % (first, email, last)
 
     assert _submit(session_id, payload).errors is None
 
     _, stored = _poll(session_id, poll_secret)
-    assert stored == json.dumps({"pss": last, "pinned": True}, separators=(",", ":"))
+    assert stored == json.dumps({"pss": last, "email": email}, separators=(",", ":"))
 
 
 # ---------------------------------------------------------------------------

@@ -66,16 +66,11 @@ export function usePendingAgentRequests(): PendingAgentRequest[] {
         ? (requests ?? [])
             .filter(Boolean)
             .map(
-              (request: {
-                id: string
-                title?: string | null
-                kind?: string | null
-                agent?: { name?: string | null } | null
-              }) => ({
+              (request: { id: string; title: string; kind: string; agent: { name: string } }) => ({
                 id: request.id,
-                title: request.title ?? '',
-                kind: request.kind ?? '',
-                agentName: request.agent?.name ?? '',
+                title: request.title,
+                kind: request.kind,
+                agentName: request.agent.name,
               })
             )
         : [],

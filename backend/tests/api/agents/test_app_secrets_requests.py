@@ -21,13 +21,14 @@ from backend.graphene.agents.mutations import (
     UpdateAgentAppConnectionMutation,
 )
 
+from .agent_keys import new_agent_keys, sealed_secret
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     member,
     put_secret,
-    secrets_url,
     sse_app,
     token_client,
 )
@@ -140,18 +141,17 @@ def test_bad_requests_are_refused_at_filing(lab, action, status, code):
 
 
 @pytest.mark.django_db
-def test_an_app_without_sse_is_refused_with_a_message_to_pass_on(lab):
-    sse_app(lab, name="plain", environments=["Development"], sse=False)
-
-    error = refused(
-        _app_access(lab, appId=None, appName="plain", environments=["Development"]),
-        "sse_required",
+def test_an_app_without_sse_can_be_asked_for(lab):
+    plain, [environment] = sse_app(
+        lab, name="plain", environments=["Development"], sse=False
     )
 
-    assert error["message"] == (
-        "This app does not have server-side encryption enabled, which Agent "
-        "access needs. A member can enable it in the app's settings."
+    agent_request = filed(
+        _app_access(lab, appId=None, appName="plain", environments=["Development"])
     )
+
+    assert agent_request.action["appId"] == str(plain.id)
+    assert agent_request.action["environmentIds"] == [str(environment.id)]
 
 
 @pytest.mark.django_db
@@ -189,7 +189,7 @@ def test_approval_creates_a_connection_and_grants_it(lab):
     assert agent_request.applied_action["access"] == "read"
     assert agent_request.applied_action["accessRecord"]["grantedDurationSeconds"] == 1800
     assert agent_request.applied_action["accessRecord"]["requestedDurationSeconds"] == 3600
-    response = token_client(lab).get(secrets_url(lab.app, "Development"))
+    response = token_client(lab).get(agent_secrets_url(lab.app, "Development"))
     assert response.status_code == 200, response.content
 
 
@@ -279,8 +279,8 @@ def test_write_access_ends_with_its_own_duration_and_never_after_the_grant(lab):
     assert all(abs((end - grant.expires_at).total_seconds()) < 1 for end in ends)
     client = token_client(lab)
     created = client.post(
-        secrets_url(lab.app, "Staging"),
-        {"secrets": [{"key": "NEW", "value": "v"}]},
+        agent_secrets_url(lab.app, "Staging"),
+        {"secrets": [sealed_secret(lab.staging, "NEW", "v")]},
         format="json",
     )
     assert created.status_code == 200, created.content
@@ -437,10 +437,10 @@ def test_a_connection_with_other_rules_is_not_reused(lab, label, access):
     else:
         assert sorted(allow["class"] for allow in allows) == ["create", "delete", "update"]
     client = token_client(lab)
-    assert client.get(secrets_url(lab.app, "Development")).status_code == 200
+    assert client.get(agent_secrets_url(lab.app, "Development")).status_code == 200
     created = client.post(
-        secrets_url(lab.app, "Development"),
-        {"secrets": [{"key": "NEW", "value": "v"}]},
+        agent_secrets_url(lab.app, "Development"),
+        {"secrets": [sealed_secret(lab.dev, "NEW", "v")]},
         format="json",
     )
     assert created.status_code == (200 if access == "read_write" else 403), created.content
@@ -542,8 +542,8 @@ def test_an_allow_for_several_classes_adds_one_entry_each(lab):
     assert sorted(allow["class"] for allow in allows) == ["create", "delete", "update"]
     assert len({allow["expiresAt"] for allow in allows}) == 1
     created = token_client(lab).post(
-        secrets_url(lab.app, "Development"),
-        {"secrets": [{"key": "NEW", "value": "v"}]},
+        agent_secrets_url(lab.app, "Development"),
+        {"secrets": [sealed_secret(lab.dev, "NEW", "v")]},
         format="json",
     )
     assert created.status_code == 200, created.content
@@ -613,7 +613,7 @@ def test_renew_gives_back_an_expired_app_grant(lab):
 
     approve(lab, agent_request, lab.approver_info)
 
-    response = token_client(lab).get(secrets_url(lab.app, "Development"))
+    response = token_client(lab).get(agent_secrets_url(lab.app, "Development"))
     assert response.status_code == 200, response.content
 
 
@@ -699,16 +699,16 @@ def test_allowing_writes_outright_needs_secrets_write_permission(lab):
 
 
 @pytest.mark.django_db
-def test_create_refuses_non_sse_apps_and_foreign_environments(lab):
+def test_create_takes_any_app_and_refuses_foreign_environments(lab):
     plain, [plain_env] = sse_app(lab, name="plain", environments=["Development"], sse=False)
     other, [other_env] = sse_app(lab, name="other", environments=["Development"])
     owner = member(lab, "owner", managed_key="owner")
 
-    with pytest.raises(GraphQLError, match="server-side encryption"):
-        CreateAgentAppConnectionMutation.mutate(
-            None, info(owner), organisation_id=lab.organisation.id, name="x",
-            app_id=plain.id, environment_ids=[plain_env.id],
-        )
+    created = CreateAgentAppConnectionMutation.mutate(
+        None, info(owner), organisation_id=lab.organisation.id, name="plain",
+        app_id=plain.id, environment_ids=[plain_env.id],
+    ).connection
+    assert _ids(connection_environments(created)) == _ids([plain_env])
     with pytest.raises(GraphQLError, match="no environment"):
         CreateAgentAppConnectionMutation.mutate(
             None, info(owner), organisation_id=lab.organisation.id, name="x",
@@ -766,7 +766,7 @@ def test_adding_an_environment_needs_access_to_it(lab):
     assert grant.is_active
     put_secret(lab.staging, "K", "v")
     client = token_client(lab)
-    assert client.get(secrets_url(lab.app, "Staging")).status_code == 200
+    assert client.get(agent_secrets_url(lab.app, "Staging")).status_code == 200
     # Removing an environment needs no Secrets permission, only to see it.
     UpdateAgentAppConnectionMutation.mutate(
         None,
@@ -779,7 +779,7 @@ def test_adding_an_environment_needs_access_to_it(lab):
         connection_id=connection.id,
         environment_ids=[lab.dev.id],
     )
-    assert client.get(secrets_url(lab.app, "Staging")).status_code == 403
+    assert client.get(agent_secrets_url(lab.app, "Staging")).status_code == 403
 
 
 @pytest.mark.django_db
@@ -907,9 +907,9 @@ def test_ready_requests_from_refusals_can_be_filed_as_they_are(lab):
     tokens = token_client(lab)
     session = _session(lab)
 
-    missing = tokens.get(secrets_url(lab.app, "Development")).json()["request"]
+    missing = tokens.get(agent_secrets_url(lab.app, "Development")).json()["request"]
     ask_body = tokens.post(
-        secrets_url(lab.app, "Staging"),
+        agent_secrets_url(lab.app, "Staging"),
         {"secrets": [{"key": "K", "value": "v"}]},
         format="json",
     ).json()["request"]
@@ -1061,7 +1061,7 @@ def test_graphql_mutations_for_app_connections(lab):
     assert not AgentWorkflowGrant.objects.active().filter(workflow=lab.workflow).exists()
     from rest_framework import status
 
-    assert token_client(lab).get(secrets_url(lab.app, "Development")).status_code == status.HTTP_403_FORBIDDEN
+    assert token_client(lab).get(agent_secrets_url(lab.app, "Development")).status_code == status.HTTP_403_FORBIDDEN
 
 
 @pytest.mark.django_db
@@ -1121,7 +1121,7 @@ def test_secret_logs_name_the_agent(lab):
     put_secret(lab.dev, "K", "v")
     grant_app(lab, app_connection(lab, [lab.dev]))
     client = token_client(lab)
-    assert client.get(secrets_url(lab.app, "Development")).status_code == 200
+    assert client.get(agent_secrets_url(lab.app, "Development")).status_code == 200
 
     result = graphql(
         lab,
@@ -1160,4 +1160,5 @@ def test_devin_is_no_longer_a_harness(lab):
             organisation_id=lab.organisation.id,
             name="Devin",
             harness_type="devin",
+            **new_agent_keys(owner),
         )

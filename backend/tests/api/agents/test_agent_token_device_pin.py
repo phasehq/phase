@@ -35,11 +35,11 @@ PINNED = (
 MINT = """
 mutation Mint(
   $agentId: ID!, $workflowId: ID!, $name: String!, $expiresAt: String,
-  $pinSessionId: ID, $pinSessionKey: String
+  $pinSessionId: ID, $pinLinkKey: String
 ) {
   mintAgentToken(
     agentId: $agentId, workflowId: $workflowId, name: $name, expiresAt: $expiresAt,
-    pinSessionId: $pinSessionId, pinSessionKey: $pinSessionKey
+    pinSessionId: $pinSessionId, pinLinkKey: $pinLinkKey
   ) {
     minted {
       fullToken
@@ -142,7 +142,7 @@ def _mint(browser, runtime, query=MINT, **pin):
 
 
 def _pin(session_id, link_key=LINK_KEY):
-    return {"pinSessionId": session_id, "pinSessionKey": link_key}
+    return {"pinSessionId": session_id, "pinLinkKey": link_key}
 
 
 def _tokens(runtime):
@@ -214,11 +214,11 @@ def test_a_proof_made_for_a_personal_token_does_not_carry_to_an_agent_token(runt
 
 
 def test_a_pinned_agent_token_is_refused_on_the_secrets_api_without_a_proof(runtime, key):
-    """The public secrets endpoints take an Agent token too, through the same
-    check."""
+    """The end-to-end secrets endpoint takes an Agent token too, through the
+    same check."""
     _pin_token(runtime, key)
 
-    response = _get(runtime, path="/v1/secrets/?app_id=x&env=y")
+    response = _get(runtime, path="/secrets/?app_id=x&env=y")
 
     assert response.status_code == 401, response.content
     assert response["WWW-Authenticate"] == 'DPoP error="invalid_dpop_proof"'
@@ -298,7 +298,7 @@ def test_the_minted_pinned_token_then_needs_a_proof_from_that_device(runtime, br
 
 
 def test_minting_without_a_pin_is_as_before(runtime, browser, key):
-    for query, pin in ((MINT, {}), (MINT, {"pinSessionId": None, "pinSessionKey": None}), (MINT_AS_BEFORE, {})):
+    for query, pin in ((MINT, {}), (MINT, {"pinSessionId": None, "pinLinkKey": None}), (MINT_AS_BEFORE, {})):
         body = _mint(browser, runtime, query=query, **pin)
         assert "errors" not in body, body
         token = AgentToken.objects.get(id=body["data"]["mintAgentToken"]["minted"]["token"]["id"])
@@ -308,7 +308,7 @@ def test_minting_without_a_pin_is_as_before(runtime, browser, key):
     assert Device.objects.count() == 0
 
 
-@pytest.mark.parametrize("pin", [{"pinSessionId": "x" * 22}, {"pinSessionKey": LINK_KEY}])
+@pytest.mark.parametrize("pin", [{"pinSessionId": "x" * 22}, {"pinLinkKey": LINK_KEY}])
 def test_one_pin_argument_without_the_other_mints_nothing(runtime, browser, pin):
     body = _mint(browser, runtime, **pin)
 

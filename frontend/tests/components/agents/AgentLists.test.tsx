@@ -2,7 +2,7 @@ import React, { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useQuery } from '@apollo/client'
 import AgentsPage from '@/app/[team]/agents/all/page'
-import { SiClaude, SiCursor, SiOpenCode } from '@/components/agents/AgentBrandIcons'
+import { SiClaude, SiOpenCode } from '@/components/agents/AgentBrandIcons'
 import { AgentTime } from '@/components/agents/AgentUI'
 
 jest.mock('@/graphql/queries/agents/getAgents.gql', () => ({
@@ -175,7 +175,6 @@ describe('Agent lists', () => {
   // Unsized marks would stretch to fill their container, like Overview card tiles.
   test.each([
     ['Claude', SiClaude],
-    ['Cursor', SiCursor],
     ['OpenCode', SiOpenCode],
   ])('sizes the %s mark at 1em like react-icons marks', async (_, Mark) => {
     await render(<Mark className="text-base" />)

@@ -37,7 +37,6 @@ from backend.graphene.agents.mutations import (
     GrantAgentWorkflowMutation,
     RevokeAgentWorkflowGrantMutation,
     SetAgentConnectionPolicyMutation,
-    UpdateAgentSettingsMutation,
 )
 
 from .custom_connections import (
@@ -238,7 +237,7 @@ def test_a_value_is_never_released_for_an_expired_grant(space):
     )
     with pytest.raises(CredentialResolutionError):
         resolve_custom_connection(
-            caller, space.grant, load_definition(space.connection.config), sealed=True
+            caller, space.grant, load_definition(space.connection.config)
         )
 
 
@@ -926,13 +925,7 @@ query Settings($organisationId: ID!) {
 """
 
 
-def _update_settings(space, member_info=None, **changes):
-    return UpdateAgentSettingsMutation.mutate(
-        None, member_info or space.info, organisation_id=space.organisation.id, **changes
-    ).settings
-
-
-def test_the_settings_have_defaults_until_a_member_changes_them(space):
+def test_the_settings_have_defaults_until_some_are_stored(space):
     result = graphql(space, _SETTINGS_QUERY, organisationId=str(space.organisation.id))
 
     assert result.errors is None, result.errors
@@ -944,51 +937,19 @@ def test_the_settings_have_defaults_until_a_member_changes_them(space):
         "updatedAt": None,
         "updatedBy": None,
     }
-    assert not AgentOrganisationSettings.objects.exists()
 
-    settings = _update_settings(
-        space, max_request_duration_seconds=7200, default_request_duration_seconds=600
+    AgentOrganisationSettings.objects.create(
+        organisation=space.organisation,
+        max_request_duration_seconds=7200,
+        default_request_duration_seconds=600,
     )
 
-    assert (settings.max_request_duration_seconds, settings.default_request_duration_seconds) == (7200, 600)
-    changed = graphql(space, _SETTINGS_QUERY, organisationId=str(space.organisation.id)).data[
-        "agentSettings"
-    ]
-    assert changed["maxRequestDurationSeconds"] == 7200
-    assert changed["updatedBy"] == {"id": str(space.member.id)}
-    audit = AuditEvent.objects.get(resource_type=AuditEvent.ORGANISATION)
-    assert audit.resource_metadata["max_request_duration_seconds"] == 7200
-    assert audit.resource_metadata["previous"]["max_request_duration_seconds"] == 86400
+    stored = graphql(space, _SETTINGS_QUERY, organisationId=str(space.organisation.id))
+    assert stored.data["agentSettings"]["maxRequestDurationSeconds"] == 7200
+    assert stored.data["agentSettings"]["defaultRequestDurationSeconds"] == 600
 
 
-@pytest.mark.parametrize(
-    "changes,message",
-    [
-        ({"max_request_duration_seconds": 299}, "between 300 and 2592000"),
-        ({"max_request_duration_seconds": 2592001}, "between 300 and 2592000"),
-        ({"default_request_duration_seconds": 299}, "between 300 and 2592000"),
-        ({"default_request_duration_seconds": 86401}, "must not exceed the maximum"),
-        ({"max_request_duration_seconds": 3599}, "must not exceed the maximum"),
-    ],
-)
-def test_the_settings_stay_within_their_bounds(space, changes, message):
-    with pytest.raises(GraphQLError, match=message):
-        _update_settings(space, **changes)
-
-    assert not AgentOrganisationSettings.objects.exists()
-
-
-def test_the_bounds_themselves_are_allowed(space):
-    settings = _update_settings(
-        space, max_request_duration_seconds=2592000, default_request_duration_seconds=300
-    )
-
-    assert settings.max_request_duration_seconds == 2592000
-    assert _update_settings(space, default_request_duration_seconds=2592000)
-    assert _update_settings(space).default_request_duration_seconds == 2592000
-
-
-def test_changing_the_settings_takes_the_permission_to_resolve_requests(space):
+def test_reading_the_settings_takes_the_permission_to_read_requests(space):
     filer = add_member(
         space.organisation,
         "filer",
@@ -1000,8 +961,6 @@ def test_changing_the_settings_takes_the_permission_to_resolve_requests(space):
     )
     blind = add_member(space.organisation, "blind", permissions={"Agents": ACTIONS})
 
-    with pytest.raises(GraphQLError, match="update AgentRequests"):
-        _update_settings(space, info(filer), max_request_duration_seconds=7200)
     readable = graphql(space, _SETTINGS_QUERY, filer, organisationId=str(space.organisation.id))
     hidden = graphql(space, _SETTINGS_QUERY, blind, organisationId=str(space.organisation.id))
 
@@ -1014,7 +973,7 @@ def test_changing_the_settings_takes_the_permission_to_resolve_requests(space):
 
 _SURFACE = """
 mutation Surface(
-  $organisationId: ID!, $workflowId: ID!, $connectionId: ID!, $policy: GenericScalar,
+  $workflowId: ID!, $connectionId: ID!, $policy: GenericScalar,
   $expiresAt: String, $markdown: String!
 ) {
   grantAgentWorkflow(
@@ -1026,10 +985,6 @@ mutation Surface(
   setAgentWorkflowContext(workflowId: $workflowId, markdown: $markdown) {
     workflow { contextMarkdown contextUpdatedBy { id } }
   }
-  updateAgentSettings(
-    organisationId: $organisationId, maxRequestDurationSeconds: 7200,
-    defaultRequestDurationSeconds: 900
-  ) { settings { maxRequestDurationSeconds defaultRequestDurationSeconds updatedBy { id } } }
 }
 """
 _POLICY_MUTATION = """
@@ -1062,7 +1017,6 @@ def test_the_additions_are_reachable_through_the_schema(space):
     result = graphql(
         space,
         _SURFACE,
-        organisationId=str(space.organisation.id),
         workflowId=str(space.workflow.id),
         connectionId=str(space.connection.id),
         policy=BLOCK_DELETES,
@@ -1084,11 +1038,6 @@ def test_the_additions_are_reachable_through_the_schema(space):
     assert result.data["setAgentWorkflowContext"]["workflow"] == {
         "contextMarkdown": "Notes.",
         "contextUpdatedBy": {"id": str(space.member.id)},
-    }
-    assert result.data["updateAgentSettings"]["settings"] == {
-        "maxRequestDurationSeconds": 7200,
-        "defaultRequestDurationSeconds": 900,
-        "updatedBy": {"id": str(space.member.id)},
     }
 
     cleared = graphql(

@@ -159,5 +159,5 @@ def test_agent_api_rejects_token_when_creators_workflow_access_is_revoked():
         token.created_by,
         token.workflow,
         "create",
-        resource="AgentSessions",
+        resource="AgentRuntime",
     )

@@ -27,7 +27,8 @@ from api.utils.agents import (
     mint_agent_token,
 )
 from api.utils.crypto import decrypt_raw, ed25519_pk_to_kx, xor_bytes
-from api.utils.rest import get_agent_token, token_is_expired_or_deleted
+from api.utils.rest import get_agent_token, get_live_token
+from tests.api.agents.agent_keys import server_held_keys
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def developer_role(organisation):
             "agent_permissions": {
                 "AgentWorkflows": ["create", "read", "update", "delete"],
                 "AgentTokens": ["create", "read", "delete"],
-                "AgentSessions": ["create", "read", "delete"],
+                "AgentRuntime": ["create"],
             }
         },
     )
@@ -127,6 +128,7 @@ def test_agent_creation_assigns_creator_to_default_workflow(organisation, member
         name="Coder",
         harness_type=Agent.CLAUDE_CODE,
         created_by=member,
+        **server_held_keys(),
     )
 
     membership = AgentMembership.objects.get(agent=agent, member=member)
@@ -158,7 +160,7 @@ def test_agent_creation_assigns_creator_to_default_workflow(organisation, member
     assert get_agent_token(f"Bearer {bearer}") == token
     assert get_agent_token(f"Bearer Agent {token.token}") is None
     # Only the Agent authentication path accepts Agent tokens.
-    assert token_is_expired_or_deleted(f"Bearer {bearer}") is True
+    assert get_live_token(f"Bearer {bearer}") is None
 
 
 def _agent_kx_private_key(token, full_token):
@@ -177,6 +179,7 @@ def test_agent_tokens_carry_shares_of_one_key_per_agent(organisation, member):
         name="Keyed",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     second_workflow = create_agent_workflow(
         agent=agent, name="Second", created_by=member
@@ -186,6 +189,7 @@ def test_agent_tokens_carry_shares_of_one_key_per_agent(organisation, member):
         name="Other",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
 
     minted = [
@@ -221,12 +225,14 @@ def test_mint_refuses_a_keyring_that_is_not_the_agents(organisation, member):
         name="Swapped",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     other_agent, _ = create_agent_with_default_workflow(
         organisation=organisation,
         name="Donor",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     agent.server_wrapped_keyring = other_agent.server_wrapped_keyring
     agent.save(update_fields=["server_wrapped_keyring"])
@@ -245,13 +251,13 @@ def test_deleting_an_agent_wipes_its_keyring(organisation, member):
         name="Deleted",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
 
     agent.delete()
     agent.refresh_from_db()
 
     assert agent.server_wrapped_keyring is None
-    assert agent.server_wrapped_recovery is None
 
 
 @pytest.mark.django_db
@@ -274,6 +280,7 @@ def test_retiring_a_token_clears_its_key_share(
         name="Retired share",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     token, full_token, _ = mint_agent_token(
         agent=agent, workflow=workflow, name="retired", created_by=member
@@ -284,6 +291,7 @@ def test_retiring_a_token_clears_its_key_share(
         name="Kept share",
         harness_type=Agent.OTHER,
         created_by=other_member,
+        **server_held_keys(),
     )
     other_token, _, _ = mint_agent_token(
         agent=other_agent,
@@ -325,6 +333,7 @@ def test_access_requires_rbac_and_exact_membership(
         name="Membership-scoped Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     outsider = _create_member(organisation, developer_role, "outsider")
 
@@ -349,7 +358,7 @@ def test_access_requires_rbac_and_exact_membership(
         outsider,
         workflow,
         "create",
-        resource="AgentSessions",
+        resource="AgentRuntime",
     ) is True
 
     developer_role.permissions = {
@@ -379,6 +388,7 @@ def test_owner_has_implicit_access_without_membership(organisation):
         name="Owner Agent",
         harness_type=Agent.OTHER,
         created_by=owner,
+        **server_held_keys(),
     )
 
     assert AgentMembership.objects.filter(agent=agent).exists() is False
@@ -397,6 +407,7 @@ def test_workflow_creation_assigns_creator_only(
         name="Multi-workflow Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     outsider = _create_member(organisation, developer_role, "workflow-outsider")
     AgentMembership.objects.create(
@@ -435,6 +446,7 @@ def test_membership_validation_rejects_cross_boundary_assignments(
         name="Boundary Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
 
     with pytest.raises(ValidationError, match="organisation boundary"):
@@ -465,6 +477,7 @@ def test_removing_agent_membership_retires_the_members_tokens(organisation, memb
         name="Revocable Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     token, _, _ = mint_agent_token(
         agent=agent,
@@ -496,6 +509,7 @@ def test_deleting_org_member_retires_all_agent_access(organisation, member):
         name="Member retirement Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     token, _, _ = mint_agent_token(
         agent=agent,
@@ -549,6 +563,7 @@ def test_removing_a_member_moves_the_generation_of_only_the_workflows_they_reach
         name="Reach Agent",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     minted_on, untouched = (
         AgentWorkflow.objects.create(organisation=organisation, agent=agent, name=name)
@@ -565,15 +580,20 @@ def test_removing_a_member_moves_the_generation_of_only_the_workflows_they_reach
             for workflow in (assigned, minted_on, untouched)
         ]
 
+    def moved(before):
+        return [after > earlier for after, earlier in zip(generations(), before)]
+
     bystander.delete()
     assert generations() == [1, 1, 1]
 
+    before = generations()
     OrganisationMember.objects.get(id=member.id).delete()
-    assert generations() == [2, 2, 1]
+    assert moved(before) == [True, True, False]
 
     # Global access reaches every Workflow without a row to say so.
+    before = generations()
     admin.delete()
-    assert generations() == [3, 3, 2]
+    assert moved(before) == [True, True, True]
 
 
 @pytest.mark.django_db
@@ -607,12 +627,14 @@ def test_token_cannot_cross_workflow_agent_boundary(organisation, member):
         name="First",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
     second_agent, _ = create_agent_with_default_workflow(
         organisation=organisation,
         name="Second",
         harness_type=Agent.OTHER,
         created_by=member,
+        **server_held_keys(),
     )
 
     token = AgentToken(

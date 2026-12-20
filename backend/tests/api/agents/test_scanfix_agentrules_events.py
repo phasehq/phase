@@ -13,11 +13,11 @@ from django.utils import timezone
 from api.models import AgentEvent, AgentWorkflow
 
 from .app_secrets import (
+    agent_secrets_url,
     app_connection,
     grant_app,
     lab,  # noqa: F401
     refusal,
-    secrets_url,
     token_client,
 )
 from .custom_connections import fetch_config, graphql, member_client, post_events
@@ -166,7 +166,7 @@ def test_future_dated_events_never_hide_a_newer_console_event_from_the_newest_pa
     # time, after the reports above arrived.
     grant_app(reporting, app_connection(reporting, [reporting.dev]))
     asked = token_client(reporting).post(
-        secrets_url(reporting.app, "development"),
+        agent_secrets_url(reporting.app, "development"),
         {"secrets": [{"key": "DB_PASSWORD", "value": "dev-password-value"}]},
         format="json",
     )

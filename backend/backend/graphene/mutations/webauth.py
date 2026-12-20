@@ -9,12 +9,12 @@ from backend.graphene.queries.webauth import (
 )
 
 
-def session_for_pin(pin_session_id, pin_session_key):
+def session_for_pin(pin_session_id, pin_link_key):
     """The pending login request a new token is to be pinned to, or None when
     the caller asked for no pin. Raises when a pin was asked for and cannot be
     made, so that no token is created."""
     try:
-        return webauth.session_for_pin(pin_session_id, pin_session_key)
+        return webauth.session_for_pin(pin_session_id, pin_link_key)
     except webauth.WebAuthError as error:
         raise _as_graphql_error(error)
     except Exception as error:

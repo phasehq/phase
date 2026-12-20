@@ -108,11 +108,9 @@ def test_registry_capabilities_summarise_the_packaged_definitions():
     # Closed vocabularies, fixed by the loader rather than by the definitions.
     assert payload["capabilities"]["environmentBindingActions"] == ["set", "unset"]
     assert payload["capabilities"]["environmentBindingSources"] == [
-        "ca",
         "connection_config",
         "decoy",
         "identifier",
-        "proxy",
         "runtime",
     ]
     assert payload["capabilities"]["clientMatcherKinds"] == [
@@ -131,7 +129,6 @@ def test_loader_supplies_the_fields_definitions_no_longer_author():
 
     aws = REGISTRY.get_service("aws")
 
-    assert (aws["proxy_only"], aws["on_refresh"]) == (False, "none")
     assert all(
         binding["system_managed"] is True and isinstance(binding["sensitive"], bool)
         for binding in aws["environment_bindings"]
@@ -144,12 +141,8 @@ def test_loader_supplies_the_fields_definitions_no_longer_author():
     ("mutation", "message"),
     [
         (
-            lambda document: document.update({"proxy_only": "yes"}),
-            "proxy_only: expected a boolean",
-        ),
-        (
-            lambda document: document.update({"on_refresh": "always"}),
-            "on_refresh: expected 'none' or 'synthetic_ok'",
+            lambda document: document.update({"proxy_only": False}),
+            "unknown field",
         ),
         (
             lambda document: document.update({"credential_host_field": "region"}),
@@ -279,11 +272,11 @@ def test_connectable_services_declare_coherent_routing_and_delivery():
     aws = REGISTRY.get_service("aws")
     postgres = REGISTRY.get_service("postgres")
 
-    assert (aws["provider"], aws["proxy_only"]) == ("aws", False)
-    assert (postgres["provider"], postgres["proxy_only"]) == ("postgres", False)
+    assert aws["provider"] == "aws"
+    assert postgres["provider"] == "postgres"
     assert aws["host_rules_mode"] == "optional_override"
     assert postgres["host_rules_mode"] == "required_endpoint"
-    assert postgres["fields"]["password"]["delivery"] == "decoy"
+    assert postgres["fields"]["password"] == {"class": "secret"}
     assert set(postgres["decoy_format"]) == {"password"}
     assert postgres["credential_providers"] == ["postgres"]
     postgres_environment = {
@@ -604,20 +597,6 @@ def test_load_rejects_weak_decoy_formats(tmp_path):
     )
 
     with pytest.raises(ConfigRegistryError, match="at least 128 bits"):
-        ConfigRegistry.load(root)
-
-
-def test_load_rejects_session_capability_as_connection_secret_delivery(tmp_path):
-    root = _copied_registry(tmp_path)
-    _rewrite(
-        root,
-        "postgres.json",
-        lambda document: document["fields"]["password"].update(
-            {"delivery": "session_capability"}
-        ),
-    )
-
-    with pytest.raises(ConfigRegistryError, match="delivery: invalid for secret field"):
         ConfigRegistry.load(root)
 
 

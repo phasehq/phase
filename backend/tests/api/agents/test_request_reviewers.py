@@ -29,6 +29,7 @@ from api.utils.agent_request_reviewers import MAX_REVIEWERS, can_approve
 from api.utils.agents import create_agent_with_default_workflow
 from backend.graphene.agents.mutations import SetAgentRequestReviewersMutation
 
+from .agent_keys import server_held_keys
 from .app_secrets import app_connection, lab, member  # noqa: F401
 from .custom_connections import (
     add_member,
@@ -463,6 +464,7 @@ def test_your_requests_are_on_your_workflows_your_agents_and_asked_of_you(lab):
         name="Owner's Agent",
         harness_type=Agent.OTHER,
         created_by=owner,
+        **server_held_keys(),
     )
     on_owners = filed(_ask_for_app(lab, _session(lab, owners_workflow, owner)))
     admin = _managed(lab, "admin", "admin")

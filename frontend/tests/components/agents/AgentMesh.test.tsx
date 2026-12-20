@@ -19,11 +19,19 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
   MintAgentTokenDialog: ({
     workflows,
     harnessType,
+    wrappedKeyring,
+    serverSideKeyManagementEnabled,
   }: {
     workflows: Array<{ id: string }>
     harnessType?: string
+    wrappedKeyring?: string | null
+    serverSideKeyManagementEnabled?: boolean | null
   }) => (
-    <button type="button">
+    <button
+      type="button"
+      data-key={wrappedKeyring}
+      data-server-keys={String(serverSideKeyManagementEnabled)}
+    >
       stub-mint-token:{workflows[0]?.id}:{harnessType}
     </button>
   ),
@@ -48,7 +56,10 @@ const model = buildMeshModel({
       harnessType: 'CODEX',
       status: 'ACTIVE',
       lastSeenAt: null,
+      identityKey: null,
       canMintToken: true,
+      wrappedKeyring: 'ph:v1:my-copy',
+      serverSideKeyManagementEnabled: false,
     },
   ],
   workflows: [
@@ -162,6 +173,7 @@ describe('AgentMesh', () => {
             harnessType: 'CLAUDE_CODE',
             status: 'ACTIVE',
             lastSeenAt: null,
+            identityKey: null,
             canMintToken: true,
           },
         ],
@@ -239,6 +251,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: true,
     })
     await renderMesh(
@@ -292,6 +305,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: true,
     })
     const expiring = (expiresAt: string | null) =>
@@ -377,6 +391,7 @@ describe('AgentMesh', () => {
       name,
       harnessType: 'CODEX',
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: false,
     })
     const connection = (id: string) => ({ id, name: id, serviceType: 'aws' })
@@ -447,6 +462,7 @@ describe('AgentMesh', () => {
       name: id,
       harnessType,
       status: 'ACTIVE',
+      identityKey: null,
       canMintToken: false,
     })
     const grant = (id: string, serviceType: string) => ({
@@ -656,15 +672,15 @@ describe('AgentMesh', () => {
               agentInput('claude', 'CLAUDE_CODE'),
               agentInput('codex', 'CODEX'),
               agentInput('second-codex', 'CODEX'),
-              agentInput('cursor', 'CURSOR'),
               agentInput('opencode', 'OPENCODE'),
+              agentInput('other', 'OTHER'),
             ],
             workflows: [
               workflow('claude', 'aws', 'aws'),
               workflow('codex', 'orders', 'postgres'),
               workflow('second-codex', 'aws', 'aws'),
-              workflow('cursor', 'aws', 'aws'),
               workflow('opencode', 'aws', 'aws'),
+              workflow('other', 'aws', 'aws'),
             ],
           })
         )
@@ -676,7 +692,7 @@ describe('AgentMesh', () => {
         // Every label it can show is laid out invisibly, so choosing never resizes the trigger.
         expect(
           Array.from(trigger.querySelectorAll('.invisible')).map((label) => label.textContent)
-        ).toEqual(['Harness', 'Claude Code+3', 'Codex+3', 'Grok Build+3', 'OpenCode+3'])
+        ).toEqual(['Harness', 'Claude Code+3', 'Codex+3', 'OpenCode+3', 'Other+3'])
         expect(rows('Harness')).toHaveLength(0)
 
         await act(async () => trigger.click())
@@ -684,8 +700,8 @@ describe('AgentMesh', () => {
         expect(rows('Harness').map((row) => row.textContent)).toEqual([
           'Claude Code1',
           'Codex2',
-          'Grok Build1',
           'OpenCode1',
+          'Other1',
         ])
         expect(reset()!.disabled).toBe(true)
 
@@ -728,6 +744,7 @@ describe('AgentMesh', () => {
             name: 'Deploy bot',
             harnessType: 'CODEX',
             status: 'ACTIVE',
+            identityKey: null,
             canMintToken: false,
           },
         ],
@@ -855,5 +872,15 @@ describe('AgentMesh', () => {
     expect(container.textContent).not.toContain('stub-create-agent')
     expect(container.textContent).not.toContain('stub-create-connection')
     expect(container.textContent).toContain('stub-mint-token:workflow-1:CODEX')
+  })
+
+  test("a card's token dialog is given the member's copy of the Agent's key", async () => {
+    await renderMesh()
+
+    const mint = Array.from(container.querySelectorAll('button')).find((element) =>
+      element.textContent?.startsWith('stub-mint-token')
+    )!
+    expect(mint.dataset.key).toBe('ph:v1:my-copy')
+    expect(mint.dataset.serverKeys).toBe('false')
   })
 })

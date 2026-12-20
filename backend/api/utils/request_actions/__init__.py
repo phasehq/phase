@@ -18,7 +18,6 @@ CREDENTIAL_TEXT = re.compile(
     r"(?:pss_(?:agent|user|service):v[0-9]+:[A-Za-z0-9:]+|"
     # An Agent token as it is sent in an Authorization header.
     r"\bAgent [0-9a-f]{64}\b|"
-    r"psx_sess_[A-Za-z0-9_-]+|"
     r"AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|"
     r"xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|"

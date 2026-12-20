@@ -303,7 +303,7 @@ class TestGetRoleEffectivePolicy:
             {
                 "permissions": {"Members": ["read"]},
                 "app_permissions": {"Secrets": ["read", "update"]},
-                "agent_permissions": {"AgentSessions": ["read"]},
+                "agent_permissions": {"AgentRuntime": ["create"]},
             }
         )
         org_perms, app_perms, agent_perms, global_access = get_role_effective_policy(
@@ -312,7 +312,7 @@ class TestGetRoleEffectivePolicy:
 
         assert org_perms == {"Members": ["read"]}
         assert app_perms == {"Secrets": ["read", "update"]}
-        assert agent_perms == {"AgentSessions": ["read"]}
+        assert agent_perms == {"AgentRuntime": ["create"]}
         assert global_access is False
 
     def test_custom_role_stored_global_access_is_inert(self):

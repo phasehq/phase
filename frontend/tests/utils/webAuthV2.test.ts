@@ -11,7 +11,6 @@ import {
   WEBAUTH_TOKEN_KINDS,
   accountInitPathFor,
   buildWebAuthPayload,
-  canPinToken,
   chooseWebAuthExpiry,
   defaultWebAuthOrganisation,
   describeLifetime,
@@ -32,7 +31,6 @@ import {
   sealForLogin,
   serviceAccountTokenRoute,
   shouldSaveWebAuthExpiry,
-  summariseWebAuthExpiry,
   verificationCode,
   webAuthDeviceFacts,
   webAuthDeviceFlags,
@@ -469,11 +467,6 @@ describe('sign in as', () => {
     expect(initialTokenKind('service-account')).toBe('personal')
     expect(initialTokenKind('AGENT')).toBe('personal')
   })
-
-  test('the pin box shows when the CLI has a device key, whatever is signed in as', () => {
-    expect(canPinToken(true)).toBe(true)
-    expect(canPinToken(false)).toBe(false)
-  })
 })
 
 describe('serviceAccountTokenRoute', () => {
@@ -702,55 +695,37 @@ describe('the resulting date', () => {
     expect(formatWebAuthExpiryDate(at(11, 13), today)).toBe('Dec 13th, 1:54 PM')
     expect(formatWebAuthExpiryDate(at(0, 3, 2027), today)).toBe('Jan 3rd, 2027, 1:54 PM')
     expect(describeWebAuthExpiry(0, now)).toBe('Never expires')
-    // The summary after approving says the same
-    expect(summariseWebAuthExpiry(7 * DAY, now)).toBe(describeWebAuthExpiry(7 * DAY, now))
   })
 })
 
 describe('buildWebAuthPayload', () => {
   const sealed = (tail = 'AAAA') => `ph:xw1:${tail}`
 
-  test('holds the sealed token, the sealed email, the pin and the lifetime', () => {
-    const wrapped = buildWebAuthPayload({
-      pss: sealed('cHNz'),
-      email: sealed('ZW1haWw='),
-      pinned: true,
-      lifetime: 2592000,
-    })
-    expect(JSON.parse(wrapped)).toEqual({
-      pss: sealed('cHNz'),
-      email: sealed('ZW1haWw='),
-      pinned: true,
-      lifetime: 2592000,
-    })
+  test('holds the sealed token and the sealed email', () => {
+    const wrapped = buildWebAuthPayload({ pss: sealed('cHNz'), email: sealed('ZW1haWw=') })
+    expect(JSON.parse(wrapped)).toEqual({ pss: sealed('cHNz'), email: sealed('ZW1haWw=') })
   })
 
   test('leaves the email out for a service account or an Agent', () => {
-    const parsed = JSON.parse(buildWebAuthPayload({ pss: sealed(), pinned: false, lifetime: 0 }))
-    expect(Object.keys(parsed)).toEqual(['pss', 'pinned', 'lifetime'])
-    expect(parsed.pinned).toBe(false)
-    expect(parsed.lifetime).toBe(0)
+    const parsed = JSON.parse(buildWebAuthPayload({ pss: sealed() }))
+    expect(Object.keys(parsed)).toEqual(['pss'])
   })
 
   test('carries nothing else', () => {
     const wrapped = buildWebAuthPayload({
       pss: sealed(),
-      pinned: false,
+      pinned: true,
       lifetime: 86400,
       token: 'pss_user:v1:plain',
     } as Parameters<typeof buildWebAuthPayload>[0])
-    expect(Object.keys(JSON.parse(wrapped)).sort()).toEqual(['lifetime', 'pinned', 'pss'])
+    expect(Object.keys(JSON.parse(wrapped))).toEqual(['pss'])
     expect(wrapped).not.toContain('pss_user')
   })
 
   test('refuses a token or an email that is not sealed', () => {
-    expect(() =>
-      buildWebAuthPayload({ pss: 'pss_user:v1:abc', pinned: false, lifetime: 0 })
-    ).toThrow()
-    expect(() =>
-      buildWebAuthPayload({ pss: sealed(), email: 'me@example.com', pinned: false, lifetime: 0 })
-    ).toThrow()
-    expect(() => buildWebAuthPayload({ pss: '', pinned: false, lifetime: 0 })).toThrow()
+    expect(() => buildWebAuthPayload({ pss: 'pss_user:v1:abc' })).toThrow()
+    expect(() => buildWebAuthPayload({ pss: sealed(), email: 'me@example.com' })).toThrow()
+    expect(() => buildWebAuthPayload({ pss: '' })).toThrow()
   })
 
   test('refuses a value sealed the way the login before this one sealed', async () => {
@@ -758,21 +733,12 @@ describe('buildWebAuthPayload', () => {
     const earlier = _sodium.to_hex(_sodium.crypto_kx_keypair().publicKey)
     const sealedTheEarlierWay = await encryptAsymmetric('pss_user:v1:abc', earlier)
     expect(sealedTheEarlierWay.startsWith('ph:v1:')).toBe(true)
-    expect(() =>
-      buildWebAuthPayload({ pss: sealedTheEarlierWay, pinned: false, lifetime: 0 })
-    ).toThrow()
-  })
-
-  test('refuses a lifetime the backend would refuse', () => {
-    for (const lifetime of [59, -1, 1.5, WEBAUTH_MAX_LIFETIME + 1, NaN])
-      expect(() => buildWebAuthPayload({ pss: sealed(), pinned: false, lifetime })).toThrow()
+    expect(() => buildWebAuthPayload({ pss: sealedTheEarlierWay })).toThrow()
   })
 
   test('refuses a payload over the size the backend accepts', () => {
     expect(WEBAUTH_PAYLOAD_MAX_BYTES).toBe(8192)
-    expect(() =>
-      buildWebAuthPayload({ pss: sealed('A'.repeat(9000)), pinned: false, lifetime: 0 })
-    ).toThrow()
+    expect(() => buildWebAuthPayload({ pss: sealed('A'.repeat(9000)) })).toThrow()
   })
 
   test('accepts what the sealing helper makes, and the CLI can open it', async () => {
@@ -784,8 +750,6 @@ describe('buildWebAuthPayload', () => {
     const wrapped = buildWebAuthPayload({
       pss: await sealForLogin(token, cli.publicKey, link, 'pss'),
       email: await sealForLogin(`${'n'.repeat(242)}@example.com`, cli.publicKey, link, 'email'),
-      pinned: true,
-      lifetime: 86400,
     })
     expect(wrapped.length).toBeLessThan(WEBAUTH_PAYLOAD_MAX_BYTES)
     expect(wrapped).not.toContain(token)
