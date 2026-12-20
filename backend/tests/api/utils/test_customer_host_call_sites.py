@@ -576,7 +576,7 @@ def test_litellm_failure_keeps_the_status_but_not_the_body(cloud):
     assert error.value.raw["status"] == 401
     assert "body" not in error.value.raw
     assert error.value.user_message == (
-        "Provider authentication failed. Update the root credentials and resume rotation."
+        "Provider authentication failed. Update the service credentials and resume rotation."
     )
 
 

@@ -208,7 +208,7 @@ def request(
         user_message = (
             f"Provider authentication failed: {provider_msg}"
             if provider_msg
-            else "Provider authentication failed. Update the root credentials and resume rotation."
+            else "Provider authentication failed. Update the service credentials and resume rotation."
         )
         raise ProviderAuthError(
             f"{response.status_code} from {method} {url}: {body_excerpt}",

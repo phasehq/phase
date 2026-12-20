@@ -380,7 +380,7 @@ def other_account(account: str, current: str) -> ProviderConfigError:
     return ProviderConfigError(
         f"Credential belongs to AWS account {account}, root credentials are for {current}",
         user_message=(
-            f"This was made in AWS account {account}, but the root credentials are "
+            f"This was made in AWS account {account}, but the service credentials are "
             f"now for account {current}. Switch back to credentials for {account}, "
             "or remove it in AWS."
         ),

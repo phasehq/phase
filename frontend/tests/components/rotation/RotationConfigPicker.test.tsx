@@ -59,12 +59,12 @@ const renderPicker = (props: Partial<React.ComponentProps<typeof RotationResourc
   return onChange
 }
 
-it('asks for root credentials before loading options', () => {
+it('asks for service credentials before loading options', () => {
   mockUseQuery.mockReturnValue({ data: undefined, loading: false, error: undefined })
 
   renderPicker({ credentialId: null })
 
-  expect(container.textContent).toContain('Pick root credentials in the previous step')
+  expect(container.textContent).toContain('Pick service credentials in the previous step')
   expect(mockUseQuery.mock.calls[0][1].skip).toBe(true)
 })
 

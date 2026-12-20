@@ -278,7 +278,7 @@ export const RotationResourcePicker = ({
       <FieldLabel field={field} helpLink={helpLink} />
       {!credentialId ? (
         <div className="text-2xs text-neutral-500">
-          Pick root credentials in the previous step to load options.
+          Pick service credentials in the previous step to load options.
         </div>
       ) : error ? (
         <div className="space-y-1">

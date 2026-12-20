@@ -113,7 +113,7 @@ export const EditRotatingSecretDialog = forwardRef<
       return
     }
     if (!credential) {
-      toast.error('Select root credentials')
+      toast.error('Select service credentials')
       return
     }
 
@@ -155,9 +155,6 @@ export const EditRotatingSecretDialog = forwardRef<
         />
 
         <div>
-          <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-            Root credentials
-          </div>
           <div className="text-2xs text-neutral-500 mb-2">
             Provider-specific settings (project, scopes, etc.) can&apos;t be changed. Delete and
             recreate the rotating secret to update them.

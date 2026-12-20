@@ -288,7 +288,7 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         raise ProviderConfigError(
             "Rotating secret has no root credentials",
             user_message=(
-                "Root credentials are missing. Reattach a provider credential "
+                "Service credentials are missing. Reattach a provider credential "
                 "in the rotating-secret config and resume rotation."
             ),
         )

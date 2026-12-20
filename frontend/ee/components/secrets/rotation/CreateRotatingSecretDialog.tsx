@@ -190,7 +190,7 @@ export const CreateRotatingSecretDialog = forwardRef<
 
   const handleImportTemplate = async () => {
     if (!provider || !credential) {
-      toast.error('Select a provider and root credentials first')
+      toast.error('Select a provider and service credentials first')
       return
     }
     if (!templateRef.trim()) {
@@ -311,8 +311,8 @@ export const CreateRotatingSecretDialog = forwardRef<
         index: 0,
         name: 'Provider',
         icon: <FaCogs />,
-        title: 'Provider & root credentials',
-        description: 'Select a provider and the root credentials to use for minting',
+        title: 'Provider & service credentials',
+        description: 'Select a provider and the service credentials Phase uses with it',
       },
       {
         index: 1,
@@ -603,11 +603,8 @@ export const CreateRotatingSecretDialog = forwardRef<
               {step === 0 && (
                 <div className="space-y-4 text-sm">
                   <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      Root credentials
-                    </div>
                     <div className="text-2xs text-neutral-500 mb-2">
-                      The {provider.name} credentials Phase will use to create and revoke keys.
+                      Phase uses these to create and revoke {provider.name} credentials.
                     </div>
                     <ProviderCredentialPicker
                       credential={credential}
