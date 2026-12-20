@@ -39,7 +39,7 @@ export const findInvalidJsonField = (
   fields: RotationConfigField[]
 ): RotationConfigField | undefined =>
   fields.find((f) => {
-    if (f.field_type !== 'json') return false
+    if (f.field_type !== 'json' || !fieldApplies(f, config)) return false
     const raw = config[f.id]
     if (typeof raw !== 'string' || raw.trim() === '') return false
     try {

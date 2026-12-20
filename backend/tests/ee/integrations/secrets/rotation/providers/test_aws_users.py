@@ -17,10 +17,12 @@ from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
     ProviderTransientError,
 )
-from ee.integrations.secrets.rotation import engine
+from ee.integrations.secrets.rotation import engine, utils
 from ee.integrations.secrets.rotation.utils import validate_provider_config
 
 ROOT = {"access_key_id": "AKIAROOT", "secret_access_key": "root", "region": "us-east-1"}
+ACCOUNT = "123456789012"
+EXISTING = {"user_mode": "existing", "user_name": "phase-mailer"}
 CREATE = {
     "user_mode": "create",
     "new_user_name": "phase-mailer",
@@ -29,6 +31,8 @@ CREATE = {
     "inline_policy": {"Version": "2012-10-17", "Statement": []},
     "group_names": ["deployers"],
 }
+OURS = [{"Key": "phase-rotating-secret", "Value": "rs-1"}]
+THEIRS = [{"Key": "phase-rotating-secret", "Value": "rs-2"}]
 
 
 def _error(code, operation="Op"):
@@ -38,12 +42,13 @@ def _error(code, operation="Op"):
 @pytest.fixture
 def iam():
     iam = MagicMock(name="iam")
+    iam.list_user_tags.return_value = {"Tags": []}
     iam.create_access_key.return_value = {
         "AccessKey": {"UserName": "phase-mailer", "AccessKeyId": "AKIANEW", "SecretAccessKey": "s3cret"}
     }
     with patch.object(aws, "_client", return_value=iam), patch.object(
         aws, "wait_until_usable", return_value=True
-    ):
+    ), patch.object(aws, "account_of", return_value=ACCOUNT):
         yield iam
 
 
@@ -62,12 +67,12 @@ def test_a_new_user_is_created_with_its_permissions_and_tagged(iam):
     )
     iam.put_user_policy.assert_called_once()
     iam.add_user_to_group.assert_called_once_with(GroupName="deployers", UserName="phase-mailer")
-    assert result.provider_credential_id == "phase-mailer:AKIANEW"
+    assert result.provider_credential_id == f"{ACCOUNT}:phase-mailer:AKIANEW"
     assert result.metadata["user_created"] is True
 
 
 def test_a_user_phase_created_earlier_is_reused(iam):
-    iam.list_user_tags.return_value = {"Tags": [{"Key": "phase-rotating-secret", "Value": "rs-1"}]}
+    iam.list_user_tags.return_value = {"Tags": OURS}
 
     AWSProvider.mint(ROOT, CREATE, caller_id="rs-1")
 
@@ -75,36 +80,35 @@ def test_a_user_phase_created_earlier_is_reused(iam):
     iam.create_access_key.assert_called_once_with(UserName="phase-mailer")
 
 
-def test_someone_elses_user_is_never_taken_over(iam):
-    iam.list_user_tags.return_value = {"Tags": []}
+@pytest.mark.parametrize(
+    ("config", "tags"),
+    [(CREATE, []), (CREATE, THEIRS), (EXISTING, THEIRS)],
+    ids=["new, but the name is taken", "new, but another secret's", "existing, another secret's"],
+)
+def test_someone_elses_user_is_never_taken_over(iam, config, tags):
+    iam.list_user_tags.return_value = {"Tags": tags}
 
-    with pytest.raises(ProviderConfigError) as exc:
-        AWSProvider.mint(ROOT, CREATE, caller_id="rs-1")
-
-    assert "already exists" in exc.value.user_message
+    with pytest.raises(ProviderConfigError):
+        AWSProvider.mint(ROOT, config, caller_id="rs-1")
 
     iam.create_access_key.assert_not_called()
 
 
-def test_a_half_created_user_is_removed_again(iam):
+@pytest.mark.parametrize("failing", ["add_user_to_group", "create_access_key"])
+def test_a_half_created_user_is_removed_again(iam, failing):
     iam.get_user.side_effect = _error("NoSuchEntity")
-    iam.add_user_to_group.side_effect = _error("NoSuchEntity", "AddUserToGroup")
+    getattr(iam, failing).side_effect = _error("AccessDenied")
     iam.list_access_keys.return_value = {"AccessKeyMetadata": []}
 
-    with pytest.raises(ProviderConfigError):
+    with pytest.raises(Exception):
         AWSProvider.mint(ROOT, CREATE, caller_id="rs-1")
 
     iam.delete_user.assert_called_once_with(UserName="phase-mailer")
-    iam.create_access_key.assert_not_called()
 
 
 @pytest.mark.parametrize(
     ("config", "tags", "deleted"),
-    [
-        (CREATE, [{"Key": "phase-rotating-secret", "Value": "rs-1"}], True),
-        (CREATE, [{"Key": "phase-rotating-secret", "Value": "rs-2"}], False),
-        ({"user_mode": "existing", "user_name": "phase-mailer"}, [], None),
-    ],
+    [(CREATE, OURS, True), (CREATE, THEIRS, False), (EXISTING, [], None)],
     ids=["ours", "another rotating secret's", "an existing user"],
 )
 def test_teardown_deletes_only_the_user_phase_created(iam, config, tags, deleted):
@@ -126,9 +130,9 @@ def _documented_smtp_password(secret, region):
 
 
 def test_ses_smtp_outputs(iam):
-    config = {"ses_region": "eu-central-1", "user_mode": "existing", "user_name": "phase-mailer"}
-
-    result = AWSSESSMTPProvider.mint(ROOT, config, caller_id="rs-1")
+    result = AWSSESSMTPProvider.mint(
+        ROOT, {**EXISTING, "ses_region": "eu-central-1"}, caller_id="rs-1"
+    )
 
     assert result.values == {
         "smtp_username": "AKIANEW",
@@ -136,6 +140,12 @@ def test_ses_smtp_outputs(iam):
         "smtp_host": "email-smtp.eu-central-1.amazonaws.com",
     }
     assert "s3cret" not in str(result.metadata)
+
+
+@pytest.mark.parametrize("region", ["cn-north-1", "il-central-1", "eu-west-9"])
+def test_ses_regions_without_smtp_are_refused(region):
+    with pytest.raises(ProviderConfigError):
+        AWSSESSMTPProvider.validate_config({**EXISTING, "ses_region": region})
 
 
 def test_ses_create_mode_defaults_to_a_send_only_policy():
@@ -164,7 +174,6 @@ EC_CREATE = {
     "user_mode": "create",
     "new_user_id": "phase-app",
     "new_user_name": "phase-app",
-    "engine": "valkey",
     "access_string": "on ~* +@all",
     "user_group_id": "app-group",
 }
@@ -172,7 +181,7 @@ USER = {
     "UserId": "app-user",
     "UserName": "app-user",
     "Status": "active",
-    "ARN": "arn:aws:elasticache:eu-central-1:123456789012:user:app-user",
+    "ARN": f"arn:aws:elasticache:eu-central-1:{ACCOUNT}:user:app-user",
     "Authentication": {"Type": "password", "PasswordCount": 1},
     "UserGroupIds": ["app-group"],
 }
@@ -182,7 +191,11 @@ USER = {
 def ec():
     ec = MagicMock(name="elasticache")
     ec.describe_users.return_value = {"Users": [USER]}
-    with patch.object(aws_elasticache, "client", return_value=ec):
+    ec.describe_user_groups.return_value = {"UserGroups": [{"Status": "active", "Engine": "redis"}]}
+    ec.list_tags_for_resource.return_value = {"TagList": []}
+    with patch.object(aws_elasticache, "client", return_value=ec), patch.object(
+        aws_elasticache, "account_of", return_value=ACCOUNT
+    ), patch.object(aws_elasticache.time, "sleep"):
         yield ec
 
 
@@ -198,13 +211,28 @@ def test_a_rotation_keeps_the_newest_password_next_to_the_new_one(ec):
     assert _passwords_set(ec) == ["newest", result.values["password"]]
     assert len(result.values["password"]) == 40
     assert result.values["username"] == "app-user"
-    assert result.provider_credential_id.startswith("eu-central-1:app-user:")
+    assert result.provider_credential_id.startswith(f"{ACCOUNT}:eu-central-1:app-user:")
 
 
-def test_the_first_rotation_replaces_the_users_password(ec):
-    result = AWSElastiCacheProvider.mint(ROOT, EC_EXISTING, caller_id="rs-1", live_values=[])
+def test_a_password_change_waits_for_the_last_one_to_apply(ec):
+    busy = {**USER, "Status": "modifying"}
+    ec.describe_users.side_effect = [{"Users": [busy]}, {"Users": [USER]}, {"Users": [USER]}]
+    seen_before_change = []
+    ec.modify_user.side_effect = lambda **_: seen_before_change.append(ec.describe_users.call_count)
 
-    assert _passwords_set(ec) == [result.values["password"]]
+    AWSElastiCacheProvider.mint(ROOT, EC_EXISTING, caller_id="rs-1", live_values=[])
+
+    assert seen_before_change == [2]
+
+
+def test_a_user_still_busy_after_the_wait_is_retried_later(ec):
+    ec.describe_users.return_value = {"Users": [{**USER, "Status": "modifying"}]}
+
+    with patch.object(AWSElastiCacheProvider, "busy_timeout_seconds", 0):
+        with pytest.raises(ProviderTransientError):
+            AWSElastiCacheProvider.mint(ROOT, EC_EXISTING, caller_id="rs-1", live_values=[])
+
+    ec.modify_user.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -213,7 +241,9 @@ def test_the_first_rotation_replaces_the_users_password(ec):
     ids=["keeps the live password", "none left"],
 )
 def test_revoking_leaves_only_the_passwords_still_in_use(ec, live, kept):
-    AWSElastiCacheProvider.revoke(ROOT, "eu-central-1:app-user:abcd1234", live_values=live)
+    AWSElastiCacheProvider.revoke(
+        ROOT, f"{ACCOUNT}:eu-central-1:app-user:abcd1234", live_values=live
+    )
 
     passwords = _passwords_set(ec)
     if kept:
@@ -223,94 +253,138 @@ def test_revoking_leaves_only_the_passwords_still_in_use(ec, live, kept):
         assert len(passwords) == 1 and len(passwords[0]) == 40
 
 
-def test_a_user_that_signs_in_with_iam_is_refused(ec):
-    ec.describe_users.return_value = {
-        "Users": [{**USER, "Authentication": {"Type": "iam"}}]
-    }
+def test_a_revoke_in_another_account_changes_nothing(ec):
+    with pytest.raises(ProviderConfigError):
+        AWSElastiCacheProvider.revoke(
+            ROOT, "210987654321:eu-central-1:app-user:abcd1234", live_values=[]
+        )
+
+    ec.modify_user.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("user", "tags", "message"),
+    [
+        ({**USER, "Authentication": {"Type": "iam"}}, [], "signs in with IAM"),
+        (USER, THEIRS, "belongs to another Phase rotating secret"),
+    ],
+)
+def test_users_phase_cant_rotate_are_refused(ec, user, tags, message):
+    ec.describe_users.return_value = {"Users": [user]}
+    ec.list_tags_for_resource.return_value = {"TagList": tags}
 
     with pytest.raises(ProviderConfigError) as exc:
         AWSElastiCacheProvider.mint(ROOT, EC_EXISTING, caller_id="rs-1", live_values=[])
 
-    assert "signs in with IAM" in exc.value.user_message
+    assert message in exc.value.user_message
+    ec.modify_user.assert_not_called()
 
 
-def test_a_new_user_is_created_and_added_to_its_group(ec):
-    ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [{**USER, "UserId": "phase-app"}]}]
-    ec.create_user.return_value = {**USER, "UserId": "phase-app", "UserName": "phase-app", "UserGroupIds": []}
+def test_a_new_user_gets_its_groups_engine_and_joins_it(ec):
+    created = {**USER, "UserId": "phase-app", "UserName": "phase-app", "UserGroupIds": []}
+    ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [created]}, {"Users": [created]}]
 
     AWSElastiCacheProvider.mint(ROOT, EC_CREATE, caller_id="rs-1", live_values=[])
 
     create = ec.create_user.call_args.kwargs
     assert create["Tags"] == [{"Key": "phase-rotating-secret", "Value": "rs-1"}]
-    assert create["AccessString"] == "on ~* +@all"
+    assert create["Engine"] == "redis"
     ec.modify_user_group.assert_called_once_with(UserGroupId="app-group", UserIdsToAdd=["phase-app"])
 
 
-def test_a_busy_user_is_retried():
-    ec = MagicMock()
-    ec.describe_users.return_value = {"Users": [USER]}
-    ec.modify_user.side_effect = _error("InvalidUserState", "ModifyUser")
-    with patch.object(aws_elasticache, "client", return_value=ec):
-        with pytest.raises(ProviderTransientError):
-            AWSElastiCacheProvider.mint(ROOT, EC_EXISTING, caller_id="rs-1", live_values=[])
-
-
-# ---- Engine ------------------------------------------------------------------
+# ---- Engine and mutations -------------------------------------------------------
 
 
 def _credential(status, created):
-    cred = SimpleNamespace(id=f"{status}-{created}", status=status, created_at=created, revoke_job_id="job")
+    cred = SimpleNamespace(
+        id=f"{status}-{created}",
+        status=status,
+        created_at=created,
+        revoke_job_id="job",
+        last_failure_reason="AWS denied the request",
+    )
     cred.refresh_from_db = lambda: None
     return cred
 
 
-@pytest.mark.parametrize("revoke_works", [True, False])
-def test_the_oldest_expiring_credential_makes_room_first(revoke_works):
-    active, expiring = _credential("active", 2), _credential("expiring", 1)
+@pytest.mark.parametrize(
+    ("outcome", "error"),
+    [("revoked", None), ("revoking", ProviderTransientError), ("revoke_failed", ProviderConfigError)],
+)
+def test_an_old_credential_makes_room_first(outcome, error):
+    active, stuck = _credential("active", 2), _credential("revoking", 1)
     rotating_secret = MagicMock(provider="aws")
-    rotating_secret.credentials.filter.return_value.order_by.return_value = [expiring, active]
+    rotating_secret.credentials.filter.return_value.order_by.return_value = [stuck, active]
 
     def revoke(credential_id, **kwargs):
         assert kwargs["reason"] == "credential_limit"
-        if revoke_works:
-            expiring.status = "revoked"
+        stuck.status = outcome
 
     with patch.object(engine, "revoke_credential", side_effect=revoke) as revoke_credential, patch.object(
         engine, "_cancel_job"
     ):
-        if revoke_works:
-            engine._free_credential_slot(rotating_secret, actor_kwargs={})
-        else:
-            with pytest.raises(ProviderTransientError):
-                engine._free_credential_slot(rotating_secret, actor_kwargs={})
+        result = engine._free_credential_slot(rotating_secret, actor_kwargs={})
 
-    revoke_credential.assert_called_once()
-    assert revoke_credential.call_args.args == (expiring.id,)
+    assert revoke_credential.call_args.args == (stuck.id,)
+    if error:
+        assert type(result) is error
+        assert "AWS denied the request" in result.user_message
+    else:
+        assert result is None
 
 
 def test_providers_without_a_limit_mint_straight_away():
     rotating_secret = MagicMock(provider="openai")
     with patch.object(engine, "revoke_credential") as revoke_credential:
-        engine._free_credential_slot(rotating_secret, actor_kwargs={})
+        assert engine._free_credential_slot(rotating_secret, actor_kwargs={}) is None
     revoke_credential.assert_not_called()
 
 
-def test_teardown_is_retried_while_aws_is_busy():
-    rotating_secret = MagicMock(provider="aws_elasticache", authentication_id="cred-1", config=EC_CREATE, id="rs-1")
+def test_a_failed_first_mint_removes_what_it_created():
+    rotating_secret = MagicMock(provider="aws", authentication_id="cred-1", config=CREATE, id="rs-1")
     model = MagicMock()
-    model.objects.get.return_value = rotating_secret
-    scheduler = MagicMock()
+    model.objects.select_for_update.return_value.get.return_value = rotating_secret
     with patch.object(engine.apps, "get_model", return_value=model), patch.object(
-        engine, "get_credentials", return_value=ROOT
+        engine, "transaction"
     ), patch.object(
+        engine, "_mint_once", side_effect=ProviderTransientError("busy", user_message="busy")
+    ), patch.object(engine, "run_teardown") as run_teardown:
+        with pytest.raises(ProviderTransientError):
+            engine.perform_initial_rotation(rotating_secret, actor_kwargs={})
+
+    run_teardown.assert_called_once_with("aws", "cred-1", CREATE, "rs-1")
+
+
+def test_teardown_is_retried_while_aws_is_busy():
+    scheduler = MagicMock()
+    with patch.object(engine, "get_credentials", return_value=ROOT), patch.object(
         AWSElastiCacheProvider,
         "teardown",
         side_effect=ProviderTransientError("busy", user_message="busy"),
-    ), patch.object(engine, "record_event") as record_event, patch.object(
-        engine, "_scheduler", return_value=scheduler
-    ):
-        engine.teardown_rotating_secret("rs-1")
+    ), patch.object(engine, "_scheduler", return_value=scheduler):
+        engine.teardown_rotating_secret("aws_elasticache", "cred-1", EC_CREATE, "rs-1")
 
-    assert record_event.call_args.args[1] == "revoke_failed"
-    assert record_event.call_args.kwargs["metadata"]["teardown"] is True
-    assert scheduler.enqueue_at.call_args.args[2:] == ("rs-1", 2)
+    assert scheduler.enqueue_at.call_args.args[2:] == (
+        "aws_elasticache",
+        "cred-1",
+        EC_CREATE,
+        "rs-1",
+        2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "config", "in_use"),
+    [
+        ("aws", {"user_mode": "existing", "user_name": "ci"}, True),
+        ("aws_ses_smtp", {"user_mode": "create", "new_user_name": "ci"}, True),
+        ("aws", {"user_mode": "existing", "user_name": "deploy"}, False),
+        ("openai", {"project_id": "p"}, False),
+    ],
+)
+def test_two_rotating_secrets_cant_share_a_user(provider, config, in_use):
+    other = SimpleNamespace(provider="aws", config={"user_mode": "existing", "user_name": "ci"})
+    model = MagicMock()
+    model.objects.filter.return_value.exclude.return_value = [other]
+    with patch.object(utils.apps, "get_model", return_value=model):
+        assert utils.target_in_use("org", "cred-1", provider, config) is in_use

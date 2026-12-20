@@ -589,6 +589,8 @@ class TestRotationsPauseWhileLocked:
         ) as is_locked, patch.object(
             engine, "transaction"
         ), patch.object(
+            engine, "_free_credential_slot", return_value=None
+        ), patch.object(
             engine, "_mint_once"
         ) as mint, patch.object(
             engine, "_retire_prior_credential"

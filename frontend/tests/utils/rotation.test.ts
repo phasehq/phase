@@ -93,11 +93,25 @@ describe('fields shown for one mode only', () => {
       field_type: 'list',
       visible_when: { user_mode: ['create'] },
     },
+    {
+      id: 'inline_policy',
+      label: 'Inline policy',
+      field_type: 'json',
+      visible_when: { user_mode: ['create'] },
+    },
   ]
 
   test('only the chosen mode requires its fields', () => {
     expect(findMissingRequiredField({ user_mode: 'existing' }, modeFields)?.id).toBe('user_name')
     expect(findMissingRequiredField({ user_mode: 'create' }, modeFields)?.id).toBe('new_user_name')
+  })
+
+  test('a hidden json field does not block the step', () => {
+    const typed = { inline_policy: '{nope' }
+    expect(findInvalidJsonField({ ...typed, user_mode: 'existing' }, modeFields)).toBeUndefined()
+    expect(findInvalidJsonField({ ...typed, user_mode: 'create' }, modeFields)?.id).toBe(
+      'inline_policy'
+    )
   })
 
   test('values typed for the other mode are not submitted', () => {

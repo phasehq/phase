@@ -55,6 +55,7 @@ ASSUME_ROLE_CREDS = {
     "external_id": "phase-external-id",
 }
 CONFIG = {"user_name": "deploy-bot"}
+ACCOUNT = "123456789012"
 
 NEW_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
 NEW_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -97,6 +98,8 @@ def aws_clients():
     """Replace the session builder; each service gets its own client mock."""
     session = MagicMock()
     clients = {"iam": MagicMock(name="iam"), "sts": MagicMock(name="sts")}
+    clients["sts"].get_caller_identity.return_value = {"Account": ACCOUNT}
+    clients["iam"].list_user_tags.return_value = {"Tags": []}
     session.client.side_effect = lambda service, **kwargs: clients[service]
     with patch(f"{_AWS}._session", return_value=session) as build_session:
         yield SimpleNamespace(session=session, build_session=build_session, **clients)
@@ -139,7 +142,7 @@ def test_config_and_output_schemas():
         ("secret_access_key", True),
     ]
     assert AWSProvider.key_name_prefix == "AWS"
-    assert AWSProvider.credential_id_label == "IAM user:access key ID"
+    assert AWSProvider.credential_id_label == "Account:IAM user:access key ID"
 
 
 # ---------------------------------------------------------------------------
@@ -193,9 +196,9 @@ def test_validate_config_rejects_missing_or_invalid_user_name(config):
 
 
 def test_provider_id_codec_roundtrip():
-    encoded = _encode_provider_id("deploy-bot", NEW_KEY_ID)
-    assert encoded == f"deploy-bot:{NEW_KEY_ID}"
-    assert _decode_provider_id(encoded) == ("deploy-bot", NEW_KEY_ID)
+    encoded = _encode_provider_id(ACCOUNT, "deploy-bot", NEW_KEY_ID)
+    assert encoded == f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}"
+    assert _decode_provider_id(encoded) == (ACCOUNT, "deploy-bot", NEW_KEY_ID)
 
 
 @pytest.mark.parametrize(
@@ -286,16 +289,17 @@ def test_mint_creates_an_access_key_for_the_configured_user(aws_clients):
 
     result = AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
-    aws_clients.build_session.assert_called_once_with(ACCESS_KEY_CREDS, None)
-    aws_clients.session.client.assert_called_once_with("iam", config=aws._BOTO_CONFIG)
+    aws_clients.build_session.assert_any_call(ACCESS_KEY_CREDS, None)
+    aws_clients.session.client.assert_any_call("iam", config=aws._BOTO_CONFIG)
     aws_clients.iam.create_access_key.assert_called_once_with(UserName="deploy-bot")
-    assert result.provider_credential_id == f"deploy-bot:{NEW_KEY_ID}"
+    assert result.provider_credential_id == f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}"
     assert result.values == {
         "access_key_id": NEW_KEY_ID,
         "secret_access_key": NEW_SECRET,
     }
     assert list(result.values) == [f.id for f in AWSProvider.output_schema]
     assert result.metadata == {
+        "account_id": ACCOUNT,
         "user_name": "deploy-bot",
         "user_created": False,
         "status": "Active",
@@ -324,22 +328,24 @@ def test_mint_uses_the_canonical_user_name_from_aws(aws_clients):
         ACCESS_KEY_CREDS, {"user_name": "deploy-bot"}, caller_id="rs-1"
     )
 
-    assert result.provider_credential_id == f"Deploy-Bot:{NEW_KEY_ID}"
+    assert result.provider_credential_id == f"{ACCOUNT}:Deploy-Bot:{NEW_KEY_ID}"
     assert result.metadata["user_name"] == "Deploy-Bot"
 
 
 def test_mint_works_with_assume_role_credentials():
     session = MagicMock()
-    iam = session.client.return_value
-    iam.create_access_key.return_value = _create_access_key_response()
+    client = session.client.return_value
+    client.create_access_key.return_value = _create_access_key_response()
+    client.get_caller_identity.return_value = {"Account": ACCOUNT}
+    client.list_user_tags.return_value = {"Tags": []}
 
     with patch(f"{_AWS}.get_aws_sts_session", return_value=session) as sts_session:
         result = AWSProvider.mint(ASSUME_ROLE_CREDS, CONFIG, caller_id="rs-1")
 
-    sts_session.assert_called_once_with(ROLE_ARN, "eu-west-1", "phase-external-id")
-    session.client.assert_called_once_with("iam", config=aws._BOTO_CONFIG)
-    iam.create_access_key.assert_called_once_with(UserName="deploy-bot")
-    assert result.provider_credential_id == f"deploy-bot:{NEW_KEY_ID}"
+    sts_session.assert_any_call(ROLE_ARN, "eu-west-1", "phase-external-id")
+    session.client.assert_any_call("iam", config=aws._BOTO_CONFIG)
+    client.create_access_key.assert_called_once_with(UserName="deploy-bot")
+    assert result.provider_credential_id == f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}"
 
 
 @pytest.mark.parametrize(
@@ -361,20 +367,19 @@ def test_mint_rejects_unexpected_response_shape(aws_clients, response):
     assert NEW_SECRET not in f"{exc.value} {exc.value.user_message} {exc.value.raw}"
 
 
-def test_mint_key_limit_names_the_key_phase_doesnt_manage(aws_clients):
-    # Phase frees its own expiring key first, so a full user has a key of its own.
+def test_mint_key_limit_retries_and_names_the_cause(aws_clients):
     aws_clients.iam.create_access_key.side_effect = _client_error(
         "LimitExceeded",
         status=409,
         message="Cannot exceed quota for AccessKeysPerUser: 2",
     )
 
-    with pytest.raises(ProviderConfigError) as exc:
+    with pytest.raises(ProviderTransientError) as exc:
         AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
     assert exc.value.user_message == (
-        "IAM user 'deploy-bot' already has 2 access keys, the AWS limit. Delete "
-        "the one that isn't in use in AWS, then resume rotation."
+        "IAM user 'deploy-bot' already has 2 access keys, the AWS limit. If one "
+        "isn't managed by Phase, delete it in AWS."
     )
     assert exc.value.raw == {
         "error_code": "LimitExceeded",
@@ -467,7 +472,7 @@ def test_revoke_deletes_the_encoded_access_key(aws_clients):
         "ResponseMetadata": {"HTTPStatusCode": 200, "RequestId": "req-9"}
     }
 
-    summary = AWSProvider.revoke(ACCESS_KEY_CREDS, f"deploy-bot:{NEW_KEY_ID}")
+    summary = AWSProvider.revoke(ACCESS_KEY_CREDS, f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}")
 
     aws_clients.session.client.assert_called_once_with("iam", config=aws._BOTO_CONFIG)
     aws_clients.iam.delete_access_key.assert_called_once_with(
@@ -492,10 +497,22 @@ def test_revoke_missing_key_or_user_raises_not_found(aws_clients, message):
     )
 
     with pytest.raises(ProviderNotFound) as exc:
-        AWSProvider.revoke(ACCESS_KEY_CREDS, f"deploy-bot:{NEW_KEY_ID}")
+        AWSProvider.revoke(ACCESS_KEY_CREDS, f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}")
 
     assert exc.value.user_message.startswith("Not found in AWS: ")
     assert NEW_KEY_ID not in exc.value.user_message
+
+
+def test_a_key_missing_from_another_account_is_not_counted_as_revoked(aws_clients):
+    aws_clients.iam.delete_access_key.side_effect = _client_error(
+        "NoSuchEntity", "DeleteAccessKey", 404
+    )
+    aws_clients.sts.get_caller_identity.return_value = {"Account": "210987654321"}
+
+    with pytest.raises(ProviderConfigError) as exc:
+        AWSProvider.revoke(ACCESS_KEY_CREDS, f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}")
+
+    assert "AWS account 123456789012" in exc.value.user_message
 
 
 @pytest.mark.parametrize(
@@ -511,7 +528,7 @@ def test_revoke_translates_aws_errors(aws_clients, error, expected):
     aws_clients.iam.delete_access_key.side_effect = error
 
     with pytest.raises(expected) as exc:
-        AWSProvider.revoke(ACCESS_KEY_CREDS, f"deploy-bot:{NEW_KEY_ID}")
+        AWSProvider.revoke(ACCESS_KEY_CREDS, f"{ACCOUNT}:deploy-bot:{NEW_KEY_ID}")
 
     assert type(exc.value) is expected
 
@@ -771,6 +788,7 @@ def _patch_mutations(monkeypatch, credential_provider):
         id="cred-new", provider=credential_provider
     )
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
+    monkeypatch.setattr(mutations, "target_in_use", MagicMock(return_value=False))
 
 
 # Both use an interval below the minimum, so accepted credentials stop at that check.

@@ -144,11 +144,13 @@ def revoke_rotating_secret_credentials(environments):
     from ee.integrations.secrets.rotation.engine import (
         cancel_rotation_jobs,
         revoke_credential,
+        run_teardown,
     )
 
-    for rotating_secret in RotatingSecret.objects.filter(
-        **_scoped("environment__", environments)
-    ):
+    rotating_secrets = list(
+        RotatingSecret.objects.filter(**_scoped("environment__", environments))
+    )
+    for rotating_secret in rotating_secrets:
         cancel_rotation_jobs(rotating_secret)
 
     unrevoked = _unrevoked_rotating_credentials(environments)
@@ -165,6 +167,15 @@ def revoke_rotating_secret_credentials(environments):
     if remaining:
         raise PurgeBlockedError(
             f"could not revoke {remaining} rotating secret credential(s)"
+        )
+
+    # Here, not in a job: the root credentials may go with the organisation.
+    for rotating_secret in rotating_secrets:
+        run_teardown(
+            rotating_secret.provider,
+            rotating_secret.authentication_id,
+            rotating_secret.config,
+            rotating_secret.id,
         )
 
 

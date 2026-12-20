@@ -3,7 +3,7 @@
 import { RotationProviderResourceType } from '@/apollo/graphql'
 import { Input } from '@/components/common/Input'
 import { GetRotationProviderResources } from '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql'
-import { RotationConfigField } from '@/utils/rotation'
+import { isConfigValueMissing, RotationConfigField } from '@/utils/rotation'
 import { useQuery } from '@apollo/client'
 import { Listbox } from '@headlessui/react'
 import clsx from 'clsx'
@@ -39,12 +39,14 @@ const OptionsListbox = ({
   value,
   onChange,
   placeholder,
+  showIds = true,
 }: {
   field: RotationConfigField
   options: PickerOption[]
   value: unknown
   onChange: (value: unknown) => void
   placeholder: string
+  showIds?: boolean
 }) => {
   const multiple = field.field_type === 'list'
   const selectedIds = multiple ? asList(value) : []
@@ -56,7 +58,10 @@ const OptionsListbox = ({
     : selectedId
       ? (() => {
           const option = options.find((o) => o.id === selectedId)
-          return option && option.name !== option.id ? `${option.name} (${option.id})` : selectedId
+          if (!option) return selectedId
+          return showIds && option.name !== option.id
+            ? `${option.name} (${option.id})`
+            : option.name
         })()
       : ''
 
@@ -114,7 +119,7 @@ const OptionsListbox = ({
                           )}
                         </div>
                       </div>
-                      {option.name !== option.id && (
+                      {showIds && option.name !== option.id && (
                         <span className="font-mono text-2xs text-neutral-500 truncate">
                           {option.id}
                         </span>
@@ -153,6 +158,7 @@ export const RotationChoicePicker = ({
       value={value}
       onChange={onChange}
       placeholder={`Select ${field.label}`}
+      showIds={false}
     />
   </div>
 )
@@ -202,8 +208,12 @@ export const RotationResourcePicker = ({
       resourceType: field.resource_type ?? '',
       config: scopedConfig,
     },
-    skip: !credentialId || !field.resource_type,
+    skip:
+      !credentialId ||
+      !field.resource_type ||
+      (field.depends_on ?? []).some((id) => isConfigValueMissing(scopedConfig[id])),
     fetchPolicy: 'network-only',
+    context: { suppressGlobalErrorToast: true },
   })
 
   const options: PickerOption[] = (
@@ -229,7 +239,7 @@ export const RotationResourcePicker = ({
           </div>
           <Input
             className="font-mono ph-no-capture"
-            value={multiple ? asList(value).join(', ') : typeof value === 'string' ? value : ''}
+            value={typeof value === 'string' ? value : multiple ? asList(value).join(', ') : ''}
             setValue={(v) => onChange(v)}
           />
         </div>

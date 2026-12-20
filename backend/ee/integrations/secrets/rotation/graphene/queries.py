@@ -246,11 +246,17 @@ def resolve_rotation_clone_spec(root, info, source_rotating_secret_id: str):
             continue
         key_map.append(RotationCloneKeyMapEntry(id=entry.get("id"), key_name=plaintext))
 
+    try:
+        target_fields = get_provider(rs.provider).target_fields
+    except ProviderError:
+        target_fields = ()
+
     return RotationCloneSpecType(
         provider=rs.provider,
         authentication_id=str(rs.authentication_id) if rs.authentication_id else None,
         authentication_name=rs.authentication.name if rs.authentication_id else None,
-        config=rs.config or {},
+        # The copy picks its own user: two rotating secrets can't share one.
+        config={k: v for k, v in (rs.config or {}).items() if k not in target_fields},
         key_map=key_map,
         name=rs.name,
         description=rs.description or "",

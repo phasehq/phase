@@ -20,7 +20,10 @@ from .aws import (
     USER_MODE_EXISTING,
     _client as client,
     _translate_error as translate_error,
+    account_of,
     error_code,
+    other_account,
+    owned_elsewhere,
 )
 from .base import (
     ConfigSchemaField,
@@ -29,7 +32,7 @@ from .base import (
     OutputSchemaField,
     ResourceOption,
 )
-from .exceptions import ProviderConfigError, ProviderNotFound
+from .exceptions import ProviderConfigError, ProviderNotFound, ProviderTransientError
 
 _USER_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{0,39}")
 _USER_NAME_RE = re.compile(r"[\w.@-]{1,120}", re.ASCII)
@@ -37,9 +40,12 @@ _REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 _PASSWORD_LENGTH = 40
 _MAX_PAGES = 20
+_POLL_SECONDS = 3
 _NOT_FOUND = frozenset({"UserNotFound", "UserGroupNotFound"})
 _BUSY = frozenset({"InvalidUserState", "InvalidUserGroupState"})
-_ENGINES = ["valkey", "redis"]
+# AWS's own default user can't be changed.
+_BUILT_IN_USER = "default"
+_PERMISSIONS_HINT = "Run the 'ElastiCache rotation' setup script for this role."
 
 _EXISTING = {"user_mode": [USER_MODE_EXISTING]}
 _CREATE = {"user_mode": [USER_MODE_CREATE]}
@@ -49,22 +55,22 @@ def _new_password() -> str:
     return "".join(secrets.choice(_PASSWORD_ALPHABET) for _ in range(_PASSWORD_LENGTH))
 
 
-def _encode_provider_id(region: str, user_id: str) -> str:
+def _encode_provider_id(account: str, region: str, user_id: str) -> str:
     # The suffix tells the passwords of one user apart.
-    return f"{region}:{user_id}:{secrets.token_hex(4)}"
+    return f"{account}:{region}:{user_id}:{secrets.token_hex(4)}"
 
 
-def _decode_provider_id(provider_credential_id: str) -> tuple[str, str]:
+def _decode_provider_id(provider_credential_id: str) -> tuple[str, str, str]:
     parts = provider_credential_id.split(":")
-    if len(parts) != 3 or not all(parts):
+    if len(parts) != 4 or not all(parts):
         raise ProviderConfigError(
             f"Malformed provider credential ID: {provider_credential_id!r}",
             user_message=(
-                "This credential's ID isn't in the 'region:user ID' format. "
+                "This credential's ID isn't in the 'account:region:user ID' format. "
                 "Change the user's passwords manually in AWS."
             ),
         )
-    return parts[0], parts[1]
+    return parts[0], parts[1], parts[2]
 
 
 def _creating(config: dict) -> bool:
@@ -94,9 +100,50 @@ def _owner(ec, user: dict) -> str | None:
     return next((t.get("Value") for t in tags if t.get("Key") == OWNER_TAG), None)
 
 
+def _active_user(ec, user_id: str, timeout: float) -> dict | None:
+    """The user once ElastiCache has applied its last change, which it must
+    have before the next one."""
+    deadline = time.monotonic() + timeout
+    while True:
+        user = _describe_user(ec, user_id)
+        if user is None or user.get("Status") == "active":
+            return user
+        if time.monotonic() >= deadline:
+            raise ProviderTransientError(
+                f"ElastiCache user {user_id} is {user.get('Status')}",
+                user_message=(
+                    f"ElastiCache is still applying a change to user '{user_id}'. "
+                    "Will retry."
+                ),
+            )
+        time.sleep(_POLL_SECONDS)
+
+
+def _settled(ec, user_id: str, group_id: str | None, timeout: float) -> bool:
+    """Whether the user, and the group it was added to, are active again, so
+    the caches accept the new password."""
+    deadline = time.monotonic() + timeout
+    while True:
+        user = _describe_user(ec, user_id) or {}
+        group = {"Status": "active"}
+        if group_id:
+            groups = ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or []
+            group = groups[0] if groups else {}
+        if user.get("Status") == "active" and group.get("Status") == "active":
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_SECONDS)
+
+
 def _translate(error: Exception, action: str, subject: str):
     return translate_error(
-        error, action, subject, not_found_codes=_NOT_FOUND, transient_codes=_BUSY
+        error,
+        action,
+        subject,
+        not_found_codes=_NOT_FOUND,
+        transient_codes=_BUSY,
+        permissions_hint=_PERMISSIONS_HINT,
     )
 
 
@@ -104,12 +151,14 @@ class AWSElastiCacheProvider(CredentialProvider):
     id = "aws_elasticache"
     name = "AWS ElastiCache"
     key_name_prefix = "REDIS"
-    credential_id_label = "Region:user ID"
+    credential_id_label = "Account:region:user ID:password ID"
     credential_provider = "aws"
     extra_credential_providers = ("aws_assume_role",)
     max_live_credentials = 2
     uses_live_values = True
-    ready_timeout_seconds = 45
+    target_fields = ("user_id", "new_user_id", "new_user_name")
+    busy_timeout_seconds = 30
+    ready_timeout_seconds = 30
 
     config_schema = [
         ConfigSchemaField(
@@ -162,15 +211,6 @@ class AWSElastiCacheProvider(CredentialProvider):
             help_text="The name clients log in with.",
         ),
         ConfigSchemaField(
-            id="engine",
-            label="Engine",
-            required=True,
-            default="valkey",
-            choices=_ENGINES,
-            choice_labels={"valkey": "Valkey", "redis": "Redis OSS"},
-            visible_when=_CREATE,
-        ),
-        ConfigSchemaField(
             id="access_string",
             label="Access string",
             required=True,
@@ -186,7 +226,10 @@ class AWSElastiCacheProvider(CredentialProvider):
             resource_type="elasticache_user_group",
             depends_on=["region"],
             visible_when=_CREATE,
-            help_text="Phase adds the user to this group, so caches using it accept the user.",
+            help_text=(
+                "Phase adds the user to this group, so caches using it accept the "
+                "user. The user gets the group's engine."
+            ),
         ),
     ]
 
@@ -229,23 +272,21 @@ class AWSElastiCacheProvider(CredentialProvider):
                     "and hyphens, up to 40."
                 ),
             )
+        if user_id == _BUILT_IN_USER:
+            raise ProviderConfigError(
+                "The built-in default user can't be changed",
+                user_message=(
+                    "ElastiCache's built-in 'default' user can't be changed. Pick "
+                    "another user."
+                ),
+            )
         if mode != USER_MODE_CREATE:
             return
-        if user_id == "default":
-            raise ProviderConfigError(
-                "Can't create the default user",
-                user_message="Pick a user ID other than 'default'.",
-            )
         user_name = config.get("new_user_name")
         if not isinstance(user_name, str) or not _USER_NAME_RE.fullmatch(user_name):
             raise ProviderConfigError(
                 f"Invalid username: {user_name!r}",
                 user_message="Enter a username: letters, digits and . _ @ -.",
-            )
-        if config.get("engine") not in _ENGINES:
-            raise ProviderConfigError(
-                f"Unknown engine: {config.get('engine')!r}",
-                user_message="Choose Valkey or Redis OSS.",
             )
         access_string = config.get("access_string")
         if not isinstance(access_string, str) or not access_string.strip():
@@ -262,7 +303,7 @@ class AWSElastiCacheProvider(CredentialProvider):
     @classmethod
     def validate_root_credentials(cls, root_creds: dict) -> bool:
         try:
-            client(root_creds, "sts").get_caller_identity()
+            account_of(root_creds)
             return True
         except Exception:
             return False
@@ -290,13 +331,15 @@ class AWSElastiCacheProvider(CredentialProvider):
                 for page in itertools.islice(pages, _MAX_PAGES):
                     for user in page.get("Users") or []:
                         auth = (user.get("Authentication") or {}).get("Type") or ""
+                        if user["UserId"] == _BUILT_IN_USER or auth == "iam":
+                            continue
                         options.append(
                             ResourceOption(
                                 id=user["UserId"],
                                 name=user.get("UserName") or user["UserId"],
                                 description=" · ".join(
                                     part
-                                    for part in (user.get("Engine"), auth, user.get("AccessString"))
+                                    for part in (user.get("Engine"), user.get("AccessString"))
                                     if part
                                 ),
                             )
@@ -328,19 +371,6 @@ class AWSElastiCacheProvider(CredentialProvider):
         return options
 
     @classmethod
-    def _wait_until_active(cls, ec, user_id: str) -> bool:
-        """Whether the user finished applying its new passwords. Until then a
-        cache may still refuse the new one."""
-        deadline = time.monotonic() + cls.ready_timeout_seconds
-        while True:
-            user = _describe_user(ec, user_id)
-            if user and user.get("Status") == "active":
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(3)
-
-    @classmethod
     def mint(
         cls,
         root_creds: dict,
@@ -351,30 +381,36 @@ class AWSElastiCacheProvider(CredentialProvider):
     ) -> MintResult:
         region = config["region"]
         user_id = _user_id(config)
+        group_id = config.get("user_group_id") if _creating(config) else None
         password = _new_password()
         # The newest live password stays valid next to the new one.
         passwords = [*_passwords(live_values, 1), password]
         created = False
         try:
             ec = client(root_creds, "elasticache", region)
-            user = _describe_user(ec, user_id)
-            if user is None and _creating(config):
-                user = ec.create_user(
+            user = _active_user(ec, user_id, cls.busy_timeout_seconds)
+            if user is None and group_id:
+                groups = ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or []
+                ec.create_user(
                     UserId=user_id,
                     UserName=config["new_user_name"],
-                    Engine=config["engine"],
+                    Engine=(groups[0] if groups else {}).get("Engine") or "valkey",
                     AccessString=config["access_string"],
                     AuthenticationMode={"Type": "password", "Passwords": [password]},
                     Tags=[{"Key": OWNER_TAG, "Value": caller_id}],
                 )
                 created = True
+                user = _active_user(ec, user_id, cls.busy_timeout_seconds) or {}
             elif user is None:
                 raise ProviderConfigError(
                     f"ElastiCache user {user_id} not found in {region}",
                     user_message=f"ElastiCache user '{user_id}' wasn't found in {region}.",
                 )
             else:
-                if _creating(config) and _owner(ec, user) != caller_id:
+                owner = _owner(ec, user)
+                if owner and owner != caller_id:
+                    raise owned_elsewhere("ElastiCache user", user_id)
+                if group_id and owner != caller_id:
                     raise ProviderConfigError(
                         f"ElastiCache user {user_id} exists and wasn't created for this rotating secret",
                         user_message=(
@@ -395,23 +431,24 @@ class AWSElastiCacheProvider(CredentialProvider):
                     UserId=user_id,
                     AuthenticationMode={"Type": "password", "Passwords": passwords},
                 )
-            if _creating(config) and config["user_group_id"] not in (user.get("UserGroupIds") or []):
-                ec.modify_user_group(
-                    UserGroupId=config["user_group_id"], UserIdsToAdd=[user_id]
-                )
-            active = cls._wait_until_active(ec, user_id)
+            if group_id and group_id not in (user.get("UserGroupIds") or []):
+                ec.modify_user_group(UserGroupId=group_id, UserIdsToAdd=[user_id])
+            ready = _settled(ec, user_id, group_id, cls.ready_timeout_seconds)
+            arn = user.get("ARN") or ""
+            account = arn.split(":")[4] if arn.count(":") >= 5 else account_of(root_creds)
         except (ClientError, BotoCoreError) as e:
             raise _translate(e, "mint", user_id) from e
 
         return MintResult(
-            provider_credential_id=_encode_provider_id(region, user_id),
+            provider_credential_id=_encode_provider_id(account, region, user_id),
             values={"username": user.get("UserName") or user_id, "password": password},
             metadata={
+                "account_id": account,
                 "region": region,
                 "user_id": user_id,
                 "user_created": created,
-                "passwords_kept": len(passwords) - 1,
-                "usable_when_published": active,
+                "previous_kept": len(passwords) - 1,
+                "usable_when_published": ready,
             },
         )
 
@@ -423,19 +460,30 @@ class AWSElastiCacheProvider(CredentialProvider):
         *,
         live_values: list[dict] | None = None,
     ) -> dict | None:
-        region, user_id = _decode_provider_id(provider_credential_id)
+        account, region, user_id = _decode_provider_id(provider_credential_id)
         # Keep the passwords still in use. With none left, a password nobody
         # knows makes sure the revoked one stops working.
-        passwords = _passwords(live_values, 2) or [_new_password()]
+        kept = _passwords(live_values, 2)
         try:
+            current = account_of(root_creds)
+            if current != account:
+                raise other_account(account, current)
             ec = client(root_creds, "elasticache", region)
+            if _active_user(ec, user_id, cls.busy_timeout_seconds) is None:
+                raise ProviderNotFound(
+                    f"ElastiCache user {user_id} not found in {region}",
+                    user_message=f"ElastiCache user '{user_id}' wasn't found in {region}.",
+                )
             ec.modify_user(
                 UserId=user_id,
-                AuthenticationMode={"Type": "password", "Passwords": passwords},
+                AuthenticationMode={
+                    "Type": "password",
+                    "Passwords": kept or [_new_password()],
+                },
             )
         except (ClientError, BotoCoreError) as e:
             raise _translate(e, "revoke", user_id) from e
-        return {"region": region, "user_id": user_id, "passwords_kept": len(_passwords(live_values, 2))}
+        return {"region": region, "user_id": user_id, "previous_kept": len(kept)}
 
     @classmethod
     def teardown(cls, root_creds: dict, config: dict, *, caller_id: str) -> dict | None:
@@ -445,7 +493,7 @@ class AWSElastiCacheProvider(CredentialProvider):
         user_id = config.get("new_user_id") or ""
         try:
             ec = client(root_creds, "elasticache", region)
-            user = _describe_user(ec, user_id)
+            user = _active_user(ec, user_id, cls.busy_timeout_seconds)
             if user is None or _owner(ec, user) != caller_id:
                 return {"user_id": user_id, "deleted": False}
             for group_id in user.get("UserGroupIds") or []:
@@ -454,6 +502,7 @@ class AWSElastiCacheProvider(CredentialProvider):
                 except ClientError as e:
                     if error_code(e) not in _NOT_FOUND:
                         raise
+            _active_user(ec, user_id, cls.busy_timeout_seconds)
             ec.delete_user(UserId=user_id)
         except (ClientError, BotoCoreError) as e:
             error = _translate(e, "teardown", user_id)
@@ -461,3 +510,8 @@ class AWSElastiCacheProvider(CredentialProvider):
                 return {"user_id": user_id, "deleted": False}
             raise error from e
         return {"user_id": user_id, "deleted": True}
+
+    @classmethod
+    def target(cls, config: dict) -> str | None:
+        user_id = config.get("new_user_id" if _creating(config) else "user_id")
+        return f"elasticache-user:{config.get('region')}:{user_id}" if user_id else None

@@ -345,6 +345,10 @@ export const CreateRotatingSecretDialog = forwardRef<
     setConfig((prev) => {
       const next = { ...prev, [key]: value }
       if (value === undefined) delete next[key]
+      // A value picked under the old setting may not exist under the new one.
+      ;((provider?.configSchema as SchemaField[] | undefined) ?? []).forEach((f) => {
+        if (f.depends_on?.includes(key) && prev[key] !== value) delete next[f.id]
+      })
       return next
     })
   }

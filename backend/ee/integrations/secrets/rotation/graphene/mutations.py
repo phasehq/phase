@@ -42,6 +42,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.rotation.providers import ROTATION_PROVIDERS, get_provider
 from ee.integrations.secrets.rotation.utils import (
     assert_sse_enabled,
+    target_in_use,
     validate_key_map,
     validate_provider_config,
 )
@@ -175,6 +176,11 @@ class CreateRotatingSecretMutation(graphene.Mutation):
         if not get_provider(provider).accepts_credentials(authentication.provider):
             raise GraphQLError(
                 "Selected credentials are for a different provider"
+            )
+        if target_in_use(org, authentication.id, provider, config):
+            raise GraphQLError(
+                "Another rotating secret already rotates this user with these "
+                "credentials. Pick another user."
             )
 
         if rotation_interval_seconds < 60:
@@ -312,7 +318,12 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
         if description is not None and description != rs.description:
             rs.description = description
             changed["description"] = description
-        if config is not None:
+        if config is not None and config != rs.config:
+            if get_provider(rs.provider).target(rs.config or {}):
+                raise GraphQLError(
+                    "This provider's settings can't be changed. Delete and "
+                    "recreate the rotating secret instead."
+                )
             try:
                 validate_provider_config(rs.provider, config)
             except ProviderError as e:
@@ -329,6 +340,11 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
             if not get_provider(rs.provider).accepts_credentials(new_auth.provider):
                 raise GraphQLError(
                     "Selected credentials are for a different provider"
+                )
+            if target_in_use(org, new_auth.id, rs.provider, rs.config, exclude_id=rs.id):
+                raise GraphQLError(
+                    "Another rotating secret already rotates this user with these "
+                    "credentials."
                 )
             rs.authentication = new_auth
             changed["authentication_id"] = str(new_auth.id)

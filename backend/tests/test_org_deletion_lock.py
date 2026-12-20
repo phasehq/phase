@@ -244,6 +244,8 @@ class TestRotationsPauseWhileLocked:
         with patch.object(engine.apps, "get_model", return_value=model), patch.object(
             engine, "environment_is_locked", return_value=False
         ), patch.object(engine, "transaction"), patch.object(
+            engine, "_free_credential_slot", return_value=None
+        ), patch.object(
             engine, "_mint_once"
         ) as mint, patch.object(
             engine, "_retire_prior_credential"

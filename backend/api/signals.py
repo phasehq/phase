@@ -58,6 +58,7 @@ def _rotating_secret_pre_delete(sender, instance, **kwargs):
     # and scheduled jobs keep firing against a gone row.
     from ee.integrations.secrets.rotation.engine import (
         cancel_rotation_jobs,
+        queue_teardown,
         revoke_credential,
     )
 
@@ -73,6 +74,7 @@ def _rotating_secret_pre_delete(sender, instance, **kwargs):
             revoke_credential(cred.id, immediate=True)
         except Exception:
             pass
+    queue_teardown(instance)
 
 
 @receiver(post_delete, sender=Environment)

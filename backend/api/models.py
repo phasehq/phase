@@ -1225,8 +1225,8 @@ class RotatingSecret(models.Model):
     def delete(self, *args, **kwargs):
         from ee.integrations.secrets.rotation.engine import (
             cancel_rotation_jobs,
+            queue_teardown,
             revoke_credential,
-            teardown_rotating_secret,
         )
 
         self.updated_at = timezone.now()
@@ -1243,14 +1243,7 @@ class RotatingSecret(models.Model):
         ):
             revoke_credential(cred.id, immediate=True)
 
-        try:
-            teardown_rotating_secret.delay(self.id)
-        except Exception:
-            import logging
-
-            logging.getLogger(__name__).exception(
-                "Failed to queue teardown for rotating secret %s", self.id
-            )
+        queue_teardown(self)
 
         # Soft-delete the materialised Secret rows so they disappear from
         # the env. Hard-delete would also work since the FK is CASCADE, but

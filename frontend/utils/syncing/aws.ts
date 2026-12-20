@@ -162,7 +162,7 @@ export const AWS_PARAMETER_STORE: AwsIntegration = {
 
 export const AWS_IAM_KEY_ROTATION: AwsIntegration = {
   id: 'aws_iam_key_rotation',
-  name: 'IAM key rotation',
+  name: 'IAM and SES rotation',
   policyName: 'phase-iam-key-rotation',
   policy: {
     Version: '2012-10-17',

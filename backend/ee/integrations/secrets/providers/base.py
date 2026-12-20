@@ -100,6 +100,9 @@ class CredentialProvider(abc.ABC):
     # mint() and revoke() also receive the values of the other live
     # credentials, for providers that replace a whole set at once.
     uses_live_values: ClassVar[bool] = False
+    # Config fields naming the user a rotating secret rotates. A copy into
+    # another environment leaves them out.
+    target_fields: ClassVar[tuple[str, ...]] = ()
 
     @classmethod
     @abc.abstractmethod
@@ -144,6 +147,16 @@ class CredentialProvider(abc.ABC):
     def teardown(cls, root_creds: dict, config: dict, *, caller_id: str) -> dict | None:
         """Remove what mint() set up beyond the credentials themselves, once
         the rotating secret is deleted and its credentials are revoked."""
+        return None
+
+    @classmethod
+    def has_teardown(cls) -> bool:
+        return getattr(cls.teardown, "__func__", None) is not CredentialProvider.teardown.__func__
+
+    @classmethod
+    def target(cls, config: dict) -> str | None:
+        """What this config rotates at the provider, when two rotating
+        secrets can't share it."""
         return None
 
     @classmethod

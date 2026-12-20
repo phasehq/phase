@@ -757,7 +757,8 @@ export const ManageRotatingSecretDialog = forwardRef<
                               Delete Secret
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Permanently delete this rotating secret and revoke all live credentials.
+                              Permanently delete this rotating secret, revoke all live credentials
+                              and delete any user Phase created for it.
                             </div>
                           </div>
                           {confirmDelete ? (

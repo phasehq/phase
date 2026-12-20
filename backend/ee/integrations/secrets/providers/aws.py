@@ -48,7 +48,6 @@ _NEW_USER_NAME_RE = re.compile(r"[\w+=,.@-]{1,64}", re.ASCII)
 _GROUP_NAME_RE = re.compile(r"[\w+=,.@-]{1,128}", re.ASCII)
 _PATH_RE = re.compile(r"/(?:[\x21-\x7e]{1,510}/)?", re.ASCII)
 _POLICY_ARN_RE = re.compile(r"arn:aws[a-z-]*:iam::(?:\d{12}|aws):policy/[\w+=,.@/-]{1,512}", re.ASCII)
-_REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
 
 USER_MODE_EXISTING = "existing"
 USER_MODE_CREATE = "create"
@@ -84,6 +83,8 @@ _AUTH_ERROR_CODES = frozenset(
 
 _TRANSIENT_ERROR_CODES = frozenset(
     {
+        "ConcurrentModification",
+        "EntityTemporarilyUnmodifiable",
         "InternalFailure",
         "RequestLimitExceeded",
         "ServiceFailure",
@@ -94,22 +95,22 @@ _TRANSIENT_ERROR_CODES = frozenset(
 )
 
 
-def _encode_provider_id(user_name: str, access_key_id: str) -> str:
-    return f"{user_name}{_PROVIDER_ID_SEP}{access_key_id}"
+def _encode_provider_id(account: str, user_name: str, access_key_id: str) -> str:
+    return _PROVIDER_ID_SEP.join((account, user_name, access_key_id))
 
 
-def _decode_provider_id(provider_credential_id: str) -> tuple[str, str]:
-    parts = provider_credential_id.split(_PROVIDER_ID_SEP, 1)
-    if len(parts) != 2 or not all(parts):
+def _decode_provider_id(provider_credential_id: str) -> tuple[str, str, str]:
+    parts = provider_credential_id.split(_PROVIDER_ID_SEP)
+    if len(parts) != 3 or not all(parts):
         raise ProviderConfigError(
             f"Malformed provider credential ID: {provider_credential_id!r}",
             user_message=(
-                "This credential's ID isn't in the 'IAM user:access key ID' "
+                "This credential's ID isn't in the 'account:IAM user:access key ID' "
                 "format. Delete the access key manually in AWS."
             ),
         )
-    user_name, access_key_id = parts
-    return user_name, access_key_id
+    account, user_name, access_key_id = parts
+    return account, user_name, access_key_id
 
 
 def _with_detail(summary: str, detail: str) -> str:
@@ -129,6 +130,7 @@ def _translate_error(
     *,
     not_found_codes: frozenset[str] = frozenset({"NoSuchEntity"}),
     transient_codes: frozenset[str] = frozenset(),
+    permissions_hint: str = "",
 ) -> ProviderError:
     """Map a boto3 error raised during `action` (assume_role, list, mint, revoke or teardown)."""
     if isinstance(error, ClientError):
@@ -160,20 +162,19 @@ def _translate_error(
                 raw=raw,
             )
         if code in _AUTH_ERROR_CODES:
+            denied = _with_detail(f"AWS denied the request ({code})", aws_message)
             return ProviderAuthError(
                 message,
-                user_message=_with_detail(
-                    f"AWS denied the request ({code})", aws_message
-                ),
+                user_message=f"{denied} {permissions_hint}".strip(),
                 raw=raw,
             )
         if action == "mint" and code == "LimitExceeded":
-            return ProviderConfigError(
+            # Also seen briefly after Phase deletes a key, so it retries.
+            return ProviderTransientError(
                 message,
                 user_message=(
                     f"IAM user '{subject}' already has 2 access keys, the AWS "
-                    "limit. Delete the one that isn't in use in AWS, then resume "
-                    "rotation."
+                    "limit. If one isn't managed by Phase, delete it in AWS."
                 ),
                 raw=raw,
             )
@@ -364,6 +365,28 @@ def _owner(iam, user_name: str) -> str | None:
     return next((t.get("Value") for t in tags if t.get("Key") == OWNER_TAG), None)
 
 
+def owned_elsewhere(kind: str, name: str) -> ProviderConfigError:
+    return ProviderConfigError(
+        f"{kind} {name} belongs to another rotating secret",
+        user_message=f"{kind} '{name}' belongs to another Phase rotating secret. Pick another one.",
+    )
+
+
+def account_of(root_creds: dict) -> str:
+    return _client(root_creds, "sts").get_caller_identity()["Account"]
+
+
+def other_account(account: str, current: str) -> ProviderConfigError:
+    return ProviderConfigError(
+        f"Credential belongs to AWS account {account}, root credentials are for {current}",
+        user_message=(
+            f"This was made in AWS account {account}, but the root credentials are "
+            f"now for account {current}. Switch back to credentials for {account}, "
+            "or remove it in AWS."
+        ),
+    )
+
+
 def ensure_iam_user(iam, config: dict, caller_id: str) -> dict:
     """Create the user Phase manages for this rotating secret, unless it
     already did. A user someone else made is never taken over."""
@@ -374,7 +397,10 @@ def ensure_iam_user(iam, config: dict, caller_id: str) -> dict:
         if error_code(e) != "NoSuchEntity":
             raise
     else:
-        if _owner(iam, user_name) != caller_id:
+        owner = _owner(iam, user_name)
+        if owner and owner != caller_id:
+            raise owned_elsewhere("IAM user", user_name)
+        if owner != caller_id:
             raise ProviderConfigError(
                 f"IAM user {user_name} exists and wasn't created for this rotating secret",
                 user_message=(
@@ -541,10 +567,12 @@ class AWSProvider(CredentialProvider):
     id = "aws"
     name = "AWS IAM"
     key_name_prefix = "AWS"
-    credential_id_label = "IAM user:access key ID"
+    credential_id_label = "Account:IAM user:access key ID"
     extra_credential_providers = ("aws_assume_role",)
     max_live_credentials = 2
+    target_fields = ("user_name", "new_user_name")
     ready_timeout_seconds = 20
+    permissions_hint = "Run the 'IAM and SES rotation' setup script for this role."
 
     credential_schema = [
         CredentialSchemaField(
@@ -635,7 +663,7 @@ class AWSProvider(CredentialProvider):
                             )
                         )
         except (ClientError, BotoCoreError) as e:
-            raise _translate_error(e, "list") from e
+            raise _translate_error(e, "list", permissions_hint=cls.permissions_hint) from e
         return options
 
     @classmethod
@@ -647,12 +675,26 @@ class AWSProvider(CredentialProvider):
         caller_id: str,
     ) -> MintResult:
         user_name = iam_user_name(config)
+        created = None
         try:
             iam = _client(root_creds, "iam")
-            created = ensure_iam_user(iam, config, caller_id) if creating_user(config) else None
+            account = account_of(root_creds)
+            if creating_user(config):
+                created = ensure_iam_user(iam, config, caller_id)
+            else:
+                owner = _owner(iam, user_name)
+                if owner and owner != caller_id:
+                    raise owned_elsewhere("IAM user", user_name)
             response = iam.create_access_key(UserName=user_name)
         except (ClientError, BotoCoreError) as e:
-            raise _translate_error(e, "mint", user_name) from e
+            if created and created["created"]:
+                try:
+                    delete_iam_user(iam, user_name)
+                except (ClientError, BotoCoreError):
+                    pass
+            raise _translate_error(
+                e, "mint", user_name, permissions_hint=cls.permissions_hint
+            ) from e
 
         access_key = response.get("AccessKey") if isinstance(response, dict) else None
         if (
@@ -678,12 +720,15 @@ class AWSProvider(CredentialProvider):
             cls.ready_timeout_seconds,
         )
         return MintResult(
-            provider_credential_id=_encode_provider_id(key_user_name, access_key_id),
+            provider_credential_id=_encode_provider_id(
+                account, key_user_name, access_key_id
+            ),
             values={
                 "access_key_id": access_key_id,
                 "secret_access_key": access_key["SecretAccessKey"],
             },
             metadata={
+                "account_id": account,
                 "user_name": key_user_name,
                 "user_created": bool(created and created["created"]),
                 "status": access_key.get("Status"),
@@ -698,13 +743,24 @@ class AWSProvider(CredentialProvider):
 
     @classmethod
     def revoke(cls, root_creds: dict, provider_credential_id: str) -> dict | None:
-        user_name, access_key_id = _decode_provider_id(provider_credential_id)
+        account, user_name, access_key_id = _decode_provider_id(provider_credential_id)
         try:
             response = _client(root_creds, "iam").delete_access_key(
                 UserName=user_name, AccessKeyId=access_key_id
             )
         except (ClientError, BotoCoreError) as e:
-            raise _translate_error(e, "revoke", user_name) from e
+            error = _translate_error(
+                e, "revoke", user_name, permissions_hint=cls.permissions_hint
+            )
+            if isinstance(error, ProviderNotFound):
+                # Not found in this account says nothing about the one it was made in.
+                try:
+                    current = account_of(root_creds)
+                except (ClientError, BotoCoreError) as sts_error:
+                    raise _translate_error(sts_error, "revoke", user_name) from sts_error
+                if current != account:
+                    raise other_account(account, current) from e
+            raise error from e
         return {
             "user_name": user_name,
             "call": _call_summary("DeleteAccessKey", response),
@@ -721,12 +777,42 @@ class AWSProvider(CredentialProvider):
                 return {"user_name": user_name, "deleted": False}
             delete_iam_user(iam, user_name)
         except (ClientError, BotoCoreError) as e:
-            error = _translate_error(e, "teardown", user_name)
+            error = _translate_error(
+                e, "teardown", user_name, permissions_hint=cls.permissions_hint
+            )
             if isinstance(error, ProviderNotFound):
                 return {"user_name": user_name, "deleted": False}
             raise error from e
         return {"user_name": user_name, "deleted": True}
 
+    @classmethod
+    def target(cls, config: dict) -> str | None:
+        name = config.get("new_user_name" if creating_user(config) else "user_name")
+        return f"iam-user:{name}" if name else None
+
+
+# Regions with an SES SMTP endpoint.
+SES_SMTP_REGIONS = [
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+    "ca-central-1",
+    "sa-east-1",
+    "eu-central-1",
+    "eu-north-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "ap-south-1",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "us-gov-east-1",
+    "us-gov-west-1",
+]
 
 _SES_POLICY = {
     "Version": "2012-10-17",
@@ -739,7 +825,7 @@ _SES_POLICY = {
 class AWSSESSMTPProvider(AWSProvider):
     id = "aws_ses_smtp"
     name = "AWS SES SMTP"
-    key_name_prefix = "SMTP"
+    key_name_prefix = "SES"
     credential_provider = "aws"
 
     config_schema = [
@@ -748,6 +834,7 @@ class AWSSESSMTPProvider(AWSProvider):
             label="SES region",
             required=True,
             default="us-east-1",
+            choices=SES_SMTP_REGIONS,
             help_url="https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html",
             help_text=(
                 "The region you send email through. An SMTP password only works "
@@ -781,10 +868,10 @@ class AWSSESSMTPProvider(AWSProvider):
     @classmethod
     def validate_config(cls, config: dict) -> None:
         region = config.get("ses_region")
-        if not isinstance(region, str) or not _REGION_RE.fullmatch(region):
+        if region not in SES_SMTP_REGIONS:
             raise ProviderConfigError(
                 f"Invalid SES region: {region!r}",
-                user_message="Enter the SES region, such as eu-central-1.",
+                user_message="Pick a region where SES offers SMTP, such as eu-central-1.",
             )
         super().validate_config(config)
 
@@ -798,11 +885,10 @@ class AWSSESSMTPProvider(AWSProvider):
     ) -> MintResult:
         result = super().mint(root_creds, config, caller_id=caller_id)
         region = config["ses_region"]
-        domain = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
         result.values = {
             "smtp_username": result.values["access_key_id"],
             "smtp_password": ses_smtp_password(result.values["secret_access_key"], region),
-            "smtp_host": f"email-smtp.{region}.{domain}",
+            "smtp_host": f"email-smtp.{region}.amazonaws.com",
         }
         result.metadata["ses_region"] = region
         return result

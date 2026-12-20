@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Optional
 
@@ -155,6 +156,20 @@ def _live_kwargs(provider_cls, rotating_secret, *, exclude_id=None) -> dict:
     if not provider_cls.uses_live_values:
         return {}
     return {"live_values": _live_values(rotating_secret, exclude_id=exclude_id)}
+
+
+@contextmanager
+def _held(provider_cls, rotating_secret):
+    """Holds the rotating secret while a revoke reads and replaces the live
+    set, so it can't drop what a rotation is minting."""
+    if not provider_cls.uses_live_values:
+        yield
+        return
+    with transaction.atomic():
+        apps.get_model("api", "RotatingSecret").objects.select_for_update().get(
+            id=rotating_secret.id
+        )
+        yield
 
 
 def _set_health(rotating_secret, status, *, reason: str = ""):
@@ -408,13 +423,13 @@ def _retire_prior_credential(rotating_secret, new_credential, *, actor_kwargs: d
     prior.save(update_fields=["revoke_job_id"])
 
 
-def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> None:
-    """Revoke expiring credentials early, oldest first, when the provider
-    can't hold another live one."""
+def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[ProviderError]:
+    """Revoke retired credentials early, oldest first, when the provider
+    can't hold another live one. Returns why it couldn't."""
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
     limit = get_provider(rotating_secret.provider).max_live_credentials
     if not limit:
-        return
+        return None
     live = list(
         rotating_secret.credentials.filter(
             status__in=[
@@ -425,24 +440,24 @@ def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> None:
             ]
         ).order_by("created_at")
     )
-    expiring = [c for c in live if c.status == RotatingSecretCredential.EXPIRING]
-    while len(live) >= limit and expiring:
-        oldest = expiring.pop(0)
+    retired = [c for c in live if c.status != RotatingSecretCredential.ACTIVE]
+    while len(live) >= limit and retired:
+        oldest = retired.pop(0)
         _cancel_job(oldest.revoke_job_id)
         revoke_credential(
             oldest.id, immediate=True, actor_kwargs=actor_kwargs, reason="credential_limit"
         )
         oldest.refresh_from_db()
         if oldest.status != RotatingSecretCredential.REVOKED:
-            raise ProviderTransientError(
-                f"Could not revoke credential {oldest.id} to make room for a new one",
-                user_message=(
-                    "The provider allows only "
-                    f"{limit} credentials at once, and the expiring one couldn't "
-                    "be revoked to make room. Will retry."
-                ),
+            message = (
+                f"The provider allows {limit} credentials at once, and Phase couldn't "
+                f"revoke an old one to make room: {oldest.last_failure_reason}"
             )
+            if oldest.status == RotatingSecretCredential.REVOKE_FAILED:
+                return ProviderConfigError(message, user_message=message)
+            return ProviderTransientError(message, user_message=message)
         live.remove(oldest)
+    return None
 
 
 def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
@@ -452,7 +467,18 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
         rotating_secret = (
             RotatingSecret.objects.select_for_update().get(id=rotating_secret.id)
         )
-        cred = _mint_once(rotating_secret, actor_kwargs=actor_kwargs, manual=False)
+        try:
+            cred = _mint_once(rotating_secret, actor_kwargs=actor_kwargs, manual=False)
+        except Exception:
+            # The rotating secret is rolled back, so nothing else would remove
+            # a user this attempt created.
+            run_teardown(
+                rotating_secret.provider,
+                rotating_secret.authentication_id,
+                rotating_secret.config,
+                rotating_secret.id,
+            )
+            raise
         record_event(
             rotating_secret,
             "rotated",
@@ -503,7 +529,9 @@ def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: 
                 return
 
             try:
-                _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+                slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+                if slot_error:
+                    raise slot_error
                 cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=manual)
             except ProviderError as e:
                 _handle_mint_failure(rs, e)
@@ -668,11 +696,12 @@ def revoke_credential(
     )
 
     try:
-        provider_summary = provider_cls.revoke(
-            root_creds,
-            cred.provider_credential_id,
-            **_live_kwargs(provider_cls, rs, exclude_id=cred.id),
-        )
+        with _held(provider_cls, rs):
+            provider_summary = provider_cls.revoke(
+                root_creds,
+                cred.provider_credential_id,
+                **_live_kwargs(provider_cls, rs, exclude_id=cred.id),
+            )
     except ProviderNotFound as e:
         cred.status = RotatingSecretCredential.REVOKED
         cred.revoked_at = timezone.now()
@@ -833,12 +862,20 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
 
     others: list = []
     try:
+        # Committed on its own: the revoke happened at the provider even if
+        # the mint then fails.
         with transaction.atomic():
             rs = RotatingSecret.objects.select_for_update().get(
                 id=rotating_secret.id, deleted_at__isnull=True
             )
+            slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+        if slot_error:
+            raise slot_error
 
-            _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+        with transaction.atomic():
+            rs = RotatingSecret.objects.select_for_update().get(
+                id=rotating_secret.id, deleted_at__isnull=True
+            )
             new_cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=True)
 
             others = list(
@@ -969,65 +1006,62 @@ def reschedule(rotating_secret, *, trigger_syncs: bool = True):
 TEARDOWN_BACKOFF_SECONDS = (60, 300, 900, 1800, 3600)
 
 
-@job(QUEUE_NAME, timeout=120)
-def teardown_rotating_secret(rotating_secret_id, attempt: int = 1):
-    """Remove what the provider set up for a deleted rotating secret, such as
-    a user Phase created. Runs after its credentials are revoked."""
-    from ee.integrations.secrets.providers.base import CredentialProvider
-
-    RotatingSecret = apps.get_model("api", "RotatingSecret")
+def run_teardown(provider_id, authentication_id, config, rotating_secret_id) -> Optional[ProviderError]:
+    """Remove what the provider set up for a rotating secret, such as a user
+    Phase created. Returns the error when it may work on a retry."""
     try:
-        rs = RotatingSecret.objects.get(id=rotating_secret_id)
-    except RotatingSecret.DoesNotExist:
-        return
-    provider_cls = get_provider(rs.provider)
-    if getattr(provider_cls.teardown, "__func__", None) is CredentialProvider.teardown.__func__:
-        return
-    if not rs.authentication_id:
-        record_event(
-            rs,
-            "revoke_failed",
-            metadata={
-                "teardown": True,
-                "user_message": "Root credentials are missing, so Phase couldn't clean up.",
-                "is_terminal": True,
-                "provider": rs.provider,
-            },
-        )
-        return
-
+        provider_cls = get_provider(provider_id)
+    except ProviderError:
+        return None
+    if not provider_cls.has_teardown():
+        return None
     try:
         summary = provider_cls.teardown(
-            get_credentials(rs.authentication_id), rs.config, caller_id=str(rs.id)
+            get_credentials(authentication_id) if authentication_id else {},
+            config or {},
+            caller_id=str(rotating_secret_id),
         )
     except ProviderError as e:
-        retry = e.retryable and attempt <= len(TEARDOWN_BACKOFF_SECONDS)
-        record_event(
-            rs,
-            "revoke_failed",
-            metadata={
-                "teardown": True,
-                "attempt_number": attempt,
-                "error_class": e.__class__.__name__,
-                "user_message": e.user_message,
-                "raw": e.raw,
-                "is_terminal": not retry,
-                "provider": rs.provider,
-            },
+        logger.warning(
+            "Teardown failed for rotating secret %s: %s",
+            rotating_secret_id,
+            e.user_message,
         )
-        if retry:
-            _scheduler().enqueue_at(
-                timezone.now()
-                + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
-                teardown_rotating_secret,
-                rotating_secret_id,
-                attempt + 1,
-            )
-        return
-
+        return e if e.retryable else None
+    except Exception:
+        logger.exception("Teardown failed for rotating secret %s", rotating_secret_id)
+        return None
     if summary:
-        record_event(
-            rs,
-            "revoked",
-            metadata={"teardown": True, "provider": rs.provider, "summary": summary},
+        logger.info("Teardown for rotating secret %s: %s", rotating_secret_id, summary)
+    return None
+
+
+@job(QUEUE_NAME, timeout=120)
+def teardown_rotating_secret(provider_id, authentication_id, config, rotating_secret_id, attempt: int = 1):
+    """Runs after the rotating secret's credentials are revoked. Takes what it
+    needs as arguments, as the row may be gone by then."""
+    error = run_teardown(provider_id, authentication_id, config, rotating_secret_id)
+    if error and attempt <= len(TEARDOWN_BACKOFF_SECONDS):
+        _scheduler().enqueue_at(
+            timezone.now() + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
+            teardown_rotating_secret,
+            provider_id,
+            authentication_id,
+            config,
+            rotating_secret_id,
+            attempt + 1,
         )
+
+
+def queue_teardown(rotating_secret) -> None:
+    try:
+        if not get_provider(rotating_secret.provider).has_teardown():
+            return
+        teardown_rotating_secret.delay(
+            rotating_secret.provider,
+            str(rotating_secret.authentication_id) if rotating_secret.authentication_id else None,
+            rotating_secret.config or {},
+            str(rotating_secret.id),
+        )
+    except Exception:
+        logger.exception("Failed to queue teardown for rotating secret %s", rotating_secret.id)

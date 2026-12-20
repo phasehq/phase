@@ -9,7 +9,7 @@ from api.utils.secrets import (
     compute_key_digest,
     get_environment_keys,
 )
-from ee.integrations.secrets.providers.exceptions import ProviderConfigError
+from ee.integrations.secrets.providers.exceptions import ProviderConfigError, ProviderError
 
 from .providers import get_provider
 
@@ -88,6 +88,27 @@ def validate_provider_config(provider_id: str, config: dict) -> None:
                     user_message=f"'{field.label}' is required.",
                 )
     provider_cls.validate_config(config)
+
+
+def target_in_use(organisation, authentication_id, provider_id: str, config: dict, *, exclude_id=None) -> bool:
+    """Whether another rotating secret rotates the same user with the same
+    root credentials. Both would fight over its keys or passwords."""
+    RotatingSecret = apps.get_model("api", "RotatingSecret")
+    target = get_provider(provider_id).target(config or {})
+    if not target:
+        return False
+    others = RotatingSecret.objects.filter(
+        environment__app__organisation=organisation,
+        authentication_id=authentication_id,
+        deleted_at__isnull=True,
+    ).exclude(id=exclude_id)
+    for other in others:
+        try:
+            if get_provider(other.provider).target(other.config or {}) == target:
+                return True
+        except ProviderError:
+            continue
+    return False
 
 
 def auto_enable_sse(app) -> None:
