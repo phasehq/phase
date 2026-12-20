@@ -32,7 +32,7 @@ from api.models import (
     AuditEvent,
     ProviderCredentials,
 )
-from api.throttling import PlanBasedRateThrottle
+from api.throttling import AgentRequestsRateThrottle, AgentRuntimeRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.audit_logging import get_actor_info, log_audit_event
 from api.utils.rest import get_resolver_request_meta
@@ -138,7 +138,7 @@ _REQUEST_PAGE_SIZE = 100
 class AgentRuntimeAPIView(APIView):
     authentication_classes = [AgentAPIAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
-    throttle_classes = [PlanBasedRateThrottle]
+    throttle_classes = [AgentRuntimeRateThrottle]
     parser_classes = [AgentJSONParser]
     renderer_classes = [CamelCaseJSONRenderer]
 
@@ -704,6 +704,8 @@ def _request_caller(request, request_id, workflow_id):
 
 
 class AgentRequestCollectionView(AgentRuntimeAPIView):
+    throttle_classes = [AgentRequestsRateThrottle]
+
     def get(self, request):
         if set(request.query_params) - {"workflow_id", "status"}:
             raise AgentRuntimeError(
@@ -1297,6 +1299,8 @@ class AgentRequestCollectionView(AgentRuntimeAPIView):
 
 
 class AgentRequestDetailView(AgentRuntimeAPIView):
+    throttle_classes = [AgentRequestsRateThrottle]
+
     def get(self, request, request_id):
         caller = _request_caller(
             request, request_id, request.query_params.get("workflow_id")
@@ -1329,6 +1333,8 @@ class AgentRequestDetailView(AgentRuntimeAPIView):
 
 
 class AgentRequestCancelView(AgentRuntimeAPIView):
+    throttle_classes = [AgentRequestsRateThrottle]
+
     """Cancel only pending work; an approval that won the race stays intact."""
 
     def post(self, request, request_id):

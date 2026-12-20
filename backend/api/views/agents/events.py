@@ -30,7 +30,7 @@ from api.models import (
     AgentWorkflowGrant,
     AgentWorkflowMembership,
 )
-from api.throttling import PlanBasedRateThrottle
+from api.throttling import AgentRuntimeRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.access.permissions import (
     account_can_access_workflow,
@@ -304,7 +304,7 @@ class _AgentEventAuthentication(AgentAPIAuthentication):
 class _AgentEventAPIView(APIView):
     authentication_classes = [_AgentEventAuthentication]
     permission_classes = [IsAuthenticated, IsIPAllowed]
-    throttle_classes = [PlanBasedRateThrottle]
+    throttle_classes = [AgentRuntimeRateThrottle]
     parser_classes = [BoundedAgentEventJSONParser]
     renderer_classes = [CamelCaseJSONRenderer]
 

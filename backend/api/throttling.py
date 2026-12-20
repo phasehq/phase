@@ -1,10 +1,61 @@
+import logging
+
 from rest_framework.throttling import SimpleRateThrottle
 from django.conf import settings
 
 CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
+logger = logging.getLogger(__name__)
 
-class PlanBasedRateThrottle(SimpleRateThrottle):
+
+class LoggedRateThrottle(SimpleRateThrottle):
+    """Logs the first refusal of each caller in each window."""
+
+    def throttle_failure(self):
+        if self.cache.add(f"{self.key}:logged", 1, timeout=self.duration):
+            logger.warning(
+                "Rate limit reached: %s, %s requests in %ss, for %s",
+                self.scope,
+                self.num_requests,
+                self.duration,
+                self.key,
+            )
+        return super().throttle_failure()
+
+
+class TokenRateThrottle(LoggedRateThrottle):
+    """Limits each token on its own, so one machine or script cannot use up
+    another's allowance."""
+
+    holders = (
+        "agent_token",
+        "user_token",
+        "service_account_token",
+        "org_member",
+        "service_account",
+        "agent",
+    )
+
+    def get_cache_key(self, request, view):
+        auth = request.auth if isinstance(request.auth, dict) else {}
+        for holder in self.holders:
+            if auth.get(holder) is not None:
+                ident = f"{holder}_{auth[holder].pk}"
+                break
+        else:
+            ident = f"anon_{self.get_ident(request)}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class AgentRuntimeRateThrottle(TokenRateThrottle):
+    scope = "agent_runtime"
+
+
+class AgentRequestsRateThrottle(TokenRateThrottle):
+    scope = "agent_requests"
+
+
+class PlanBasedRateThrottle(LoggedRateThrottle):
     """
     Limits the rate of API calls based on the Organisation's plan.
     Uses the pre-fetched organisation data from request.auth to avoid DB lookups.

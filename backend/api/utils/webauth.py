@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import re
 import secrets
@@ -47,6 +48,8 @@ from api.utils.device_proof import (
     load_device_public_key,
     verify_device_signature,
 )
+
+logger = logging.getLogger(__name__)
 
 SESSION_TTL_SECONDS = 600
 # How long the sealed token waits for the CLI after approval.
@@ -417,6 +420,10 @@ def limit(kind, key, allowed):
     window, retry_after = _window(time.time())
     count = _increment(f"webauth:rate:{kind}:{key}:{window}", RATE_WINDOW_SECONDS)
     if count > allowed:
+        if count == allowed + 1:
+            logger.warning(
+                "Login request limit reached: %s, %s a minute, for %s", kind, allowed, key
+            )
         raise RateLimited(retry_after)
 
 
@@ -426,6 +433,12 @@ def limit_instance_opens():
     window, retry_after = _window(time.time())
     count = _increment(f"webauth:opens:{window}", INSTANCE_COUNTER_TTL_SECONDS)
     if count > settings.WEBAUTH_MAX_OPENS_PER_MINUTE:
+        if count == settings.WEBAUTH_MAX_OPENS_PER_MINUTE + 1:
+            logger.warning(
+                "Login request limit reached: the instance's %s opens a minute "
+                "(WEBAUTH_MAX_OPENS_PER_MINUTE)",
+                settings.WEBAUTH_MAX_OPENS_PER_MINUTE,
+            )
         raise RateLimited(retry_after)
 
 

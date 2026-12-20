@@ -290,6 +290,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
         "plan_based": PLAN_RATE_LIMITS["DEFAULT"],
+        "agent_runtime": os.getenv("AGENT_RUNTIME_RATE_LIMIT") or "240/min",
+        "agent_requests": os.getenv("AGENT_REQUESTS_RATE_LIMIT") or "120/min",
     },
     "EXCEPTION_HANDLER": "backend.exceptions.custom_exception_handler",
     "DEFAULT_RENDERER_CLASSES": [

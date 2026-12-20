@@ -16,7 +16,7 @@ from api.models import (
     AgentWorkflowMembership,
     Organisation,
 )
-from api.throttling import PlanBasedRateThrottle
+from api.throttling import AgentRuntimeRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.agents import mint_agent_token
 from backend.graphene.agents.mutations import (
@@ -536,8 +536,8 @@ def test_a_throttled_or_network_denied_late_upload_is_refused(
     space, monkeypatch, check
 ):
     if check == "throttle":
-        monkeypatch.setattr(PlanBasedRateThrottle, "allow_request", lambda *args: False)
-        monkeypatch.setattr(PlanBasedRateThrottle, "wait", lambda *args: 30)
+        monkeypatch.setattr(AgentRuntimeRateThrottle, "allow_request", lambda *args: False)
+        monkeypatch.setattr(AgentRuntimeRateThrottle, "wait", lambda *args: 30)
     else:
         monkeypatch.setattr(IsIPAllowed, "has_permission", lambda *args: False)
     ended_at = _disable(space, timedelta(minutes=2))

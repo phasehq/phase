@@ -9,7 +9,7 @@ from graphql import GraphQLError
 from rest_framework.test import APIClient
 
 from api.auth import AgentUser
-from api.throttling import PlanBasedRateThrottle
+from api.throttling import AgentRequestsRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.models import (
     Agent,
@@ -607,8 +607,8 @@ def test_a_network_policy_denial_returns_the_error_envelope(monkeypatch):
 @pytest.mark.django_db
 def test_throttling_returns_a_retryable_error_envelope(monkeypatch):
     runtime = _runtime("throttled", ["read"])
-    monkeypatch.setattr(PlanBasedRateThrottle, "allow_request", lambda *args: False)
-    monkeypatch.setattr(PlanBasedRateThrottle, "wait", lambda *args: 30)
+    monkeypatch.setattr(AgentRequestsRateThrottle, "allow_request", lambda *args: False)
+    monkeypatch.setattr(AgentRequestsRateThrottle, "wait", lambda *args: 30)
 
     response = _made("list requests", runtime)
 
