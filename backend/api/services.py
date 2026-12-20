@@ -110,6 +110,14 @@ class Providers:
         "auth_scheme": "token",
     }
 
+    NETLIFY = {
+        "id": "netlify",
+        "name": "Netlify",
+        "expected_credentials": ["access_token"],
+        "optional_credentials": [],
+        "auth_scheme": "token",
+    }
+
     SUPABASE = {
         "id": "supabase",
         "name": "Supabase",
@@ -279,6 +287,13 @@ class ServiceConfig:
         "name": "Render",
         "provider": Providers.RENDER,
         "resource_type": "service",
+    }
+
+    NETLIFY = {
+        "id": "netlify",
+        "name": "Netlify",
+        "provider": Providers.NETLIFY,
+        "resource_type": "site",
     }
 
     SUPABASE_EDGE_FUNCTIONS = {
