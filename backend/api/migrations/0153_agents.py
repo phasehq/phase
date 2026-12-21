@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0151_logstream_secret_reads_source'),
+        ('api', '0152_aws_parameter_store_sync_choices'),
     ]
 
     operations = [

@@ -175,6 +175,7 @@ from .graphene.mutations.syncing import (
     CreateRenderSync,
     CreateVercelSync,
     GenerateGCPWorkloadIdentityKey,
+    GenerateAWSExternalId,
     ValidateGCPWorkloadIdentity,
 )
 from .graphene.mutations.access import (
@@ -248,8 +249,8 @@ from .graphene.queries.syncing import (
     resolve_coolify_applications,
     resolve_azure_kv_secrets,
     resolve_gcp_secret_manager_secrets,
-    resolve_validate_aws_assume_role_auth,
     resolve_validate_aws_assume_role_credentials,
+    resolve_aws_parameter_store_access,
 )
 from .graphene.queries.identity import (
     resolve_aws_sts_endpoints,
@@ -334,6 +335,7 @@ from .graphene.queries.webauth import (
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
     CreateAWSSecretsManagerSync,
+    CreateAWSParameterStoreSync,
     CreateCloudflarePagesSync,
     CreateGitHubActionsSync,
     CreateGitHubDependabotSync,
@@ -706,6 +708,11 @@ class Query(graphene.ObjectType):
         credential_id=graphene.ID(),
     )
 
+    aws_parameter_store_access = graphene.Boolean(
+        credential_id=graphene.ID(required=True),
+        region=graphene.String(required=True),
+    )
+
     github_repos = graphene.List(
         GitHubRepoType,
         credential_id=graphene.ID(),
@@ -762,13 +769,12 @@ class Query(graphene.ObjectType):
 
     test_nomad_creds = graphene.Field(graphene.Boolean, credential_id=graphene.ID())
 
-    validate_aws_assume_role_auth = graphene.Field(AWSValidationResultType)
-
     validate_aws_assume_role_credentials = graphene.Field(
         AWSValidationResultType,
+        organisation_id=graphene.ID(required=True),
         role_arn=graphene.String(required=True),
         region=graphene.String(),
-        external_id=graphene.String(),
+        sealed_external_id=graphene.String(required=True),
     )
 
     stripe_checkout_details = graphene.Field(
@@ -959,6 +965,8 @@ class Query(graphene.ObjectType):
 
     resolve_aws_secrets = resolve_aws_secret_manager_secrets
 
+    resolve_aws_parameter_store_access = resolve_aws_parameter_store_access
+
     resolve_github_repos = resolve_gh_repos
     resolve_github_orgs = resolve_gh_orgs
     resolve_github_environments = resolve_github_environments
@@ -986,8 +994,6 @@ class Query(graphene.ObjectType):
     resolve_test_vault_creds = resolve_test_vault_creds
 
     resolve_test_nomad_creds = resolve_test_nomad_creds
-
-    resolve_validate_aws_assume_role_auth = resolve_validate_aws_assume_role_auth
 
     resolve_validate_aws_assume_role_credentials = (
         resolve_validate_aws_assume_role_credentials
@@ -1877,6 +1883,7 @@ class Mutation(graphene.ObjectType):
 
     # AWS
     create_aws_secret_sync = CreateAWSSecretsManagerSync.Field()
+    create_aws_parameter_store_sync = CreateAWSParameterStoreSync.Field()
 
     # GitHub
     create_gh_actions_sync = CreateGitHubActionsSync.Field()
@@ -1911,6 +1918,7 @@ class Mutation(graphene.ObjectType):
 
     # GCP Secret Manager
     generate_gcp_workload_identity_key = GenerateGCPWorkloadIdentityKey.Field()
+    generate_aws_external_id = GenerateAWSExternalId.Field()
     validate_gcp_workload_identity = ValidateGCPWorkloadIdentity.Field()
     create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
 

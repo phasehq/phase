@@ -1,8 +1,7 @@
 import { ProviderCredentialsType } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
-import CopyButton from '@/components/common/CopyButton'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { FaCheck, FaSyncAlt } from 'react-icons/fa'
+import { FaCheck } from 'react-icons/fa'
 import GetServerKey from '@/graphql/queries/syncing/getServerKey.gql'
 
 import UpdateProviderCreds from '@/graphql/mutations/syncing/updateProviderCreds.gql'
@@ -11,10 +10,10 @@ import { useMutation, useQuery } from '@apollo/client'
 import { toast } from 'react-toastify'
 import { Input } from '@/components/common/Input'
 import { encryptProviderCredentials, isCredentialSecret } from '@/utils/syncing/general'
-import { generateExternalId } from '@/utils/syncing/aws'
 import { organisationContext } from '@/contexts/organisationContext'
 import { userHasPermission } from '@/utils/access/permissions'
 import { ProviderIcon } from './ProviderIcon'
+import { AWSExternalIdDetails } from './AWS/AWSExternalIdDetails'
 import { AWSRegionPicker } from './AWS/AWSRegionPicker'
 import { DatadogSitePicker } from './Datadog/DatadogSitePicker'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
@@ -68,6 +67,7 @@ export const UpdateProviderCredentials = (props: {
     credential.sealedCredentials ?? []
   )
   const latestRevision = useRef(String(credential.revision))
+  const [sealedExternalId, setSealedExternalId] = useState<string | null>(null)
 
   const [validating, setValidating] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -85,7 +85,9 @@ export const UpdateProviderCredentials = (props: {
     (key) => (credentials[key] ?? '') !== (savedCredential.credentials[key] ?? '')
   )
   const credentialsUpdated =
-    !isEqual(credentials, savedCredential.credentials) || name !== savedCredential.name
+    !isEqual(credentials, savedCredential.credentials) ||
+    name !== savedCredential.name ||
+    !!sealedExternalId
   // Agent Connections of these providers take their hosts from these fields, so saving moves them
   const agentConnectionCount = credential.agentConnectionCount ?? 0
   const agentEndpoint = provider?.id ? AGENT_ENDPOINT_FIELDS[provider.id] : undefined
@@ -115,9 +117,14 @@ export const UpdateProviderCredentials = (props: {
   const handleSaveUpdatedCredentials = async () => {
     setValidationError(null)
     try {
-      const encryptedCredentials = JSON.stringify(
-        await encryptProviderCredentials(credential.provider!, credentials, data.serverPublicKey)
-      )
+      const encryptedCredentials = JSON.stringify({
+        ...(await encryptProviderCredentials(
+          credential.provider!,
+          credentials,
+          data.serverPublicKey
+        )),
+        ...(sealedExternalId && { sealed_external_id: sealedExternalId }),
+      })
 
       // Only re-entered secrets can be validated; kept ones never reach the browser
       if (
@@ -170,6 +177,7 @@ export const UpdateProviderCredentials = (props: {
       setStoredSealedKeys(union(storedSealedKeys, savedSealedKeys))
       setCredentials(visibleCredentials)
       setSavedCredential({ name, credentials: visibleCredentials })
+      setSealedExternalId(null)
       await props.onChanged?.()
       toast.success('Saved credentials')
     } catch (error) {
@@ -219,6 +227,7 @@ export const UpdateProviderCredentials = (props: {
           (field) =>
             field !== 'region' &&
             !(provider?.id === 'datadog' && field === 'site') &&
+            !(provider?.id === 'aws_assume_role' && field === 'external_id') &&
             provider?.id !== 'gcp'
         )
         .map((credentialKey: string) => {
@@ -228,7 +237,7 @@ export const UpdateProviderCredentials = (props: {
           const isStored = isSealed && storedSealedKeys.includes(credentialKey)
           const mustReenter = isStored && movedEndpoints.length > 0
 
-          const input = (
+          return (
             <Input
               key={credentialKey}
               value={credentials[credentialKey] || ''}
@@ -247,44 +256,16 @@ export const UpdateProviderCredentials = (props: {
               disabled={!allowEdit}
             />
           )
-
-          if (provider?.id !== 'aws_assume_role' || credentialKey !== 'external_id') return input
-
-          // The stored External ID can't be shown, so replacing it must hand the
-          // new one over for the role's trust policy
-          const externalId = credentials[credentialKey]
-          return (
-            <div key={credentialKey} className="space-y-2">
-              <div className="flex items-end gap-2">
-                {input}
-                {allowEdit && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    icon={FaSyncAlt}
-                    classString="shrink-0"
-                    onClick={async () =>
-                      handleCredentialChange(credentialKey, await generateExternalId())
-                    }
-                  >
-                    {isStored ? 'Regenerate' : 'Generate'}
-                  </Button>
-                )}
-                {externalId && (
-                  <div className="shrink-0">
-                    <CopyButton value={externalId} />
-                  </div>
-                )}
-              </div>
-              {externalId && (
-                <p className="text-2xs text-neutral-500">
-                  Add this External ID to the role&apos;s trust policy, then save.
-                </p>
-              )}
-            </div>
-          )
         })}
 
+      {credential.provider?.id === 'aws_assume_role' && credential.credentials && (
+        <AWSExternalIdDetails
+          externalId={credentials['external_id']}
+          allowEdit={allowEdit}
+          pending={!!sealedExternalId}
+          onGenerated={setSealedExternalId}
+        />
+      )}
       {(credential.provider?.id === 'aws' || credential.provider?.id === 'aws_assume_role') && (
         <AWSRegionPicker
           value={credentials['region']}

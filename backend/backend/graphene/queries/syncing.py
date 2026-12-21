@@ -196,6 +196,13 @@ def resolve_aws_secret_manager_secrets(root, info, credential_id):
     credential = get_readable_credential(
         info, credential_id, ("aws", "aws_assume_role"), "AWS Secrets Manager"
     )
+    from api.utils.syncing.aws.auth import (
+        ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+        role_arn_outside_assume_role,
+    )
+
+    if role_arn_outside_assume_role(credential):
+        raise GraphQLError(ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE)
 
     pk, sk = get_server_keypair()
 
@@ -227,32 +234,71 @@ def resolve_aws_secret_manager_secrets(root, info, credential_id):
         raise GraphQLError(ex)
 
 
-def resolve_validate_aws_assume_role_auth(root, info):
-    """
-    Validate if AWS assume role authentication is available for the Phase instance.
-    """
-    from api.utils.syncing.aws.auth import validate_aws_assume_role_auth
+def resolve_aws_parameter_store_access(root, info, credential_id, region):
+    credential = get_readable_credential(
+        info, credential_id, ("aws", "aws_assume_role"), "AWS Parameter Store"
+    )
+    from api.utils.syncing.aws.auth import (
+        ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+        role_arn_outside_assume_role,
+    )
+    from api.utils.syncing.aws.parameter_store import (
+        check_parameter_store_access,
+        describe_aws_error,
+        validate_region,
+    )
+
+    if role_arn_outside_assume_role(credential):
+        raise GraphQLError(ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE)
+    try:
+        region = validate_region(region)
+    except ValueError as e:
+        raise GraphQLError(str(e))
+
+    pk, sk = get_server_keypair()
+    credentials = {
+        key: decrypt_asymmetric(credential.credentials[key], sk.hex(), pk.hex())
+        for key in ("role_arn", "external_id", "access_key_id", "secret_access_key")
+        if credential.credentials.get(key)
+    }
 
     try:
-        validation_result = validate_aws_assume_role_auth()
-        return validation_result
+        check_parameter_store_access(credentials, region)
     except Exception as ex:
-        raise GraphQLError(str(ex))
+        raise GraphQLError(
+            f"Phase couldn't list parameters in {region}: {describe_aws_error(ex)}"
+        )
+    return True
 
 
 def resolve_validate_aws_assume_role_credentials(
-    root, info, role_arn, region=None, external_id=None
+    root, info, organisation_id, role_arn, sealed_external_id, region=None
 ):
     """
     Validate if specific AWS assume role credentials can be successfully used.
     """
-    from api.utils.syncing.aws.auth import validate_aws_assume_role_credentials
+    from api.utils.syncing.aws.auth import (
+        AWSExternalIdError,
+        open_external_id,
+        verify_aws_role,
+    )
+
+    org = Organisation.objects.get(id=organisation_id)
+    user = info.context.user
+    if not (
+        user_has_permission(user, "create", "IntegrationCredentials", org)
+        or user_has_permission(user, "update", "IntegrationCredentials", org)
+    ):
+        raise GraphQLError(
+            "You don't have permission to validate Integration Credentials"
+        )
+    try:
+        external_id = open_external_id(sealed_external_id, org.id)
+    except AWSExternalIdError as ex:
+        return {"valid": False, "message": str(ex)}
 
     try:
-        validation_result = validate_aws_assume_role_credentials(
-            role_arn, region, external_id
-        )
-        return validation_result
+        return verify_aws_role(role_arn.strip(), region, external_id)
     except Exception as ex:
         raise GraphQLError(str(ex))
 

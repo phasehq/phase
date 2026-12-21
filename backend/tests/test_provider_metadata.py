@@ -5,7 +5,7 @@ from backend.schema import schema
 EXPECTED_NON_SENSITIVE_CREDENTIALS = {
     "cloudflare": {"account_id"},
     "aws": {"access_key_id", "region"},
-    "aws_assume_role": {"role_arn", "region"},
+    "aws_assume_role": {"role_arn", "region", "external_id"},
     "postgres": {"username", "host", "port", "database"},
     "github": {"host_url", "api_url"},
     "gitlab": {"gitlab_host"},

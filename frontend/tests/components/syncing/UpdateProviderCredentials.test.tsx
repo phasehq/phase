@@ -4,6 +4,7 @@ import { useMutation } from '@apollo/client'
 import { UpdateProviderCredentials } from '@/components/syncing/UpdateProviderCredentials'
 import { organisationContext } from '@/contexts/organisationContext'
 import UpdateProviderCreds from '@/graphql/mutations/syncing/updateProviderCreds.gql'
+import GenerateAwsExternalId from '@/graphql/mutations/syncing/aws/generateAwsExternalId.gql'
 
 jest.mock('@/graphql/queries/syncing/getServerKey.gql', () => ({
   __esModule: true,
@@ -71,8 +72,9 @@ jest.mock('@/components/common/CopyButton', () => ({
     </button>
   ),
 }))
-jest.mock('@/utils/syncing/aws', () => ({
-  generateExternalId: jest.fn(async () => 'generated-external-id'),
+jest.mock('@/graphql/mutations/syncing/aws/generateAwsExternalId.gql', () => ({
+  __esModule: true,
+  default: Symbol('GenerateAwsExternalId'),
 }))
 jest.mock('@/components/syncing/DeleteProviderCredentialDialog', () => ({
   DeleteProviderCredentialDialog: () => <button type="button">Delete</button>,
@@ -87,6 +89,7 @@ describe('UpdateProviderCredentials', () => {
   let root: Root
   let updateCredentials: jest.Mock
   let validateRotationCredentials: jest.Mock
+  let generateExternalId: jest.Mock
 
   beforeEach(() => {
     container = document.createElement('div')
@@ -94,12 +97,15 @@ describe('UpdateProviderCredentials', () => {
     root = createRoot(container)
     updateCredentials = jest.fn()
     validateRotationCredentials = jest.fn()
+    generateExternalId = jest.fn()
     ;(useMutation as jest.Mock)
       .mockReset()
       .mockImplementation((document) =>
         document === UpdateProviderCreds
           ? [updateCredentials, { loading: false }]
-          : [validateRotationCredentials, { loading: false }]
+          : document === GenerateAwsExternalId
+            ? [generateExternalId, { loading: false }]
+            : [validateRotationCredentials, { loading: false }]
       )
   })
 
@@ -301,75 +307,69 @@ describe('UpdateProviderCredentials', () => {
     expect(container.textContent).toContain('to the new GitLab host')
   })
 
-  test('regenerates a sealed AWS External ID and hands the new value over', async () => {
-    updateCredentials.mockResolvedValue(savedRevision('revision-2'))
+  const awsRole = {
+    id: 'aws_assume_role',
+    name: 'AWS Assume Role',
+    expectedCredentials: ['role_arn', 'region'],
+    optionalCredentials: ['external_id'],
+    nonSensitiveCredentials: ['role_arn', 'region', 'external_id'],
+    endpointCredentials: ['role_arn'],
+  }
+
+  test('shows a stored AWS External ID with nothing to replace it', async () => {
     await renderEditable({
       id: 'credential-1',
       revision: 'revision-1',
       name: 'AWS role',
-      credentials: JSON.stringify({ role_arn: 'arn:aws:iam::1:role/phase', region: 'us-east-2' }),
-      sealedCredentials: ['external_id'],
-      provider: {
-        id: 'aws_assume_role',
-        name: 'AWS Assume Role',
-        expectedCredentials: ['role_arn', 'region'],
-        optionalCredentials: ['external_id'],
-        nonSensitiveCredentials: ['role_arn', 'region'],
-        endpointCredentials: ['role_arn'],
-      },
+      credentials: JSON.stringify({
+        role_arn: 'arn:aws:iam::1:role/phase',
+        region: 'us-east-2',
+        external_id: 'stored-external-id',
+      }),
+      sealedCredentials: [],
+      provider: awsRole,
     })
 
-    expect(field('EXTERNAL ID (Optional)').placeholder).toBe('•'.repeat(40))
-    expect(field('EXTERNAL ID (Optional)').required).toBe(false)
-    expect(button('Generate')).toBeUndefined()
-    expect(container.querySelector('[data-copy]')).toBeNull()
-
-    await typeInto(field('ROLE ARN'), 'arn:aws:iam::2:role/phase')
-    expect(field('EXTERNAL ID (Optional)').required).toBe(true)
-    expect(field('EXTERNAL ID (Optional)').placeholder).toBe('Re-enter to change ROLE ARN')
-    await typeInto(field('ROLE ARN'), 'arn:aws:iam::1:role/phase')
-
-    await act(async () => button('Regenerate')!.click())
-
-    // Masked like any sealed field, but revealable and copyable before saving
-    expect(field('EXTERNAL ID (Optional)').type).toBe('password')
-    expect(field('EXTERNAL ID (Optional)').value).toBe('generated-external-id')
+    expect(field('EXTERNAL ID').value).toBe('stored-external-id')
+    expect(field('EXTERNAL ID').readOnly).toBe(true)
     expect(container.querySelector('[data-copy]')?.getAttribute('data-copy')).toBe(
-      'generated-external-id'
+      'stored-external-id'
     )
-    expect(container.textContent).toContain("Add this External ID to the role's trust policy")
-
-    await act(async () => button('Save')!.click())
-    expect(JSON.parse(updateCredentials.mock.calls[0][0].variables.credentials)).toEqual({
-      role_arn: 'arn:aws:iam::1:role/phase',
-      region: 'us-east-2',
-      external_id: 'generated-external-id',
-    })
-    expect(field('EXTERNAL ID (Optional)').value).toBe('')
-    expect(container.querySelector('[data-copy]')).toBeNull()
-    expect(button('Regenerate')).toBeDefined()
+    expect(button('Generate')).toBeUndefined()
   })
 
-  test('offers Generate when no External ID is stored', async () => {
+  test('makes an External ID for a credential without one and saves its package', async () => {
+    updateCredentials.mockResolvedValue(savedRevision('revision-2'))
+    generateExternalId.mockResolvedValue({
+      data: {
+        generateAwsExternalId: {
+          externalId: {
+            externalId: 'made-by-phase',
+            sealedExternalId: 'sealed-package',
+            principalArn: 'arn:aws:iam::499:role/anchor',
+          },
+        },
+      },
+    })
     await renderEditable({
       id: 'credential-1',
       revision: 'revision-1',
       name: 'AWS role',
       credentials: JSON.stringify({ role_arn: 'arn:aws:iam::1:role/phase', region: 'us-east-2' }),
       sealedCredentials: [],
-      provider: {
-        id: 'aws_assume_role',
-        name: 'AWS Assume Role',
-        expectedCredentials: ['role_arn', 'region'],
-        optionalCredentials: ['external_id'],
-        nonSensitiveCredentials: ['role_arn', 'region'],
-        endpointCredentials: ['role_arn'],
-      },
+      provider: awsRole,
     })
 
-    expect(field('EXTERNAL ID (Optional)').placeholder).toBe('')
-    expect(button('Regenerate')).toBeUndefined()
-    expect(button('Generate')).toBeDefined()
+    expect(container.textContent).toContain('No External ID.')
+    await act(async () => button('Generate')!.click())
+    expect(field('EXTERNAL ID').value).toBe('made-by-phase')
+
+    await act(async () => button('Save')!.click())
+    expect(JSON.parse(updateCredentials.mock.calls[0][0].variables.credentials)).toEqual({
+      role_arn: 'arn:aws:iam::1:role/phase',
+      region: 'us-east-2',
+      sealed_external_id: 'sealed-package',
+    })
   })
 
   test('disables every editable control and hides Save for a delete-only viewer', async () => {

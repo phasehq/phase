@@ -58,6 +58,7 @@ type Query {
   cloudflarePagesProjects(credentialId: ID): [CloudFlarePagesType]
   cloudflareWorkers(credentialId: ID): [CloudflareWorkerType]
   awsSecrets(credentialId: ID): [AWSSecretType]
+  awsParameterStoreAccess(credentialId: ID!, region: String!): Boolean
   githubRepos(credentialId: ID): [GitHubRepoType]
   githubOrgs(credentialId: ID): [GitHubOrgType]
   githubEnvironments(credentialId: ID, owner: String, repoName: String): [String]
@@ -76,8 +77,7 @@ type Query {
   testVercelCreds(credentialId: ID): Boolean
   testVaultCreds(credentialId: ID): Boolean
   testNomadCreds(credentialId: ID): Boolean
-  validateAwsAssumeRoleAuth: AWSValidationResultType
-  validateAwsAssumeRoleCredentials(roleArn: String!, region: String, externalId: String): AWSValidationResultType
+  validateAwsAssumeRoleCredentials(organisationId: ID!, roleArn: String!, region: String, sealedExternalId: String!): AWSValidationResultType
   stripeCheckoutDetails(stripeSessionId: String!, organisationId: ID!): StripeCheckoutDetails
   stripeSubscriptionDetails(organisationId: ID): StripeSubscriptionDetails
   organisationHasPendingInvoices(organisationId: ID!): Boolean
@@ -1483,6 +1483,7 @@ type AWSValidationResultType {
   method: String
   error: String
   assumedRoleArn: String
+  roleIgnoresExternalId: Boolean
 }
 
 type StripeCheckoutDetails {
@@ -2392,6 +2393,7 @@ type Mutation {
   createCloudflarePagesSync(credentialId: ID, deploymentId: ID, envId: ID, path: String, projectEnv: String, projectName: String): CreateCloudflarePagesSync
   createCloudflareWorkersSync(credentialId: ID, envId: ID, path: String, workerName: String): CreateCloudflareWorkersSync
   createAwsSecretSync(credentialId: ID, envId: ID, kmsId: String, path: String, secretName: String): CreateAWSSecretsManagerSync
+  createAwsParameterStoreSync(configAsString: Boolean, credentialId: ID, envId: ID, kmsKeyId: String, parameterPath: String, path: String, region: String): CreateAWSParameterStoreSync
   createGhActionsSync(credentialId: ID, envId: ID, environmentName: String, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubActionsSync
   createGhDependabotSync(credentialId: ID, envId: ID, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubDependabotSync
   createVaultSync(credentialId: ID, engine: String, envId: ID, path: String, vaultPath: String): CreateVaultSync
@@ -2412,6 +2414,7 @@ type Mutation {
   the private key is never readable there.
   """
   generateGcpWorkloadIdentityKey(organisationId: ID!): GenerateGCPWorkloadIdentityKey
+  generateAwsExternalId(organisationId: ID!): GenerateAWSExternalId
 
   """
   Exchange a token with Google using credentials that aren't saved yet:
@@ -3156,6 +3159,10 @@ type CreateAWSSecretsManagerSync {
   sync: EnvironmentSyncType
 }
 
+type CreateAWSParameterStoreSync {
+  sync: EnvironmentSyncType
+}
+
 type CreateGitHubActionsSync {
   sync: EnvironmentSyncType
 }
@@ -3227,6 +3234,16 @@ type GCPWorkloadIdentityKeyType {
   keyId: String
   jwks: String
   sealedIdentity: String
+}
+
+type GenerateAWSExternalId {
+  externalId: AWSExternalIdType
+}
+
+type AWSExternalIdType {
+  externalId: String
+  sealedExternalId: String
+  principalArn: String
 }
 
 """

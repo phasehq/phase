@@ -192,37 +192,6 @@ def test_moving_an_endpoint_requires_re_entering_the_sealed_values(member):
     assert get_credentials(credential.id)["host"] == "replica.internal.example"
 
 
-def test_an_empty_sealed_value_is_neither_reported_nor_required(member):
-    role = "arn:aws:iam::111111111111:role/phase"
-    credential = _credential(
-        member,
-        "aws_assume_role",
-        {"role_arn": role, "region": "us-east-1", "external_id": ""},
-    )
-    assert get_sealed_credential_keys(credential) == []
-
-    other_role = "arn:aws:iam::222222222222:role/phase"
-    credential = _update(
-        member, credential, {"role_arn": other_role, "region": "us-east-1"}
-    )
-    assert get_credentials(credential.id)["external_id"] == ""
-
-    credential = _update(
-        member,
-        credential,
-        {"role_arn": other_role, "region": "us-east-1", "external_id": "generated"},
-    )
-    assert get_sealed_credential_keys(credential) == ["external_id"]
-
-    credential = _update(
-        member, credential, {"role_arn": other_role, "region": "eu-west-1"}
-    )
-    assert get_credentials(credential.id)["external_id"] == "generated"
-
-    with pytest.raises(GraphQLError, match="Re-enter EXTERNAL ID to change ROLE ARN"):
-        _update(member, credential, {"role_arn": role, "region": "eu-west-1"})
-
-
 def test_an_omitted_sealed_value_stored_empty_is_kept(member):
     credential = _credential(
         member,

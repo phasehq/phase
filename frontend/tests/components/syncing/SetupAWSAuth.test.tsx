@@ -5,11 +5,11 @@ import type { ProviderType } from '@/apollo/graphql'
 
 jest.mock('@/graphql/queries/syncing/getSavedCredentials.gql', () => ({}))
 jest.mock('@/graphql/mutations/syncing/saveNewProviderCreds.gql', () => ({}))
-jest.mock('@/graphql/queries/syncing/aws/validateAssumeRoleAuth.gql', () => ({}))
+jest.mock('@/graphql/mutations/syncing/aws/generateAwsExternalId.gql', () => ({}))
 jest.mock('@/graphql/queries/syncing/aws/validateAssumeRoleCredentials.gql', () => ({}))
 jest.mock('@apollo/client', () => {
   // Stable functions: the component's effects depend on their identity.
-  const mutation = [jest.fn(), { loading: false }]
+  const mutation = [jest.fn().mockResolvedValue({ data: undefined }), { loading: false }]
   const lazyQuery = [jest.fn().mockResolvedValue({ data: undefined })]
   return {
     ...jest.requireActual('@apollo/client'),
@@ -25,6 +25,7 @@ jest.mock('@/contexts/organisationContext', () => ({
 jest.mock('@/utils/syncing/general', () => ({ encryptProviderCredentials: jest.fn() }))
 jest.mock('@/components/syncing/ProviderIcon', () => ({ ProviderIcon: () => null }))
 jest.mock('@/components/syncing/AWS/AWSRegionPicker', () => ({ AWSRegionPicker: () => null }))
+jest.mock('@/components/syncing/GCP/GCPScriptTabs', () => ({ GCPScriptTabs: () => null }))
 jest.mock('react-toastify', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }

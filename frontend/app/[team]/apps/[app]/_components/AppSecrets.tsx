@@ -130,6 +130,7 @@ import {
 import {
   alignServerRows,
   appSecretRowIsEdited,
+  batchPerTick,
   carryRowKeys,
   DeployedChanges,
   deployReferenceErrors,
@@ -432,11 +433,9 @@ export const AppSecrets = ({
 
   const [bulkProcessSecrets, { loading: bulkUpdatePending }] = useMutation(BulkProcessSecrets)
   const [readSecrets] = useMutation(LogSecretReads)
-  // One mutation for every cell's reveal logging, instead of one hook per cell
-  const logSecretReads = useCallback(
-    (ids: string[]) => {
-      readSecrets({ variables: { ids } })
-    },
+  // One mutation for every cell's read logging; a change across many values sends one request
+  const logSecretReads = useMemo(
+    () => batchPerTick((ids) => readSecrets({ variables: { ids } })),
     [readSecrets]
   )
   const [updateEnvOrder] = useMutation(UpdateEnvOrder)

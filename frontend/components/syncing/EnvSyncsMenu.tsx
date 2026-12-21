@@ -97,50 +97,79 @@ const lastRun = (sync: EnvironmentSyncType) =>
       ? relativeTimeFromDates(new Date(sync.lastSync))
       : 'never'
 
+/** A sync's place on the app's syncing tab, which opens at its runs */
+export const syncHref = (syncsHref: string, syncId: string) =>
+  `${syncsHref}?sync=${encodeURIComponent(syncId)}`
+
+const ROW = 'flex items-center gap-3 px-3 py-2'
+
 /** One sync: its target and folder, and how its latest run (or the run given) went */
 export const SyncRow = ({
   sync,
   status = sync.status,
   when = lastRun(sync),
+  href,
 }: {
   sync: EnvironmentSyncType
   status?: ApiEnvironmentSyncStatusChoices | ApiEnvironmentSyncEventStatusChoices
   when?: string
-}) => (
-  <li className={clsx('flex items-center gap-3 px-3 py-2', !sync.isActive && 'opacity-60')}>
-    <span className="shrink-0 text-base">
-      <ProviderIcon providerId={sync.serviceInfo?.id ?? ''} />
-    </span>
-    <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-1.5 text-xs leading-5">
-        <span className="shrink-0 font-medium">{sync.serviceInfo?.name}</span>
-        {!sync.isActive && (
-          <span className="shrink-0 rounded bg-neutral-500/20 px-1.5 text-3xs leading-4 text-neutral-500">
-            Paused
+  /** Makes the row a link, to where the sync's runs can be looked into */
+  href?: string
+}) => {
+  const content = (
+    <>
+      <span className="shrink-0 text-base">
+        <ProviderIcon providerId={sync.serviceInfo?.id ?? ''} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-xs leading-5">
+          <span className="shrink-0 font-medium">{sync.serviceInfo?.name}</span>
+          {!sync.isActive && (
+            <span className="shrink-0 rounded bg-neutral-500/20 px-1.5 text-3xs leading-4 text-neutral-500">
+              Paused
+            </span>
+          )}
+          <span aria-hidden className="shrink-0 text-neutral-500">
+            ·
           </span>
-        )}
-        <span aria-hidden className="shrink-0 text-neutral-500">
-          ·
-        </span>
-        {/* A long destination fades out at the edge rather than wrapping */}
-        <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]">
-          <ServiceInfo sync={sync} />
+          {/* A long destination fades out at the edge rather than wrapping */}
+          <div className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]">
+            <ServiceInfo sync={sync} />
+          </div>
+        </div>
+        <div
+          className="flex items-center gap-1 font-mono text-3xs leading-4 text-neutral-500"
+          title="This sync sends the secrets in this folder only"
+        >
+          <FaFolder className="shrink-0 text-[9px]" />
+          {syncFolderLabel(sync.path)}
         </div>
       </div>
-      <div
-        className="flex items-center gap-1 font-mono text-3xs leading-4 text-neutral-500"
-        title="This sync sends the secrets in this folder only"
-      >
-        <FaFolder className="shrink-0 text-[9px]" />
-        {syncFolderLabel(sync.path)}
+      <div className="flex shrink-0 flex-col items-end leading-5">
+        {status && <SyncStatusIndicator status={status} showLabel />}
+        <span className="text-3xs leading-4 text-neutral-500">{when}</span>
       </div>
-    </div>
-    <div className="flex shrink-0 flex-col items-end leading-5">
-      {status && <SyncStatusIndicator status={status} showLabel />}
-      <span className="text-3xs leading-4 text-neutral-500">{when}</span>
-    </div>
-  </li>
-)
+    </>
+  )
+
+  return (
+    <li className={clsx(!sync.isActive && 'opacity-60')}>
+      {href ? (
+        <Link
+          href={href}
+          className={clsx(
+            ROW,
+            'transition-colors hover:bg-zinc-200/70 focus:outline-none focus-visible:bg-zinc-200/70 dark:hover:bg-zinc-700/60 dark:focus-visible:bg-zinc-700/60'
+          )}
+        >
+          {content}
+        </Link>
+      ) : (
+        <div className={ROW}>{content}</div>
+      )}
+    </li>
+  )
+}
 
 /** Steps down as its header (a size container) narrows, so the env name keeps the room */
 export const EnvSyncsMenu = ({
@@ -213,7 +242,7 @@ export const EnvSyncsMenu = ({
           </div>
           <ul className="max-h-80 divide-y divide-neutral-500/15 overflow-y-auto">
             {syncs.map((sync) => (
-              <SyncRow key={sync.id} sync={sync} />
+              <SyncRow key={sync.id} sync={sync} href={syncHref(manageHref, sync.id)} />
             ))}
           </ul>
           <div className="border-t border-neutral-500/20 bg-zinc-200/50 px-3 py-1.5 text-3xs text-neutral-500 dark:bg-zinc-900/40">

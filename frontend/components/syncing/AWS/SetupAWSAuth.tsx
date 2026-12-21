@@ -1,22 +1,37 @@
 import { ProviderType } from '@/apollo/graphql'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
 import SaveNewProviderCreds from '@/graphql/mutations/syncing/saveNewProviderCreds.gql'
-import ValidateAWSAssumeRoleAuth from '@/graphql/queries/syncing/aws/validateAssumeRoleAuth.gql'
+import GenerateAwsExternalId from '@/graphql/mutations/syncing/aws/generateAwsExternalId.gql'
 import ValidateAWSAssumeRoleCredentials from '@/graphql/queries/syncing/aws/validateAssumeRoleCredentials.gql'
-import { useState, useEffect, useContext, Fragment, useCallback, useId, useRef } from 'react'
+import { useState, useEffect, useContext, useRef, Fragment } from 'react'
 import { Button } from '../../common/Button'
 import { useMutation, useLazyQuery } from '@apollo/client'
 import { Input } from '../../common/Input'
 import { organisationContext } from '@/contexts/organisationContext'
 import { toast } from 'react-toastify'
 import { encryptProviderCredentials } from '@/utils/syncing/general'
+import { encryptAsymmetric } from '@/utils/crypto'
 import { ProviderIcon } from '../ProviderIcon'
 import { AWSRegionPicker } from './AWSRegionPicker'
-import { awsRegions, generateExternalId } from '@/utils/syncing/aws'
+import {
+  AWS_ACCOUNT_ID_REGEX,
+  AWS_INTEGRATIONS,
+  AWS_ROLE_ARN_REGEX,
+  awsCloudShellUrl,
+  awsPartition,
+  awsRegions,
+  awsRoleArn,
+  awsRoleNameForExternalId,
+  awsSetupScript,
+} from '@/utils/syncing/aws'
 import Link from 'next/link'
 import { Tab } from '@headlessui/react'
 import clsx from 'clsx'
 import { Alert } from '../../common/Alert'
+import CopyButton from '../../common/CopyButton'
+import Spinner from '../../common/Spinner'
+import { GCPScriptTabs } from '../GCP/GCPScriptTabs'
+import { FaCopy, FaExternalLinkAlt } from 'react-icons/fa'
 import { MdMenuBook } from 'react-icons/md'
 
 interface CredentialState {
@@ -26,10 +41,12 @@ interface CredentialState {
 interface ValidationResult {
   valid: boolean
   message: string
-  method?: string
   error?: string
   assumedRoleArn?: string
+  roleIgnoresExternalId?: boolean | null
 }
+
+type ExternalId = { externalId: string; sealedExternalId: string; principalArn: string | null }
 
 export const SetupAWSAuth = (props: {
   provider: ProviderType
@@ -46,7 +63,6 @@ export const SetupAWSAuth = (props: {
   onBack: () => void
 }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
-  const externalIdInputId = useId()
 
   const [tabIndex, setTabIndex] = useState(
     props.exactProvider && props.provider.id === 'aws' ? 1 : 0
@@ -54,128 +70,68 @@ export const SetupAWSAuth = (props: {
   const [name, setName] = useState<string>(props.initialName || 'AWS credentials')
   const nameIsCustom = useRef(Boolean(props.initialName))
   const [credentials, setCredentials] = useState<CredentialState>({})
-  const [authValidation, setAuthValidation] = useState<ValidationResult | null>(null)
   const [credentialsValidation, setCredentialsValidation] = useState<ValidationResult | null>(null)
 
+  const [externalId, setExternalId] = useState<ExternalId | null>(null)
+  const [externalIdError, setExternalIdError] = useState<string | null>(null)
+  const [accountId, setAccountId] = useState('')
+  const [roleArn, setRoleArn] = useState('')
+  const [roleArnIsCustom, setRoleArnIsCustom] = useState(false)
+  const [busy, setBusy] = useState(false)
+
   const [saveNewCreds] = useMutation(SaveNewProviderCreds)
-  const [validateAuth] = useLazyQuery(ValidateAWSAssumeRoleAuth)
+  const [generateExternalId] = useMutation(GenerateAwsExternalId)
   const [validateCredentials] = useLazyQuery(ValidateAWSAssumeRoleCredentials)
-
-  const validateAssumeRoleCredentials = useCallback(async () => {
-    if (!credentials['role_arn'] || credentials['role_arn'].trim() === '') {
-      setCredentialsValidation(null)
-      return
-    }
-
-    try {
-      const { data } = await validateCredentials({
-        variables: {
-          roleArn: credentials['role_arn'],
-          region: credentials['region'],
-          externalId: credentials['external_id'] || null,
-        },
-        fetchPolicy: 'network-only',
-      })
-      if (data?.validateAwsAssumeRoleCredentials) {
-        setCredentialsValidation(data.validateAwsAssumeRoleCredentials)
-      } else {
-        setCredentialsValidation({
-          valid: false,
-          message: 'Validation query did not return expected data.',
-          error: 'Empty or malformed response from validateAwsAssumeRoleCredentials query',
-        })
-      }
-    } catch (error) {
-      setCredentialsValidation({
-        valid: false,
-        message: 'Failed to validate role credentials',
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }, [credentials, validateCredentials, setCredentialsValidation])
-
-  const validateAssumeRoleAuth = useCallback(async () => {
-    try {
-      const { data } = await validateAuth()
-      if (data?.validateAwsAssumeRoleAuth) {
-        setAuthValidation(data.validateAwsAssumeRoleAuth)
-      }
-    } catch (error) {
-      setAuthValidation({
-        valid: false,
-        message: 'Failed to validate assume role authentication',
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }, [validateAuth])
 
   useEffect(() => {
     const initialCredentials: CredentialState = {}
 
-    // Always initialize region
-    initialCredentials['region'] = awsRegions[0].region
-
     if (tabIndex === 0) {
-      // Assume Role tab - initialize assume role fields
-      initialCredentials['role_arn'] = ''
-      initialCredentials['external_id'] = ''
       if (!nameIsCustom.current) setName('AWS Assume Role credentials')
-
-      // Validate assume role authentication when switching to assume role tab
-      validateAssumeRoleAuth()
     } else {
       // Access Keys tab - initialize access key fields
       initialCredentials['access_key_id'] = ''
       initialCredentials['secret_access_key'] = ''
       if (!nameIsCustom.current) setName('AWS Access Keys credentials')
-      setAuthValidation(null)
-      setCredentialsValidation(null)
     }
+    setCredentialsValidation(null)
 
-    setCredentials(initialCredentials)
-  }, [tabIndex, validateAssumeRoleAuth])
+    setCredentials((previous) => ({
+      ...initialCredentials,
+      region: previous['region'] ?? awsRegions[0].region,
+    }))
+  }, [tabIndex])
 
-  // Validate credentials when role ARN changes (for assume role tab)
+  const externalIdRequested = useRef(false)
   useEffect(() => {
-    if (tabIndex === 0 && credentials['role_arn'] && credentials['role_arn'].trim() !== '') {
-      validateAssumeRoleCredentials()
-    } else {
-      setCredentialsValidation(null)
-    }
-  }, [tabIndex, credentials, validateAssumeRoleCredentials, setCredentialsValidation])
+    if (!organisation || tabIndex !== 0 || externalIdRequested.current) return
+    externalIdRequested.current = true
+    generateExternalId({ variables: { organisationId: organisation.id } })
+      .then(({ data }) => {
+        setExternalId(data?.generateAwsExternalId?.externalId ?? null)
+        setExternalIdError(null)
+      })
+      .catch((error) => setExternalIdError(error.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organisation?.id, tabIndex])
+
+  const accountIdIsValid = AWS_ACCOUNT_ID_REGEX.test(accountId.trim())
+  const principalArn = externalId?.principalArn ?? null
+  const partition = principalArn ? awsPartition(principalArn) : 'aws'
+  const roleName = externalId && principalArn ? awsRoleNameForExternalId(externalId.externalId) : ''
+
+  useEffect(() => {
+    if (roleArnIsCustom || !roleName) return
+    setRoleArn(accountIdIsValid ? awsRoleArn(partition, accountId, roleName) : '')
+  }, [accountId, accountIdIsValid, partition, roleName, roleArnIsCustom])
+
+  const roleArnIsValid = AWS_ROLE_ARN_REGEX.test(roleArn.trim())
 
   const handleCredentialChange = (key: string, value: string) => {
     setCredentials({ ...credentials, [key]: value })
   }
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
-    e.preventDefault()
-
-    // Determine the provider ID based on the selected tab
-    const providerId = tabIndex === 0 ? 'aws_assume_role' : 'aws'
-
-    // Create the appropriate provider object for encryption
-    const providerForEncryption =
-      tabIndex === 0
-        ? {
-            // AWS Assume Role provider
-            id: 'aws_assume_role',
-            name: 'AWS Assume Role',
-            expectedCredentials: ['role_arn', 'region'],
-            optionalCredentials: ['external_id'],
-          }
-        : {
-            // AWS Access Keys provider
-            id: 'aws',
-            name: 'AWS',
-            expectedCredentials: ['access_key_id', 'secret_access_key', 'region'],
-            optionalCredentials: [],
-          }
-
-    const encryptedCredentials = JSON.stringify(
-      await encryptProviderCredentials(providerForEncryption, credentials, props.serverPublicKey)
-    )
-
+  const save = async (providerId: string, encryptedCredentials: string) => {
     const result = await saveNewCreds({
       variables: {
         orgId: organisation!.id,
@@ -202,7 +158,81 @@ export const SetupAWSAuth = (props: {
     )
   }
 
+  const assumeRoleCredentials = async () =>
+    JSON.stringify({
+      role_arn: await encryptAsymmetric(roleArn.trim(), props.serverPublicKey),
+      region: await encryptAsymmetric(credentials['region'], props.serverPublicKey),
+      sealed_external_id: externalId!.sealedExternalId,
+    })
+
+  const handleSubmit = async (e: { preventDefault: () => void }) => {
+    e.preventDefault()
+
+    if (tabIndex === 1) {
+      const encryptedCredentials = JSON.stringify(
+        await encryptProviderCredentials(
+          {
+            expectedCredentials: ['access_key_id', 'secret_access_key', 'region'],
+            optionalCredentials: [],
+          },
+          credentials,
+          props.serverPublicKey
+        )
+      )
+      await save('aws', encryptedCredentials)
+      return
+    }
+
+    if (busy || !externalId || !roleArnIsValid) return
+    setBusy(true)
+    try {
+      const { data } = await validateCredentials({
+        variables: {
+          organisationId: organisation!.id,
+          roleArn: roleArn.trim(),
+          region: credentials['region'],
+          sealedExternalId: externalId.sealedExternalId,
+        },
+        fetchPolicy: 'network-only',
+      })
+      const result: ValidationResult = data?.validateAwsAssumeRoleCredentials ?? {
+        valid: false,
+        message: 'Could not verify this role.',
+      }
+      setCredentialsValidation(result)
+      if (result.valid) await save('aws_assume_role', await assumeRoleCredentials())
+    } catch (error: any) {
+      toast.error(error?.message ?? 'Failed to save credentials')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const docsLink = 'https://docs.phase.dev/integrations/platforms/aws-secrets-manager'
+
+  const scriptTabs = AWS_INTEGRATIONS.map((integration) => ({
+    name: integration.name,
+    script:
+      externalId && principalArn && accountIdIsValid
+        ? awsSetupScript({
+            accountId,
+            roleName,
+            principalArn,
+            externalId: externalId.externalId,
+            integration,
+          })
+        : null,
+  }))
+
+  const scriptPlaceholder = !externalId ? (
+    <div className="flex justify-center">
+      <Spinner size="sm" />
+    </div>
+  ) : !principalArn ? (
+    "Phase can't write the script without its own AWS identity."
+  ) : (
+    'Enter your AWS account ID above to generate the setup script.'
+  )
 
   return (
     <form className="space-y-6" onSubmit={handleSubmit}>
@@ -256,14 +286,16 @@ export const SetupAWSAuth = (props: {
       <div className="text-neutral-500 space-y-4">
         {tabIndex === 0 ? (
           <>
-            <p>Use AWS STS to assume a role for authentication.</p>
+            <p>
+              Phase assumes a role in your AWS account, with an External ID it made for this
+              organisation.
+            </p>
 
-            {/* Auth validation alert */}
-            {authValidation && !authValidation.valid && (
+            {externalId && !principalArn && (
               <Alert variant="warning" icon={true}>
-                <div className="space-y-2">
-                  <div className="font-medium">Integration Credentials Warning</div>
-                  <div className="text-sm">{authValidation.message}</div>
+                <div className="text-sm">
+                  Phase couldn&apos;t look up its own AWS identity, so it can&apos;t assume a role.
+                  On a self-hosted instance, set up the AWS integration first.
                 </div>
               </Alert>
             )}
@@ -275,59 +307,118 @@ export const SetupAWSAuth = (props: {
 
       {tabIndex === 0 ? (
         // Assume Role fields
-        <>
-          {/* Credential validation alerts */}
-          {credentialsValidation && !credentialsValidation.valid && (
-            <Alert variant="danger" icon={true} size="sm">
-              <div className="space-y-1">
-                <div className="font-medium">Role Validation Failed</div>
-                <div className="text-xs">{credentialsValidation.message}</div>
+        externalIdError ? (
+          <Alert variant="danger" icon>
+            {externalIdError}
+          </Alert>
+        ) : (
+          <>
+            <div className="space-y-3">
+              <div className="font-medium text-black dark:text-white">
+                1. Enter your AWS account ID
               </div>
-            </Alert>
-          )}
-
-          {credentialsValidation && credentialsValidation.valid && (
-            <Alert variant="success" icon={true} size="sm">
-              <div className="text-xs">
-                Successfully validated role:{' '}
-                <span className="font-mono">{credentialsValidation.assumedRoleArn}</span>
+              <div className="space-y-2">
+                <div className="flex items-baseline gap-x-3">
+                  <label htmlFor="aws-account-id" className="shrink-0 text-neutral-500 text-xs">
+                    Account ID
+                    <span className="text-red-500 ml-1">*</span>
+                  </label>
+                  <p className="min-w-0 text-neutral-500 text-2xs">
+                    The 12 digits in the account menu at the top right of the AWS console.
+                  </p>
+                </div>
+                <Input
+                  id="aws-account-id"
+                  value={accountId}
+                  setValue={(value) => {
+                    setAccountId(value)
+                    setCredentialsValidation(null)
+                  }}
+                  placeholder="123456789012"
+                  inputMode="numeric"
+                />
               </div>
-            </Alert>
-          )}
-
-          <Input
-            value={credentials['role_arn'] || ''}
-            setValue={(value) => handleCredentialChange('role_arn', value)}
-            label="ARN OF ROLE TO BE ASSUMED"
-            placeholder="arn:aws:iam::123456789012:role/your-role"
-            required
-            secret={false}
-          />
-          <div className="space-y-2 w-full">
-            <label className="block text-neutral-500 text-sm mb-2" htmlFor={externalIdInputId}>
-              EXTERNAL ID (Optional)
-            </label>
-            <div className="flex justify-between w-full bg-zinc-100 dark:bg-zinc-800 ring-1 ring-inset ring-neutral-500/40 focus-within:ring-1 focus-within:ring-inset focus-within:ring-emerald-500 rounded-md p-px">
-              <input
-                id={externalIdInputId}
-                type="text"
-                value={credentials['external_id'] || ''}
-                onChange={(e) => handleCredentialChange('external_id', e.target.value)}
-                placeholder="Optional"
-                className="custom w-full text-zinc-800 dark:text-white bg-zinc-100 dark:bg-zinc-800 rounded-md"
-              />
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={async () =>
-                  handleCredentialChange('external_id', await generateExternalId())
-                }
-              >
-                Generate
-              </Button>
+              {accountId && !accountIdIsValid && (
+                <p className="text-red-500 text-xs">Enter the 12-digit AWS account ID.</p>
+              )}
             </div>
-          </div>
-        </>
+
+            <div className="space-y-3">
+              <div className="font-medium text-black dark:text-white">
+                2. Create the role for Phase
+              </div>
+              <GCPScriptTabs tabs={scriptTabs} placeholder={scriptPlaceholder} />
+              {principalArn && (
+                <p className="text-neutral-500 text-xs">
+                  Run this in{' '}
+                  <a
+                    href={awsCloudShellUrl(partition)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-emerald-500 inline-flex items-center gap-1"
+                  >
+                    AWS CloudShell <FaExternalLinkAlt className="text-2xs" />
+                  </a>{' '}
+                  or any bash shell signed in to the account. It creates the role{' '}
+                  <code>{roleName}</code> and gives Phase what the integration needs. It&apos;s safe
+                  to run again, and running another tab adds that integration to the same role. Keep
+                  this form open until it&apos;s saved: each visit makes a new External ID.
+                </p>
+              )}
+              <div
+                className={`flex flex-wrap items-center gap-2 text-2xs text-neutral-500 ${externalId ? '' : 'invisible'}`}
+              >
+                <span>
+                  {principalArn ? (
+                    <>
+                      Setting it up another way? Trust <code>{principalArn}</code> with this
+                      External ID, then enter the role ARN below:
+                    </>
+                  ) : (
+                    'Set the role up with this External ID, then enter its ARN below:'
+                  )}
+                </span>
+                <code className="break-all">{externalId?.externalId}</code>
+                <CopyButton
+                  value={externalId?.externalId ?? ''}
+                  buttonVariant="secondary"
+                  title="Copy External ID"
+                >
+                  <span className="flex items-center gap-1 text-2xs">
+                    <FaCopy /> Copy External ID
+                  </span>
+                </CopyButton>
+              </div>
+            </div>
+
+            <Input
+              value={roleArn}
+              setValue={(value) => {
+                setRoleArn(value)
+                setRoleArnIsCustom(true)
+                setCredentialsValidation(null)
+              }}
+              label="Role ARN"
+              placeholder="arn:aws:iam::123456789012:role/phase-integration"
+              required
+              secret={false}
+            />
+
+            {credentialsValidation && !credentialsValidation.valid && (
+              <Alert variant="danger" icon={true} size="sm">
+                <div className="space-y-1">
+                  <div className="font-medium">AWS didn&apos;t accept this role yet</div>
+                  <div className="text-xs">{credentialsValidation.message}</div>
+                  {!credentialsValidation.roleIgnoresExternalId && (
+                    <div className="text-xs">
+                      A new role can take a few seconds to work, so you can try again shortly.
+                    </div>
+                  )}
+                </div>
+              </Alert>
+            )}
+          </>
+        )
       ) : (
         // Access Keys fields
         <>
@@ -365,14 +456,25 @@ export const SetupAWSAuth = (props: {
         label="Name"
       />
 
-      <div className="flex justify-between">
+      <div className="flex justify-between gap-2">
         <Button variant="secondary" type="button" onClick={props.onBack}>
           Back
         </Button>
 
-        <Button variant="primary" type="submit">
-          Save
-        </Button>
+        {tabIndex === 0 ? (
+          <Button
+            variant="primary"
+            type="submit"
+            isLoading={busy}
+            disabled={busy || !externalId || !roleArnIsValid}
+          >
+            Verify and save
+          </Button>
+        ) : (
+          <Button variant="primary" type="submit">
+            Save
+          </Button>
+        )}
       </div>
     </form>
   )

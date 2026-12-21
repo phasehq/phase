@@ -7,6 +7,21 @@ from uuid import uuid4
 from api.tasks.syncing import trigger_sync_tasks
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
 from api.utils.secrets import normalize_path_string
+from api.utils.syncing.aws.auth import (
+    AWSExternalIdError,
+    ROLE_ARN_PATTERN,
+    generate_external_id,
+    open_external_id,
+    phase_principal_arn,
+    role_arn_outside_assume_role,
+    seal_external_id,
+    verify_aws_role,
+)
+from api.utils.syncing.aws.parameter_store import (
+    validate_kms_key_id as validate_aws_kms_key_id,
+    validate_parameter_path,
+    validate_region as validate_aws_region,
+)
 from api.utils.syncing.azure.key_vault import validate_vault_uri
 from api.utils.syncing.gcp.auth import (
     ISSUER_PATTERN,
@@ -232,6 +247,14 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
     For PostgreSQL it returns the Agent Connection config the credential
     implies (host, port, database).
     """
+    if provider_id != Providers.AWS_ASSUME_ROLE["id"] and {
+        "role_arn",
+        "external_id",
+        "sealed_external_id",
+    } & set(credentials or {}):
+        raise GraphQLError(
+            "Only AWS Assume Role credentials can name a role or an External ID."
+        )
     if provider_id == Providers.GCP["id"]:
         validate_gcp_credential_values(credentials, organisation_id)
         return
@@ -485,6 +508,92 @@ def _reject_undeclared_credential_keys(provider_id, credentials):
         )
 
 
+class AWSExternalIdType(graphene.ObjectType):
+    external_id = graphene.String()
+    sealed_external_id = graphene.String()
+    principal_arn = graphene.String()
+
+
+class GenerateAWSExternalId(graphene.Mutation):
+    class Arguments:
+        organisation_id = graphene.ID(required=True)
+
+    external_id = graphene.Field(AWSExternalIdType)
+
+    @classmethod
+    def mutate(cls, root, info, organisation_id):
+        org = Organisation.objects.get(id=organisation_id)
+        user = info.context.user
+        if not (
+            user_has_permission(user, "create", "IntegrationCredentials", org)
+            or user_has_permission(user, "update", "IntegrationCredentials", org)
+        ):
+            raise GraphQLError(
+                "You don't have permission to create Integration Credentials"
+            )
+        external_id = generate_external_id()
+        return GenerateAWSExternalId(
+            external_id=AWSExternalIdType(
+                external_id=external_id,
+                sealed_external_id=seal_external_id(org.id, external_id),
+                principal_arn=phase_principal_arn(),
+            )
+        )
+
+
+def aws_assume_role_credentials(credentials, organisation_id, stored=None):
+    """The stored form of an AWS assume-role credential."""
+    credentials = credentials or {}
+    pk, sk = get_server_keypair()
+
+    def decrypt(value):
+        return decrypt_asymmetric(value, sk.hex(), pk.hex()) if value else None
+
+    role_arn = (decrypt(credentials.get("role_arn")) or "").strip()
+    values = {"role_arn": encrypt_asymmetric(role_arn, pk.hex())} if role_arn else {}
+    if credentials.get("region"):
+        values["region"] = credentials["region"]
+    region = decrypt(values.get("region"))
+
+    stored_role_arn = (decrypt((stored or {}).get("role_arn")) or "").strip()
+    role_changed = stored is None or role_arn != stored_role_arn
+
+    package = credentials.get("sealed_external_id")
+    if package and stored is not None and decrypt(stored.get("external_id")):
+        raise GraphQLError("This credential's External ID can't be changed.")
+    if package:
+        try:
+            external_id = open_external_id(package, organisation_id)
+        except AWSExternalIdError as e:
+            raise GraphQLError(str(e))
+        values["external_id"] = encrypt_asymmetric(external_id, pk.hex())
+    elif stored is None:
+        raise GraphQLError(
+            "Phase makes the External ID for a new AWS role. Start the setup again."
+        )
+    else:
+        external_id = decrypt(stored.get("external_id"))
+        if external_id:
+            values["external_id"] = stored["external_id"]
+        if not role_changed:
+            return values
+        if not external_id:
+            raise GraphQLError(
+                "Generate an External ID for this credential before you point it "
+                "at another role."
+            )
+
+    if role_changed and not ROLE_ARN_PATTERN.match(role_arn):
+        raise GraphQLError(
+            "Enter a role ARN such as arn:aws:iam::123456789012:role/phase-integration."
+        )
+
+    result = verify_aws_role(role_arn, region, external_id)
+    if not result.get("valid"):
+        raise GraphQLError(result.get("message"))
+    return values
+
+
 class CreateProviderCredentials(graphene.Mutation):
     class Arguments:
         org_id = graphene.ID()
@@ -526,6 +635,8 @@ class CreateProviderCredentials(graphene.Mutation):
 
         if provider == Providers.GCP["id"]:
             credentials = gcp_credentials_from_identity(credentials, org.id)
+        if provider == Providers.AWS_ASSUME_ROLE["id"]:
+            credentials = aws_assume_role_credentials(credentials, org.id)
         _reject_undeclared_credential_keys(provider, credentials)
         validate_credential_values(provider, credentials, org.id)
 
@@ -593,6 +704,12 @@ class UpdateProviderCredentials(graphene.Mutation):
                         "workload_identity_provider"
                     ),
                 }
+            if credential.provider == Providers.AWS_ASSUME_ROLE["id"]:
+                credentials = aws_assume_role_credentials(
+                    credentials,
+                    credential.organisation_id,
+                    stored=credential.credentials,
+                )
             _reject_undeclared_credential_keys(credential.provider, credentials)
 
             # An optional value left out keeps what is stored, so replacing only
@@ -968,6 +1085,108 @@ class CreateAWSSecretsManagerSync(graphene.Mutation):
         trigger_sync_tasks(sync)
 
         return CreateAWSSecretsManagerSync(sync=sync)
+
+
+class CreateAWSParameterStoreSync(graphene.Mutation):
+    class Arguments:
+        env_id = graphene.ID()
+        path = graphene.String()
+        credential_id = graphene.ID()
+        region = graphene.String()
+        parameter_path = graphene.String()
+        kms_key_id = graphene.String(required=False)
+        config_as_string = graphene.Boolean(required=False)
+
+    sync = graphene.Field(EnvironmentSyncType)
+
+    @classmethod
+    def mutate(
+        cls,
+        root,
+        info,
+        env_id,
+        path,
+        credential_id,
+        region,
+        parameter_path,
+        kms_key_id=None,
+        config_as_string=False,
+    ):
+        service_id = ServiceConfig.AWS_PARAMETER_STORE["id"]
+
+        try:
+            region = validate_aws_region(region)
+            parameter_path = validate_parameter_path(parameter_path)
+            kms_key_id = validate_aws_kms_key_id(kms_key_id, region)
+        except ValueError as e:
+            raise GraphQLError(str(e))
+
+        env = Environment.objects.get(id=env_id)
+
+        authentication = ProviderCredentials.objects.get(id=credential_id)
+        if authentication.organisation != env.app.organisation:
+            raise GraphQLError(
+                "The credential provided does not belong to this organization."
+            )
+        if authentication.provider not in (
+            Providers.AWS["id"],
+            Providers.AWS_ASSUME_ROLE["id"],
+        ) or role_arn_outside_assume_role(authentication):
+            raise GraphQLError("These credentials can't be used with AWS Parameter Store.")
+
+        if not env.app.sse_enabled:
+            raise GraphQLError("Syncing is not enabled for this environment!")
+
+        if not user_can_access_app(info.context.user.userId, env.app.id):
+            raise GraphQLError("You don't have access to this app")
+
+        if not user_can_access_environment(info.context.user.userId, env.id):
+            raise GraphQLError("You don't have access to this environment")
+
+        if not user_has_permission(
+            info.context.user,
+            "create",
+            "Integrations",
+            env.app.organisation,
+            True,
+            app=env.app,
+        ):
+            raise GraphQLError("You don't have permission to create Integrations")
+
+        sync_options = {
+            "region": region,
+            "parameter_path": parameter_path,
+            "config_as_string": bool(config_as_string),
+        }
+        if kms_key_id:
+            sync_options["kms_key_id"] = kms_key_id
+
+        existing_syncs = EnvironmentSync.objects.filter(
+            environment__app__organisation=env.app.organisation,
+            service=service_id,
+            authentication_id=credential_id,
+            deleted_at=None,
+        )
+        for es in existing_syncs:
+            if (
+                es.options.get("region") == region
+                and es.options.get("parameter_path") == parameter_path
+            ):
+                raise GraphQLError(
+                    "Another sync already writes to this parameter path in this region."
+                )
+
+        sync = EnvironmentSync.objects.create(
+            environment=env,
+            path=normalize_path_string(path),
+            service=service_id,
+            options=sync_options,
+            authentication_id=credential_id,
+        )
+
+        trigger_sync_tasks(sync)
+
+        return CreateAWSParameterStoreSync(sync=sync)
 
 
 class CreateGitHubActionsSync(graphene.Mutation):

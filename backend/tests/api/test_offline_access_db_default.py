@@ -12,7 +12,7 @@ from django.db.migrations.loader import MigrationLoader
 from api.models import ServiceAccount, ServiceAccountToken, UserToken
 from tests.webauth_fixtures import make_member
 
-MIGRATION = "0155_device_pins_and_offline_access"
+MIGRATION = "0156_device_pins_and_offline_access"
 migration = importlib.import_module(f"api.migrations.{MIGRATION}")
 
 

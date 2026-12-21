@@ -48,7 +48,7 @@ class Providers:
         "name": "AWS Assume Role",
         "expected_credentials": ["role_arn", "region"],
         "optional_credentials": ["external_id"],
-        "non_sensitive_credentials": ["role_arn", "region"],
+        "non_sensitive_credentials": ["role_arn", "region", "external_id"],
         "endpoint_credentials": ["role_arn"],
         "auth_scheme": "token",
     }
@@ -259,6 +259,13 @@ class ServiceConfig:
         "name": "AWS Secrets Manager",
         "provider": Providers.AWS,
         "resource_type": "secret",
+    }
+
+    AWS_PARAMETER_STORE = {
+        "id": "aws_parameter_store",
+        "name": "AWS Parameter Store",
+        "provider": Providers.AWS,
+        "resource_type": "path",
     }
 
     GITHUB_ACTIONS = {
