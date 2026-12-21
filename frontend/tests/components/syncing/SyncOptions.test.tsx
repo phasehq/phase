@@ -21,15 +21,18 @@ jest.mock('@/components/syncing/ProviderIcon', () => ({ ProviderIcon: () => null
 jest.mock('@/components/syncing/CreateSyncDialog', () => {
   const React = require('react')
   return {
-    CreateSyncDialog: React.forwardRef(
-      (props: { userCanReadEnvs: boolean; userCanCreateIntegrations: boolean }, _ref: unknown) => (
+    CreateSyncDialog: React.forwardRef(function CreateSyncDialog(
+      props: { userCanReadEnvs: boolean; userCanCreateIntegrations: boolean },
+      _ref: unknown
+    ) {
+      return (
         <div
           data-testid="create-sync-dialog"
           data-read-envs={String(props.userCanReadEnvs)}
           data-create-integrations={String(props.userCanCreateIntegrations)}
         />
       )
-    ),
+    }),
   }
 })
 
