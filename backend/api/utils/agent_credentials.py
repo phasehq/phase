@@ -506,7 +506,7 @@ def _recheck_bindings(caller, grant, connection_filter):
     )
     try:
         locked_workflow = (
-            AgentWorkflow.objects.select_for_update(of=("self",))
+            AgentWorkflow.objects.select_for_update(of=("self",), no_key=True)
             .select_related("agent")
             .get(
                 pk=caller.workflow.pk,
@@ -522,7 +522,7 @@ def _recheck_bindings(caller, grant, connection_filter):
     if caller.agent_token is not None:
         try:
             locked_token = (
-                AgentToken.objects.select_for_update(of=("self",))
+                AgentToken.objects.select_for_update(of=("self",), no_key=True)
                 .select_related("created_by__role")
                 .filter(
                     id=caller.agent_token.pk,
@@ -538,7 +538,7 @@ def _recheck_bindings(caller, grant, connection_filter):
             ) from exc
     try:
         locked_grant = (
-            AgentWorkflowGrant.objects.select_for_update(of=("self",))
+            AgentWorkflowGrant.objects.select_for_update(of=("self",), no_key=True)
             .select_related("connection__authentication")
             .active(now)
             .get(

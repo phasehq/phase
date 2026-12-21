@@ -986,7 +986,8 @@ def test_credential_resolution_rechecks_the_grant_before_decrypt(monkeypatch, au
 @pytest.mark.django_db
 def test_credential_resolution_locks_the_workflow_the_token_and_the_grant():
     """Each of the three is read again with a row lock before anything is
-    decrypted."""
+    decrypted: the lock an update takes, which a row that only refers to one
+    of them does not wait for."""
 
     runtime = _runtime("decrypt-locks", ["read"])
     credential, grant = _granted_credential(runtime)
@@ -1002,14 +1003,14 @@ def test_credential_resolution_locks_the_workflow_the_token_and_the_grant():
             resolve_agent_credential(credential, caller, grant=grant)
 
     locked = [
-        query["sql"] for query in queries.captured_queries if "FOR UPDATE" in query["sql"]
+        query["sql"] for query in queries.captured_queries if " FOR " in query["sql"]
     ]
     assert len(locked) == 3
     for table, statement in zip(
         ("api_agentworkflow", "api_agenttoken", "api_agentworkflowgrant"), locked
     ):
         assert f'FROM "{table}"' in statement, statement
-        assert f'FOR UPDATE OF "{table}"' in statement, statement
+        assert f'FOR NO KEY UPDATE OF "{table}"' in statement, statement
 
 
 def _generation(runtime):
