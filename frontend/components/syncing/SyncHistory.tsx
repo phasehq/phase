@@ -27,17 +27,17 @@ const FormattedJSON = (props: { jsonData: string }) => {
   return (
     <div className="overflow-auto py-3">
       <code className="block whitespace-pre-wrap break-words text-2xs font-medium">
-        <pre>{formattedJSON}</pre>
+        <pre className="whitespace-pre-wrap break-words">{formattedJSON}</pre>
       </code>
     </div>
   )
 }
 
-const SyncLogRow = (props: { event: EnvironmentSyncEventType }) => {
-  const { event } = props
+const SyncLogRow = (props: { event: EnvironmentSyncEventType; defaultOpen?: boolean }) => {
+  const { event, defaultOpen } = props
 
   return (
-    <Disclosure>
+    <Disclosure defaultOpen={defaultOpen}>
       {({ open }) => (
         <>
           <Disclosure.Button
@@ -117,8 +117,12 @@ const SyncLogRow = (props: { event: EnvironmentSyncEventType }) => {
   )
 }
 
-export const SyncHistory = (props: { history: EnvironmentSyncEventType[] }) => {
-  const { history } = props
+export const SyncHistory = (props: {
+  history: EnvironmentSyncEventType[]
+  /** Opens the latest run's log; the history comes newest first */
+  openLatest?: boolean
+}) => {
+  const { history, openLatest } = props
 
   return (
     <table className="table-auto w-full text-left text-sm font-light">
@@ -131,8 +135,12 @@ export const SyncHistory = (props: { history: EnvironmentSyncEventType[] }) => {
         </tr>
       </thead>
       <tbody className="h-full max-h-96 overflow-y-auto">
-        {history.map((syncEvent) => (
-          <SyncLogRow key={syncEvent.id} event={syncEvent} />
+        {history.map((syncEvent, index) => (
+          <SyncLogRow
+            key={syncEvent.id}
+            event={syncEvent}
+            defaultOpen={openLatest && index === 0}
+          />
         ))}
       </tbody>
     </table>
