@@ -219,10 +219,10 @@ def _credential_for_connection(organisation, credential_id, service, *, lock=Fal
             deleted_at__isnull=True,
         )
     except (ProviderCredentials.DoesNotExist, ValueError) as exc:
-        raise GraphQLError("Integration Credential not found") from exc
+        raise GraphQLError("Credential not found") from exc
     _require_connection_credential(credential)
     if credential.provider not in _providers_for_service(service):
-        raise GraphQLError("Integration Credential is incompatible with this service")
+        raise GraphQLError("This credential is incompatible with this service")
     return credential
 
 
@@ -1239,7 +1239,7 @@ class CreateAgentConnectionMutation(graphene.Mutation):
                 if config not in (None, {}):
                     raise GraphQLError(
                         f"{service['display_name']} Connection config is derived "
-                        "from its Integration Credential"
+                        "from its credential"
                     )
                 checked_config = _config_from_credential(
                     registry, service_type, credential
@@ -1313,7 +1313,7 @@ class UpdateAgentConnectionMutation(graphene.Mutation):
         if _config_comes_from_credential(service) and "config" in changes:
             raise GraphQLError(
                 f"{service['display_name']} Connection config is derived from "
-                "its Integration Credential"
+                "its credential"
             )
         security_changed = False
         with transaction.atomic():
@@ -1321,7 +1321,7 @@ class UpdateAgentConnectionMutation(graphene.Mutation):
             if "authentication_id" in changes:
                 if not changes["authentication_id"]:
                     raise GraphQLError(
-                        "Active Connections require an Integration Credential"
+                        "Active Connections require a credential"
                     )
                 require_role(member, "read", "IntegrationCredentials")
                 # Credential -> Connection is the canonical lock order shared
@@ -1883,7 +1883,7 @@ class AllowAgentConnectionHostMutation(graphene.Mutation):
                 # host would be sent that credential's token.
                 raise GraphQLError(
                     "This Connection's hosts are set by its service or its "
-                    "Integration Credential and cannot be added to"
+                    "credential and cannot be added to"
                 )
             active_workflow_ids = set(
                 str(value)
@@ -2852,13 +2852,13 @@ class FulfillAgentRequestMutation(graphene.Mutation):
                     deleted_at__isnull=True,
                 )
             except (ProviderCredentials.DoesNotExist, ValueError) as exc:
-                raise GraphQLError("Integration credential not found") from exc
+                raise GraphQLError("Credential not found") from exc
             _require_connection_credential(credential)
             if not hmac.compare_digest(
                 str(credential.revision), str(expected_credential_revision or "")
             ):
                 raise GraphQLError(
-                    "Integration credential revision changed; refresh and try again"
+                    "The credential changed; refresh and try again"
                 )
             try:
                 connection = AgentConnection.objects.select_for_update().get(
@@ -2951,7 +2951,7 @@ class FulfillAgentRequestMutation(graphene.Mutation):
             allowed = _providers_for_service(service)
             if credential.provider not in allowed:
                 raise GraphQLError(
-                    "Integration credential is incompatible with the Connection"
+                    "This credential is incompatible with the Connection"
                 )
             previous_credential_id = connection.authentication_id
             previous_config = deepcopy(connection.config or {})

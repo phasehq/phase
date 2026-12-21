@@ -1016,12 +1016,12 @@ class AgentRequestCollectionView(AgentRuntimeAPIView):
             connection = grant.connection
             service_type = connection.service_type
             if is_custom_service(service_type):
-                # A custom Connection has no integration credential to swap:
+                # A custom Connection has no saved credential to swap:
                 # the same ask is for a member to enter its secret again.
                 if credential_id is not None or credential_provider is not None:
                     raise AgentRuntimeError(
                         "unexpected_request_field",
-                        "A custom Connection has no integration credential.",
+                        "A custom Connection has no saved credential.",
                     )
                 action = {
                     "type": "agent_connection.secret_update",
@@ -1066,7 +1066,7 @@ class AgentRequestCollectionView(AgentRuntimeAPIView):
                 ):
                     raise AgentRuntimeError(
                         "credential_not_found",
-                        "The requested integration credential is unavailable.",
+                        "The requested credential is unavailable.",
                         status.HTTP_404_NOT_FOUND,
                     )
 

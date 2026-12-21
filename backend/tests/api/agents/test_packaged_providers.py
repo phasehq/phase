@@ -628,11 +628,11 @@ def test_a_member_cannot_enter_hosts_the_credential_decides(space):
 
         with pytest.raises(
             GraphQLError,
-            match=f"{display} Connection config is derived from its Integration Credential",
+            match=f"{display} Connection config is derived from its credential",
         ):
             _create(space, provider, credential, config=own_hosts)
         connection = _create(space, provider, credential)
-        with pytest.raises(GraphQLError, match="derived from its Integration Credential"):
+        with pytest.raises(GraphQLError, match="derived from its credential"):
             UpdateAgentConnectionMutation.mutate(
                 None, space.info, connection_id=connection.id, config=own_hosts
             )

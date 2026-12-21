@@ -335,7 +335,7 @@ def prepare_workflow(workflow, *, service_type=None):
             if custom:
                 if authentication is not None:
                     raise ConfigCompatibilityError(
-                        "A custom Connection does not use an integration credential"
+                        "A custom Connection does not use a saved credential"
                     )
                 definition = load_definition(connection.config)
                 service = compile_service(definition)

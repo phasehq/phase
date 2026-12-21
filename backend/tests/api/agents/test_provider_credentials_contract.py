@@ -936,7 +936,7 @@ def test_manual_postgres_connection_derives_routing_and_rejects_overrides(contra
     ]
     assert created.config["database"] == live["database"]
 
-    with pytest.raises(GraphQLError, match="derived from its Integration Credential"):
+    with pytest.raises(GraphQLError, match="derived from its credential"):
         CreateAgentConnectionMutation.mutate(
             None,
             contract["info"],
@@ -951,7 +951,7 @@ def test_manual_postgres_connection_derives_routing_and_rejects_overrides(contra
             },
         )
 
-    with pytest.raises(GraphQLError, match="derived from its Integration Credential"):
+    with pytest.raises(GraphQLError, match="derived from its credential"):
         UpdateAgentConnectionMutation.mutate(
             None,
             contract["info"],
