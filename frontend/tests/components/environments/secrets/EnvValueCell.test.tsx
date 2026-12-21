@@ -180,6 +180,97 @@ describe('EnvValueCell', () => {
       expect(container.querySelector('button[title="Reveal value"]')).not.toBeNull()
       expect(typeButton('Config')).toBeNull()
     })
+
+    it('logs a read of a masked value that Config shows', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      expect(masked()).toBe(true)
+
+      await render(saved('s3cret', ApiSecretTypeChoices.Config), saved('s3cret'))
+      expect(masked()).toBe(false)
+      expect(logReads).toHaveBeenCalledTimes(1)
+      expect(logReads).toHaveBeenCalledWith(['s1'])
+    })
+
+    it('logs no second read of a value already revealed', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await openMenu()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('button[title="Reveal value"]')!.click()
+      )
+      expect(logReads).toHaveBeenCalledTimes(1)
+
+      await render(saved('s3cret', ApiSecretTypeChoices.Config), saved('s3cret'))
+      expect(logReads).toHaveBeenCalledTimes(1)
+    })
+
+    it('logs no read of a value saved as Config, as a fresh load would not', async () => {
+      // Deployed elsewhere: the saved copy turns Config with the one on screen
+      await render(saved('s3cret'), saved('s3cret'))
+      await render(
+        saved('s3cret', ApiSecretTypeChoices.Config),
+        saved('s3cret', ApiSecretTypeChoices.Config)
+      )
+      expect(masked()).toBe(false)
+
+      // Masked as a Secret, then back to its saved type
+      const config = saved('info', ApiSecretTypeChoices.Config)
+      await render(saved('info'), config)
+      expect(masked()).toBe(true)
+      await render(config, config)
+      expect(masked()).toBe(false)
+      expect(logReads).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('copying the value', () => {
+    const writeText = jest.fn((_: string) => Promise.resolve())
+    const hover = () =>
+      act(async () => {
+        container
+          .querySelector('.group\\/cell')!
+          .dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      })
+    const button = (title: string) =>
+      container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!
+
+    beforeAll(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    })
+    afterAll(() => {
+      delete (navigator as { clipboard?: unknown }).clipboard
+    })
+    beforeEach(() => writeText.mockClear())
+
+    it('logs a read of a masked value', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await hover()
+      await act(async () => button('Copy to clipboard').click())
+      expect(writeText).toHaveBeenCalledWith('s3cret')
+      expect(logReads).toHaveBeenCalledWith(['s1'])
+    })
+
+    it('logs a read of a masked value copied from its menu', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await hover()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click()
+      )
+      const copyItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (item) => item.textContent === 'Copy value'
+      )!
+      await act(async () => copyItem.click())
+      expect(writeText).toHaveBeenCalledWith('s3cret')
+      expect(logReads).toHaveBeenCalledWith(['s1'])
+    })
+
+    it('logs no second read of a value already revealed', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await hover()
+      await act(async () => button('Reveal value').click())
+      await act(async () => button('Copy to clipboard').click())
+      expect(writeText).toHaveBeenCalledWith('s3cret')
+      expect(logReads).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe("the value's tags and comment", () => {
