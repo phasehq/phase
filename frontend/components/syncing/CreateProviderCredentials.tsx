@@ -237,6 +237,7 @@ export const CreateProviderCredentials = (props: {
         serverPublicKey={providersData.serverPublicKey}
         initialName={props.initialName}
         exactProvider={props.exactProvider}
+        purpose={props.purpose}
         onComplete={props.onComplete}
         onBack={handleClickBack}
       />

@@ -1,5 +1,6 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useMutation } from '@apollo/client'
 import { SetupAWSAuth } from '@/components/syncing/AWS/SetupAWSAuth'
 import type { ProviderType } from '@/apollo/graphql'
 
@@ -69,5 +70,31 @@ describe('SetupAWSAuth', () => {
 
   test('opens on Access Keys when access keys were requested', async () => {
     expect(await selectedTab(true)).toContain('Access Keys')
+  })
+
+  test('saves a credential made for an Agent Connection as one', async () => {
+    await act(async () => {
+      root.render(
+        <SetupAWSAuth
+          provider={aws}
+          serverPublicKey="server-key"
+          exactProvider
+          purpose="connection"
+          onComplete={jest.fn()}
+          onBack={jest.fn()}
+        />
+      )
+    })
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+
+    const [save] = (useMutation as jest.Mock).mock.results[0].value
+    expect(save.mock.calls.at(-1)[0].variables).toMatchObject({
+      provider: 'aws',
+      purpose: 'connection',
+    })
   })
 })

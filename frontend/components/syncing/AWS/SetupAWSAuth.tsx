@@ -54,6 +54,7 @@ export const SetupAWSAuth = (props: {
   initialName?: string
   /** The provider names the exact credential type, not any AWS credential. */
   exactProvider?: boolean
+  purpose?: 'connection'
   onComplete: (credential?: {
     id: string
     name: string
@@ -138,12 +139,14 @@ export const SetupAWSAuth = (props: {
         provider: providerId,
         name,
         credentials: encryptedCredentials,
+        purpose: props.purpose,
       },
       refetchQueries: [
         {
           query: GetSavedCredentials,
           variables: {
             orgId: organisation!.id,
+            purpose: props.purpose,
           },
         },
       ],
