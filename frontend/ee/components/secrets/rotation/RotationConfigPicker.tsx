@@ -5,10 +5,19 @@ import { Input } from '@/components/common/Input'
 import { GetRotationProviderResources } from '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql'
 import { isConfigValueMissing, RotationConfigField } from '@/utils/rotation'
 import { useQuery } from '@apollo/client'
-import { Listbox } from '@headlessui/react'
+import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import clsx from 'clsx'
-import { Fragment, ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { FaCheck, FaChevronDown, FaPlus } from 'react-icons/fa'
+import {
+  Fragment,
+  KeyboardEvent,
+  ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { FaCheck, FaChevronDown, FaPlus, FaSearch } from 'react-icons/fa'
 
 type PickerOption = { id: string; name: string; description?: string; icon?: ReactNode }
 
@@ -36,7 +45,154 @@ const FieldLabel = ({ field, helpLink }: { field: RotationConfigField; helpLink?
   </>
 )
 
-const OptionsListbox = ({
+// Past this many, the rest are reached by searching.
+const MAX_SHOWN = 100
+
+/** Mounted with the panel, so each opening starts unfiltered at the selected option */
+const OptionsList = ({
+  field,
+  options,
+  extraOptions,
+  selectedIds,
+  showIds,
+  loading,
+  onPick,
+}: {
+  field: RotationConfigField
+  options: PickerOption[]
+  extraOptions: PickerOption[]
+  selectedIds: string[]
+  showIds: boolean
+  loading: boolean
+  onPick: (id: string, typed: string) => void
+}) => {
+  const listId = useId()
+  const [query, setQuery] = useState('')
+  const [pointedId, setPointedId] = useState<string | undefined>(selectedIds[0])
+
+  const typed = query.trim()
+  const search = typed.toLowerCase()
+  const rank = ({ id, name }: PickerOption) => {
+    const texts = [id.toLowerCase(), name.toLowerCase()]
+    if (texts.includes(search)) return 0
+    if (texts.some((text) => text.startsWith(search))) return 1
+    return texts.some((text) => text.includes(search)) ? 2 : 3
+  }
+  const matches = search
+    ? options.filter((o) => rank(o) < 3).sort((a, b) => rank(a) - rank(b))
+    : options
+  // A name that is taken can't be used for a new one.
+  const extras = options.some((o) => o.id.toLowerCase() === search) ? [] : extraOptions
+  const rows = [...extras, ...matches.slice(0, MAX_SHOWN)]
+  const pointed = rows.findIndex((row) => row.id === pointedId)
+  const firstMatch = search && matches.length ? extras.length : 0
+  const active = pointed >= 0 ? pointed : firstMatch
+  const rowId = (index: number) => `${listId}-${index}`
+
+  useEffect(() => {
+    document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' })
+  }, [listId, active])
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const to = active + (event.key === 'ArrowDown' ? 1 : -1)
+      setPointedId(rows[Math.min(Math.max(to, 0), rows.length - 1)]?.id)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      if (rows[active]) onPick(rows[active].id, typed)
+    }
+  }
+
+  return (
+    <>
+      <label className="flex items-center gap-2 border-b border-neutral-500/20 px-2">
+        <FaSearch className="shrink-0 text-2xs text-neutral-500" />
+        <input
+          role="combobox"
+          aria-label={`Search ${field.label}`}
+          aria-expanded
+          aria-controls={listId}
+          aria-activedescendant={rows.length ? rowId(active) : undefined}
+          aria-autocomplete="list"
+          placeholder={extraOptions.length ? 'Search or type a new name' : 'Search'}
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setPointedId(undefined)
+          }}
+          onKeyDown={handleKeyDown}
+          className="custom w-full bg-transparent py-1.5 text-sm text-zinc-900 placeholder:text-neutral-500 dark:text-zinc-100"
+        />
+      </label>
+      {/* Keyed by the query, so a new search starts from the top */}
+      <div
+        key={search}
+        id={listId}
+        role="listbox"
+        aria-label={field.label}
+        aria-multiselectable={field.field_type === 'list'}
+        className="max-h-60 space-y-1 overflow-y-auto overscroll-contain p-1.5"
+      >
+        {rows.map((row, index) => {
+          const isExtra = index < extras.length
+          const selected = selectedIds.includes(row.id)
+          return (
+            <Fragment key={row.id}>
+              {!isExtra && index === extras.length && index > 0 && (
+                <div className="border-t border-neutral-500/20" />
+              )}
+              <div
+                id={rowId(index)}
+                role="option"
+                aria-selected={selected}
+                onMouseMove={() => setPointedId(row.id)}
+                onClick={() => onPick(row.id, typed)}
+                className={clsx(
+                  'flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-black dark:text-white',
+                  index === active && 'bg-zinc-200 dark:bg-zinc-700'
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {row.icon}
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">
+                      {row.name}
+                      {isExtra && typed && ` “${typed}”`}
+                    </div>
+                    {row.description && (
+                      <div className="truncate text-2xs text-neutral-500">{row.description}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {showIds && !isExtra && row.name !== row.id && (
+                    <span className="font-mono text-2xs text-neutral-500">{row.id}</span>
+                  )}
+                  {selected && <FaCheck className="text-2xs text-emerald-500" />}
+                </div>
+              </div>
+            </Fragment>
+          )
+        })}
+        {(loading || matches.length === 0) && (
+          <div className="px-2 py-1.5 text-xs text-neutral-500">
+            {loading ? 'Loading…' : search ? `No results for “${typed}”` : 'No options found'}
+          </div>
+        )}
+        {matches.length > MAX_SHOWN && (
+          <div className="px-2 py-1.5 text-xs text-neutral-500">
+            {matches.length - MAX_SHOWN} more. Type to filter.
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+const OptionsPicker = ({
   field,
   options,
   value,
@@ -44,81 +200,43 @@ const OptionsListbox = ({
   placeholder,
   showIds = true,
   extraOptions = [],
+  loading = false,
 }: {
   field: RotationConfigField
   options: PickerOption[]
   value: unknown
-  onChange: (value: unknown) => void
+  onChange: (value: unknown, typed?: string) => void
   placeholder: string
   showIds?: boolean
   extraOptions?: PickerOption[]
+  loading?: boolean
 }) => {
   const multiple = field.field_type === 'list'
-  const selectedIds = multiple ? asList(value) : []
-  const selectedId = multiple ? '' : typeof value === 'string' ? value : ''
+  const selectedIds = multiple ? asList(value) : typeof value === 'string' && value ? [value] : []
 
-  const nameFor = (id: string) => options.find((o) => o.id === id)?.name ?? id
-  const extra = extraOptions.find((o) => o.id === selectedId)
-  const summary: ReactNode = multiple ? (
-    selectedIds.map(nameFor).join(', ')
-  ) : extra ? (
+  const nameFor = (id: string) => {
+    const option = options.find((o) => o.id === id)
+    if (!option) return id
+    return showIds && !multiple && option.name !== id ? `${option.name} (${id})` : option.name
+  }
+  const extra = extraOptions.find((o) => o.id === selectedIds[0])
+  const summary: ReactNode = extra ? (
     <span className="flex items-center gap-2">
       {extra.icon}
       {extra.name}
     </span>
-  ) : selectedId ? (
-    (() => {
-      const option = options.find((o) => o.id === selectedId)
-      if (!option) return selectedId
-      return showIds && option.name !== option.id ? `${option.name} (${option.id})` : option.name
-    })()
   ) : (
-    ''
-  )
-
-  const renderOption = (option: PickerOption) => (
-    <Listbox.Option key={option.id} value={option.id} as={Fragment}>
-      {({ active, selected }) => (
-        <div
-          className={clsx(
-            'flex items-center justify-between gap-2 px-2 py-1.5 cursor-pointer rounded-md text-sm text-black dark:text-white',
-            active && 'bg-zinc-200 dark:bg-zinc-700'
-          )}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {multiple && (
-              <FaCheck
-                className={clsx('shrink-0 text-2xs text-emerald-500', !selected && 'invisible')}
-              />
-            )}
-            {option.icon}
-            <div className="min-w-0">
-              <div className="font-medium truncate">{option.name}</div>
-              {option.description && (
-                <div className="text-2xs text-neutral-500 truncate">{option.description}</div>
-              )}
-            </div>
-          </div>
-          {showIds && !option.icon && option.name !== option.id && (
-            <span className="font-mono text-2xs text-neutral-500 truncate">{option.id}</span>
-          )}
-        </div>
-      )}
-    </Listbox.Option>
+    selectedIds.map(nameFor).join(', ')
   )
 
   return (
-    <Listbox
-      value={multiple ? selectedIds : selectedId}
-      onChange={(next: string | string[]) => onChange(next)}
-      multiple={multiple}
-    >
-      {({ open }) => (
-        <div className="relative">
-          <Listbox.Button
-            as="div"
+    <Popover className="relative">
+      {({ open, close }) => (
+        <>
+          <PopoverButton
+            disabled={options.length + extraOptions.length === 0}
             className={clsx(
-              'px-2 py-1.5 flex items-center justify-between gap-2 bg-zinc-100 dark:bg-zinc-800/60 text-zinc-800 dark:text-white text-sm border border-neutral-500/20 cursor-pointer',
+              'flex w-full items-center justify-between gap-2 border border-neutral-500/20 bg-zinc-100 px-2 py-1.5 text-left text-sm text-zinc-800 focus:outline-none data-[focus]:ring-1 data-[focus]:ring-emerald-500/70 dark:bg-zinc-800/60 dark:text-white',
               open ? 'rounded-t-md' : 'rounded-md'
             )}
           >
@@ -131,19 +249,33 @@ const OptionsListbox = ({
                 open ? 'rotate-180' : 'rotate-0'
               )}
             />
-          </Listbox.Button>
-          {options.length + extraOptions.length > 0 && (
-            <Listbox.Options className="bg-zinc-100 w-full dark:bg-zinc-800/60 p-1.5 rounded-b-md shadow-2xl backdrop-blur-md absolute z-10 space-y-1 border border-t-0 border-neutral-500/20 max-h-60 overflow-auto focus:outline-none">
-              {extraOptions.map(renderOption)}
-              {options.length > 0 && extraOptions.length > 0 && (
-                <div className="border-t border-neutral-500/20" />
-              )}
-              {options.map(renderOption)}
-            </Listbox.Options>
-          )}
-        </div>
+          </PopoverButton>
+          <PopoverPanel
+            focus
+            className="absolute z-10 w-full overflow-hidden rounded-b-md border border-t-0 border-neutral-500/20 bg-zinc-100 shadow-2xl backdrop-blur-md focus:outline-none dark:bg-zinc-800/60"
+          >
+            <OptionsList
+              field={field}
+              options={options}
+              extraOptions={extraOptions}
+              selectedIds={selectedIds}
+              showIds={showIds}
+              loading={loading}
+              onPick={(id, typed) => {
+                if (multiple)
+                  return onChange(
+                    selectedIds.includes(id)
+                      ? selectedIds.filter((selected) => selected !== id)
+                      : [...selectedIds, id]
+                  )
+                onChange(id, typed)
+                close()
+              }}
+            />
+          </PopoverPanel>
+        </>
       )}
-    </Listbox>
+    </Popover>
   )
 }
 
@@ -160,7 +292,7 @@ export const RotationChoicePicker = ({
 }) => (
   <div className="space-y-1">
     <FieldLabel field={field} helpLink={helpLink} />
-    <OptionsListbox
+    <OptionsPicker
       field={field}
       options={(field.choices ?? []).map((choice) => ({
         id: choice,
@@ -257,11 +389,15 @@ export const RotationResourcePicker = ({
       ? config[picks.field]
       : `${MODE_PREFIX}${String(value ?? '')}`
     : value
-  const pick = (next: unknown) => {
+  const pick = (next: unknown, typed = '') => {
     if (!picks || !onPick) return onChange(next)
     const id = String(next ?? '')
     if (id.startsWith(MODE_PREFIX))
-      onPick({ [field.id]: id.slice(MODE_PREFIX.length), [picks.field]: '' })
+      onPick({
+        [field.id]: id.slice(MODE_PREFIX.length),
+        [picks.field]: '',
+        ...(typed && Object.fromEntries((picks.new_fields ?? []).map((f) => [f, typed]))),
+      })
     else onPick({ [field.id]: picks.value, [picks.field]: id })
   }
 
@@ -287,7 +423,7 @@ export const RotationResourcePicker = ({
             {multiple ? 'comma-separated IDs' : 'the ID'} manually.
           </div>
           {picks && (
-            <OptionsListbox
+            <OptionsPicker
               field={field}
               options={[]}
               extraOptions={extraOptions}
@@ -309,12 +445,13 @@ export const RotationResourcePicker = ({
           />
         </div>
       ) : (
-        <OptionsListbox
+        <OptionsPicker
           field={field}
           options={options}
           extraOptions={extraOptions}
           value={pickedValue}
           onChange={pick}
+          loading={loading}
           placeholder={
             loading ? 'Loading…' : options.length ? `Select ${field.label}` : 'No options found'
           }

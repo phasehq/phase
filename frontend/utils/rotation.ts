@@ -12,8 +12,9 @@ export interface RotationConfigField {
   depends_on?: string[]
   visible_when?: Record<string, string[]>
   // A mode field that also lists resources: picking one sets the mode to
-  // `value` and stores the resource in `field`.
-  picks?: { field: string; value: string }
+  // `value` and stores the resource in `field`. A name typed for a new one
+  // fills `new_fields`.
+  picks?: { field: string; value: string; new_fields?: string[] }
   masked?: boolean
 }
 

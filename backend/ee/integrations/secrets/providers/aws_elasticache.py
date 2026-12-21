@@ -172,7 +172,11 @@ class AWSElastiCacheProvider(CredentialProvider):
             },
             resource_type="elasticache_user",
             depends_on=["region"],
-            picks={"field": "user_id", "value": USER_MODE_EXISTING},
+            picks={
+                "field": "user_id",
+                "value": USER_MODE_EXISTING,
+                "new_fields": ["new_user_id", "new_user_name"],
+            },
             help_url="https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html",
             help_text=(
                 "Pick a Valkey or Redis OSS user with password authentication, or "

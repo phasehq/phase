@@ -43,8 +43,9 @@ class ConfigSchemaField:
     # e.g. {"user_mode": ["create"]}.
     visible_when: dict[str, list[str]] = field(default_factory=dict)
     # A choice field that also lists resources: picking one sets this field to
-    # picks["value"] and stores the resource in picks["field"].
-    picks: dict[str, str] = field(default_factory=dict)
+    # picks["value"] and stores the resource in picks["field"]. A name typed for
+    # a new one fills picks["new_fields"].
+    picks: dict[str, Any] = field(default_factory=dict)
 
     def applies_to(self, config: dict) -> bool:
         return all(

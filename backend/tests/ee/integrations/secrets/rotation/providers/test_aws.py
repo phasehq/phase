@@ -136,7 +136,11 @@ def test_config_and_output_schemas():
         "existing",
         "iam_user",
     )
-    assert mode_field.picks == {"field": "user_name", "value": "existing"}
+    assert mode_field.picks == {
+        "field": "user_name",
+        "value": "existing",
+        "new_fields": ["new_user_name"],
+    }
     assert (user_field.id, user_field.required) == ("user_name", True)
     assert user_field.visible_when == {"user_mode": ["existing"]}
     assert [(f.id, f.masked) for f in AWSProvider.output_schema] == [

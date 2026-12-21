@@ -178,3 +178,71 @@ it('clears the value when a dependency changes, but not on first render', () => 
     jest.useRealTimers()
   }
 })
+
+describe('searching a list that can also make a new user', () => {
+  const userField: RotationConfigField = {
+    id: 'user_mode',
+    label: 'IAM user',
+    required: true,
+    resource_type: 'iam_user',
+    choices: ['existing', 'create'],
+    choice_labels: { create: 'New IAM user' },
+    picks: { field: 'user_name', value: 'existing', new_fields: ['new_user_name'] },
+  }
+  const onPick = jest.fn()
+
+  const search = async (text: string) => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        rotationProviderResources: ['my-app', 'app', 'mailer'].map((name) => ({
+          id: name,
+          name,
+          description: '/',
+        })),
+      },
+      loading: false,
+      error: undefined,
+    })
+    renderPicker({ field: userField, value: 'existing', config: {}, onPick })
+    await act(async () => container.querySelector('button')!.click())
+    const input = container.querySelector('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    return () =>
+      act(async () => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+  }
+
+  beforeEach(() => {
+    onPick.mockReset()
+    Element.prototype.scrollIntoView = jest.fn()
+  })
+
+  it('picks the best match on Enter', async () => {
+    const enter = await search('App')
+
+    expect(container.textContent).toContain('my-app')
+    expect(container.textContent).not.toContain('mailer')
+    expect(container.textContent).not.toContain('New IAM user')
+
+    await enter()
+    expect(onPick).toHaveBeenCalledWith({ user_mode: 'existing', user_name: 'app' })
+  })
+
+  it('makes a new user out of a name that nothing matches', async () => {
+    const enter = await search('billing')
+
+    expect(container.textContent).toContain('New IAM user “billing”')
+    expect(container.textContent).toContain('No results for “billing”')
+
+    await enter()
+    expect(onPick).toHaveBeenCalledWith({
+      user_mode: 'create',
+      user_name: '',
+      new_user_name: 'billing',
+    })
+  })
+})

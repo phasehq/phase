@@ -490,7 +490,11 @@ _USER_MODE_FIELD = ConfigSchemaField(
         USER_MODE_CREATE: "New IAM user",
     },
     resource_type="iam_user",
-    picks={"field": "user_name", "value": USER_MODE_EXISTING},
+    picks={
+        "field": "user_name",
+        "value": USER_MODE_EXISTING,
+        "new_fields": ["new_user_name"],
+    },
     help_url="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html",
     help_text=(
         "Pick the user whose access keys Phase rotates, or a new user that Phase "
