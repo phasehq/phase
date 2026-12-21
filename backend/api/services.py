@@ -218,6 +218,13 @@ class ServiceConfig:
         "resource_type": "secret",
     }
 
+    AWS_PARAMETER_STORE = {
+        "id": "aws_parameter_store",
+        "name": "AWS Parameter Store",
+        "provider": Providers.AWS,
+        "resource_type": "path",
+    }
+
     GITHUB_ACTIONS = {
         "id": "github_actions",
         "name": "GitHub Actions",

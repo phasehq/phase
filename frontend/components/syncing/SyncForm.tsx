@@ -1,5 +1,6 @@
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { ComponentType } from 'react'
+import { CreateAWSParameterStoreSync } from './AWS/CreateAWSParameterStoreSync'
 import { CreateAWSSecretsSync } from './AWS/CreateAWSSecretsSync'
 import { CreateAzureKeyVaultSync } from './Azure/CreateAzureKeyVaultSync'
 import { CreateCloudflarePagesSync } from './Cloudflare/CreateCloudflarePagesSync'
@@ -24,6 +25,7 @@ export type SyncFormProps = {
 }
 
 const FORMS: Record<string, ComponentType<SyncFormProps>> = {
+  aws_parameter_store: CreateAWSParameterStoreSync,
   aws_secrets_manager: CreateAWSSecretsSync,
   azure_key_vault: CreateAzureKeyVaultSync,
   cloudflare_pages: CreateCloudflarePagesSync,

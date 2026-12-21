@@ -43,7 +43,12 @@ def mocks(monkeypatch):
     credentials = {
         "cred-1": SimpleNamespace(id="cred-1", organisation=org, provider="vercel"),
         "cred-2": SimpleNamespace(id="cred-2", organisation=org, provider="vercel"),
-        "cred-aws": SimpleNamespace(id="cred-aws", organisation=org, provider="aws"),
+        "cred-aws": SimpleNamespace(
+            id="cred-aws",
+            organisation=org,
+            provider="aws",
+            credentials={"access_key_id": "sealed"},
+        ),
         "cred-gcp": SimpleNamespace(id="cred-gcp", organisation=org, provider="gcp"),
         "cred-x": SimpleNamespace(id="cred-x", organisation=other_org, provider="vercel"),
     }
@@ -405,6 +410,27 @@ SERVICE_CASES = [
         {"secret_name": "web/production", "kms_id": "alias/phase"},
     ),
     (
+        "aws_parameter_store",
+        {
+            "region": "us-east-1",
+            "parameter_path": "web/production/",
+            "kms_key_id": "alias/phase",
+            "config_as_string": True,
+        },
+        {
+            "region": "us-east-1",
+            "parameterPath": "web/production/",
+            "kmsKeyId": "alias/phase",
+            "configAsString": True,
+        },
+        {
+            "region": "us-east-1",
+            "parameter_path": "/web/production",
+            "config_as_string": True,
+            "kms_key_id": "alias/phase",
+        },
+    ),
+    (
         "github_actions",
         {"repo_name": "web", "owner": "acme", "environment_name": "production"},
         {"repoName": "web", "owner": "acme", "environmentName": "production"},
@@ -593,7 +619,10 @@ def test_options_are_built_from_all_of_the_create_arguments(mutation):
 def test_create_and_update_store_the_same_options(
     mocks, service, create_arguments, options, stored
 ):
-    credential_id = "cred-gcp" if service == "gcp_secret_manager" else "cred-1"
+    credential_id = {
+        "gcp_secret_manager": "cred-gcp",
+        "aws_parameter_store": "cred-aws",
+    }.get(service, "cred-1")
     create = mutations.SYNC_MUTATIONS[service]
 
     created = create.mutate(

@@ -96,4 +96,15 @@ describe('ServiceInfo', () => {
       'abcdefghijklmnop',
     ])
   })
+
+  it('shows a Parameter Store sync by its path, with its region and KMS key', async () => {
+    const options = { parameter_path: '/web/production', region: 'us-east-1' }
+    expect(await text('aws_parameter_store', options, true)).toEqual([
+      '/web/production',
+      'us-east-1',
+    ])
+    expect(
+      await text('aws_parameter_store', { ...options, kms_key_id: 'alias/phase' }, true)
+    ).toEqual(['/web/production', 'us-east-1 · alias/phase'])
+  })
 })

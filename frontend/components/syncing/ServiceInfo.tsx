@@ -20,6 +20,11 @@ const describe = (service: string, options: Record<string, any>): Destination =>
       return { name: options.worker_name }
     case 'aws_secrets_manager':
       return { name: options.secret_name, metadata: options.region }
+    case 'aws_parameter_store':
+      return {
+        name: options.parameter_path,
+        metadata: [options.region, options.kms_key_id].filter(Boolean).join(' · '),
+      }
     case 'github_actions':
     case 'github_dependabot':
       return options.org_sync

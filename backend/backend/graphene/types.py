@@ -51,8 +51,9 @@ from api.models import (
     SCIMToken,
     SCIMEvent,
 )
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.utils import timezone
+from api.utils.secret_read_log import read_sets, set_key
 from api.utils.access.roles import OWNER_ROLE_KEY, get_default_role_template, prune_retired_permissions
 from graphql import GraphQLError
 from itertools import chain
@@ -537,8 +538,35 @@ class SecretPathCountType(ObjectType):
     secret_count = graphene.Int(required=True)
 
 
+# Versions looked up per statement in writes_of_versions
+VERSIONS_CHUNK = 100
+# Secrets of one fetch that are listed
+MAX_SECRETS_LISTED = 1000
+
+
+def writes_of_versions(pairs):
+    """{(secret id, version): (key, path)}, as the event that wrote each
+    version holds them."""
+    pairs = sorted(set(pairs))
+    found = {}
+    for start in range(0, len(pairs), VERSIONS_CHUNK):
+        versions = Q()
+        for secret_id, version in pairs[start : start + VERSIONS_CHUNK]:
+            versions |= Q(secret_id=secret_id, version=version)
+        # By time, so the latest write wins if two share a version
+        for secret_id, version, key, path in (
+            SecretEvent.objects.filter(
+                versions, event_type__in=[SecretEvent.CREATE, SecretEvent.UPDATE]
+            )
+            .order_by("timestamp")
+            .values_list("secret_id", "version", "key", "path")
+        ):
+            found[(secret_id, version)] = (key, path)
+    return found
+
+
 def attach_keys_when_read(events):
-    """Give each read the key its version's write event holds, in one query."""
+    """Give each read the key and path its version's write event holds."""
     reads = [
         event
         for event in events
@@ -546,19 +574,11 @@ def attach_keys_when_read(events):
     ]
     if not reads:
         return
-    # By time, so the latest write wins if two share a version
-    keys = {
-        (secret_id, version): key
-        for secret_id, version, key in SecretEvent.objects.filter(
-            secret_id__in={event.secret_id for event in reads},
-            version__in={event.version for event in reads},
-            event_type__in=[SecretEvent.CREATE, SecretEvent.UPDATE],
-        )
-        .order_by("timestamp")
-        .values_list("secret_id", "version", "key")
-    }
+    written = writes_of_versions((event.secret_id, event.version) for event in reads)
     for event in reads:
-        event._key_when_read = keys.get((event.secret_id, event.version))
+        event._key_when_read, event._path_when_read = written.get(
+            (event.secret_id, event.version), (None, None)
+        )
 
 
 class SecretEventType(DjangoObjectType):
@@ -631,6 +651,169 @@ class SecretEventType(DjangoObjectType):
         ):
             return self.service_account_token.service_account
         return self.service_account
+
+
+class ReadLogEntry:
+    """A SecretReadEvent, shaped like the SecretEvent rows it is listed with.
+    Carries its secret only when the fetch returned exactly one."""
+
+    event_type = SecretEvent.READ
+    key = ""
+    value = ""
+    comment = ""
+    service_token = None
+
+    def __init__(self, event):
+        self.event = event
+        self.id = str(event.id)
+        self.timestamp = event.timestamp
+        self.ip_address = event.ip_address
+        self.user_agent = event.user_agent
+        self.environment = event.environment
+        self.secret_count = event.secret_count
+        self.user = event.user
+        self.service_account = event.service_account
+        self.service_account_token = event.service_account_token
+        # An id with no row: the actor was deleted
+        self.actor_deleted = (event.user_id is not None and event.user is None) or (
+            event.service_account_id is not None and event.service_account is None
+        )
+        self.secret = None
+        self.secret_id = None
+        self.version = None
+        self.path = None
+
+
+def log_entry_order(entry):
+    """Sort key of the logs list, the order `page_after` continues: by time,
+    then a fetch ahead of a secret event, then by id."""
+    if isinstance(entry, ReadLogEntry):
+        return (entry.timestamp, True, entry.event.id)
+    return (entry.timestamp, False, entry.id)
+
+
+def read_log_entries(events):
+    """ReadLogEntry for each read event, with the secret of every
+    single-secret fetch attached."""
+    entries = [ReadLogEntry(event) for event in events]
+    single = [entry for entry in entries if entry.secret_count == 1]
+    if single:
+        sets = read_sets([entry.event for entry in single])
+        for entry in single:
+            secret_ids, versions = sets.get(set_key(entry.event), ([], []))
+            if secret_ids:
+                entry.secret_id, entry.version = secret_ids[0], versions[0]
+        secrets = Secret.objects.in_bulk(
+            [entry.secret_id for entry in single if entry.secret_id]
+        )
+        for entry in single:
+            entry.secret = secrets.get(entry.secret_id)
+            if entry.secret is not None:
+                entry.path = entry.secret.path
+    return entries
+
+
+def read_event_secrets(event):
+    """The secrets a fetch returned, each with its key and path at the
+    version read: the first MAX_SECRETS_LISTED of them. None if the list is
+    no longer stored."""
+    stored = read_sets([event]).get(set_key(event))
+    if stored is None:
+        return None
+    secret_ids, versions = (values[:MAX_SECRETS_LISTED] for values in stored)
+    secrets = {
+        secret["id"]: secret
+        for secret in Secret.objects.filter(id__in=secret_ids).values(
+            "id", "key", "path", "deleted_at"
+        )
+    }
+    written = writes_of_versions(zip(secret_ids, versions))
+    found = []
+    for secret_id, version in zip(secret_ids, versions):
+        secret = secrets.get(secret_id)
+        key, path = written.get((secret_id, version), (None, None))
+        found.append(
+            ReadEventSecretType(
+                secret_id=secret_id,
+                version=version,
+                key=key or (secret["key"] if secret is not None else ""),
+                path=path or (secret["path"] if secret is not None else None),
+                deleted=secret is None or secret["deleted_at"] is not None,
+            )
+        )
+    return found
+
+
+class ReadEventSecretType(ObjectType):
+    """A secret that a fetch returned."""
+
+    # Not `id`: a client cache would merge two fetches' entries for one secret
+    secret_id = graphene.ID(required=True)
+    key = graphene.String(required=True)
+    path = graphene.String()
+    version = graphene.Int(required=True)
+    deleted = graphene.Boolean(required=True)
+
+
+def _secret_event_type_enum():
+    field = SecretEventType._meta.fields["event_type"].type
+    return getattr(field, "of_type", field)
+
+
+class SecretLogEntryType(ObjectType):
+    """An entry of an app's secret logs: a SecretEvent, or a ReadLogEntry."""
+
+    id = graphene.String(required=True)
+    secret = graphene.Field(lambda: SecretType)
+    environment = graphene.Field(lambda: EnvironmentType, required=True)
+    path = graphene.String()
+    user = graphene.Field(lambda: OrganisationMemberType)
+    service_token = graphene.Field(lambda: LegacyServiceTokenActorType)
+    service_account = graphene.Field(lambda: ServiceAccountType)
+    service_account_token = graphene.Field(lambda: ServiceAccountTokenType)
+    key = graphene.String(required=True)
+    value = graphene.String(required=True)
+    version = graphene.Int()
+    comment = graphene.String(required=True)
+    event_type = graphene.Field(_secret_event_type_enum, required=True)
+    timestamp = graphene.DateTime(required=True)
+    ip_address = graphene.String()
+    user_agent = graphene.String()
+    actor_deleted = graphene.Boolean()
+    secret_count = graphene.Int(required=True)
+
+    def resolve_key(self, info):
+        if isinstance(self, ReadLogEntry) and self.secret is None:
+            return getattr(self, "_key_when_read", None) or ""
+        return SecretEventType.resolve_key(self, info)
+
+    def resolve_value(self, info):
+        if isinstance(self, ReadLogEntry):
+            return ""
+        return SecretEventType.resolve_value(self, info)
+
+    def resolve_path(self, info):
+        # A fetch keeps no copy of the path: where the version read was
+        # written if known, else where the secret is now
+        if isinstance(self, ReadLogEntry):
+            return getattr(self, "_path_when_read", None) or self.path
+        return self.path
+
+    def resolve_user(self, info):
+        return SecretEventType.resolve_user(self, info)
+
+    def resolve_actor_deleted(self, info):
+        if isinstance(self, ReadLogEntry):
+            return self.actor_deleted
+        return SecretEventType.resolve_actor_deleted(self, info)
+
+    def resolve_service_account(self, info):
+        if isinstance(self, ReadLogEntry):
+            return self.service_account
+        return SecretEventType.resolve_service_account(self, info)
+
+    def resolve_secret_count(self, info):
+        return getattr(self, "secret_count", 1)
 
 
 class OrgKeyringInput(graphene.InputObjectType):
@@ -1484,7 +1667,7 @@ class SecretTagType(DjangoObjectType):
 
 
 class SecretLogsResponseType(ObjectType):
-    logs = graphene.List(SecretEventType)
+    logs = graphene.List(SecretLogEntryType)
     count = graphene.Int()
 
 
@@ -1598,6 +1781,7 @@ class AWSValidationResultType(graphene.ObjectType):
     method = graphene.String()
     error = graphene.String()
     assumed_role_arn = graphene.String()
+    role_ignores_external_id = graphene.Boolean()
 
 
 class AwsIamConfigType(graphene.ObjectType):
