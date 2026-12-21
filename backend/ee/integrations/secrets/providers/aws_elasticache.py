@@ -11,6 +11,7 @@ import re
 import secrets
 import string
 import time
+from datetime import timedelta
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -162,6 +163,9 @@ class AWSElastiCacheProvider(CredentialProvider):
     max_live_credentials = 2
     uses_live_values = True
     applies_slowly = True
+    # A rotation is two changes, adding a password and then removing the old
+    # one, and ElastiCache takes about 4 minutes to apply each.
+    min_rotation_interval = timedelta(minutes=10)
     target_fields = ("user_id", "new_user_id", "new_user_name")
     busy_timeout_seconds = 10
 

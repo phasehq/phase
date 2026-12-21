@@ -58,6 +58,7 @@ export const EditRotatingSecretDialog = forwardRef<
     providersData?.rotationProviders as RotationProviderType[] | undefined
   )?.find((p) => p.id === rotatingSecret.provider)
   const providerName = rotationProvider?.name ?? rotatingSecret.provider ?? 'the provider'
+  const minInterval = rotationProvider?.minRotationIntervalSeconds ?? 60
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   useImperativeHandle(ref, () => ({
     openModal: () => dialogRef.current?.openModal(),
@@ -100,8 +101,8 @@ export const EditRotatingSecretDialog = forwardRef<
 
   const handleSubmit = async (e?: React.SyntheticEvent) => {
     e?.preventDefault()
-    if (intervalSeconds < 60) {
-      toast.error('Rotation interval must be at least 60 seconds')
+    if (intervalSeconds < minInterval) {
+      toast.error(`Rotation interval must be at least ${humanReadableDurationLong(minInterval)}`)
       return
     }
     if (revocationDelaySeconds < 0) {
@@ -175,6 +176,11 @@ export const EditRotatingSecretDialog = forwardRef<
           <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
             Rotation interval
           </div>
+          {minInterval > 60 && (
+            <div className="text-2xs text-neutral-500">
+              {providerName} needs at least {humanReadableDurationLong(minInterval)}.
+            </div>
+          )}
           <div className="flex items-end gap-3 mt-2">
             <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
               {INTERVAL_PRESETS.map((p) => (
@@ -191,7 +197,7 @@ export const EditRotatingSecretDialog = forwardRef<
             <div className="w-28 shrink-0">
               <Input
                 type="number"
-                min={60}
+                min={minInterval}
                 label="Seconds"
                 value={String(intervalSeconds)}
                 setValue={(v) => setIntervalSeconds(parseInt(v || '0', 10))}

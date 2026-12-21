@@ -80,6 +80,12 @@ def _actor_kwargs(info, organisation=None):
     }
 
 
+def _check_interval(provider_id: str, seconds: int) -> None:
+    minimum = int(get_provider(provider_id).min_rotation_interval.total_seconds())
+    if seconds < minimum:
+        raise GraphQLError(f"Rotation interval must be at least {minimum} seconds")
+
+
 def _message(error: ProviderError) -> str:
     # Written for the schedule, which retries. A request doesn't.
     return error.user_message.replace("Will retry", "Try again in a few minutes")
@@ -201,8 +207,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 get_provider(provider).name,
             )
 
-        if rotation_interval_seconds < 60:
-            raise GraphQLError("Rotation interval must be at least 60 seconds")
+        _check_interval(provider, rotation_interval_seconds)
         if revocation_delay_seconds < 0:
             raise GraphQLError("Revocation delay cannot be negative")
         if revocation_delay_seconds >= rotation_interval_seconds:
@@ -381,8 +386,7 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
 
         interval_changed = False
         if rotation_interval_seconds is not None:
-            if rotation_interval_seconds < 60:
-                raise GraphQLError("Rotation interval must be at least 60 seconds")
+            _check_interval(rs.provider, rotation_interval_seconds)
             new_interval = timedelta(seconds=rotation_interval_seconds)
             if new_interval != rs.rotation_interval:
                 rs.rotation_interval = new_interval

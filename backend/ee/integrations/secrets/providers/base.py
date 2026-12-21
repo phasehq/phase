@@ -9,7 +9,7 @@ lease id).
 
 import abc
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 from .exceptions import ProviderConfigError
@@ -119,6 +119,8 @@ class CredentialProvider(abc.ABC):
     # mint() and revoke() also receive the values of the other live
     # credentials, for providers that replace a whole set at once.
     uses_live_values: ClassVar[bool] = False
+    # The shortest rotation interval the provider can keep up with.
+    min_rotation_interval: ClassVar[timedelta] = timedelta(minutes=1)
     # The provider takes minutes to apply a change and refuses another until
     # then. A new credential is only served once it's done.
     applies_slowly: ClassVar[bool] = False

@@ -23,6 +23,7 @@ from ee.integrations.secrets.providers.aws import (
     _decode_provider_id,
     _encode_provider_id,
 )
+from ee.integrations.secrets.providers.aws_elasticache import AWSElastiCacheProvider
 from ee.integrations.secrets.providers.base import CredentialProvider
 from ee.integrations.secrets.providers.exceptions import (
     ProviderAuthError,
@@ -813,6 +814,16 @@ def _create_rotating_secret(**kwargs):
         rotation_interval_seconds=30,
         **kwargs,
     )
+
+
+def test_a_provider_can_ask_for_a_longer_rotation_interval(monkeypatch):
+    monkeypatch.setattr(
+        mutations, "get_provider", lambda id: AWSElastiCacheProvider if id == "slow" else AWSProvider
+    )
+    mutations._check_interval("fast", 60)
+    mutations._check_interval("slow", 600)
+    with pytest.raises(GraphQLError, match="at least 600 seconds"):
+        mutations._check_interval("slow", 599)
 
 
 def test_deleting_a_users_keys_needs_access_to_the_credentials(monkeypatch):

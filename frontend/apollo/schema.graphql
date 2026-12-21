@@ -1462,6 +1462,7 @@ type RotationProviderType {
   credentialIdLabel: String!
   templateImport: RotationTemplateImportType
   credentialProvider: String!
+  minRotationIntervalSeconds: Int!
 }
 
 type RotationTemplateImportType {

@@ -151,6 +151,7 @@ export const CreateRotatingSecretDialog = forwardRef<
   }))
 
   const [provider, setProvider] = useState<RotationProviderType | null>(null)
+  const minInterval = provider?.minRotationIntervalSeconds ?? 60
   const [step, setStep] = useState(0)
 
   const [name, setName] = useState('')
@@ -507,8 +508,8 @@ export const CreateRotatingSecretDialog = forwardRef<
       toast.error('Revocation delay must be less than the rotation interval')
       return
     }
-    if (intervalSeconds < 60) {
-      toast.error('Rotation interval must be at least 60 seconds')
+    if (intervalSeconds < minInterval) {
+      toast.error(`Rotation interval must be at least ${humanReadableDurationLong(minInterval)}`)
       return
     }
 
@@ -809,6 +810,8 @@ export const CreateRotatingSecretDialog = forwardRef<
                     </div>
                     <div className="text-2xs text-neutral-500 mb-2">
                       How often a new credential is minted.
+                      {minInterval > 60 &&
+                        ` ${provider.name} needs at least ${humanReadableDurationLong(minInterval)}.`}
                     </div>
                     <div className="flex items-end gap-3">
                       <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
@@ -826,7 +829,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                       <div className="w-28 shrink-0">
                         <Input
                           type="number"
-                          min={60}
+                          min={minInterval}
                           label="Seconds"
                           value={String(intervalSeconds)}
                           setValue={(v) => setIntervalSeconds(parseInt(v || '0', 10))}
