@@ -22,6 +22,7 @@ import { ResumeRotatingSecretOP } from '@/graphql/mutations/environments/secrets
 import { RevokeRotatingSecretCredentialOP } from '@/graphql/mutations/environments/secrets/rotation/revokeRotatingSecretCredential.gql'
 import { RotateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/rotateRotatingSecret.gql'
 import { organisationContext } from '@/contexts/organisationContext'
+import { awsRotatedUser } from '@/utils/syncing/aws'
 import { humanReadableDurationLong, relativeTimeFromDates } from '@/utils/time'
 import { Disclosure, Tab, Transition } from '@headlessui/react'
 import { useApolloClient, useMutation, useQuery } from '@apollo/client'
@@ -38,6 +39,7 @@ import {
 import {
   FaArrowRotateRight,
   FaArrowsRotate,
+  FaArrowUpRightFromSquare,
   FaChevronDown,
   FaCircleExclamation,
   FaGear,
@@ -45,6 +47,7 @@ import {
   FaPlay,
   FaTrashCan,
 } from 'react-icons/fa6'
+import { flushSync } from 'react-dom'
 import { toast } from 'react-toastify'
 
 import { EditRotatingSecretDialog } from './EditRotatingSecretDialog'
@@ -484,11 +487,21 @@ export const ManageRotatingSecretDialog = forwardRef<
     }
   }
 
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const deleteConfirmRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  const [deleteAcknowledged, setDeleteAcknowledged] = useState(false)
+
+  const openDeleteConfirm = () => {
+    setDeleteAcknowledged(false)
+    setChildDialogOpen(true)
+    deleteConfirmRef.current?.openModal()
+  }
+
   const handleDelete = async () => {
     try {
       await deleteSecret({ variables: { rotatingSecretId: rotatingSecret.id } })
       toast.success('Rotating secret deleted')
+      // Flushed, so this dialog's `canClose` no longer sees the child open
+      flushSync(() => deleteConfirmRef.current?.closeModal())
       dialogRef.current?.closeModal()
     } catch (e: any) {
       toast.error(e.message ?? 'Delete failed')
@@ -512,6 +525,17 @@ export const ManageRotatingSecretDialog = forwardRef<
       c.status !== ApiRotatingSecretCredentialStatusChoices.RevokeFailed &&
       c.status !== ApiRotatingSecretCredentialStatusChoices.MintFailed
   ).length
+
+  const activeCredential = (
+    (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
+  ).find((c) => c.status === ApiRotatingSecretCredentialStatusChoices.Active)
+  const awsUser = activeCredential && awsRotatedUser(rotatingSecret.provider, activeCredential)
+
+  const secretCount = rotatingSecret.keyMap?.length ?? 0
+  const createdUser =
+    rotatingSecret.config?.user_mode === 'create'
+      ? (rotatingSecret.config.new_user_id ?? rotatingSecret.config.new_user_name)
+      : null
 
   return (
     <>
@@ -576,6 +600,71 @@ export const ManageRotatingSecretDialog = forwardRef<
       </div>
     </GenericDialog>
     <GenericDialog
+      ref={deleteConfirmRef}
+      title="Delete rotating secret"
+      dialogTitle={
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+          <FaCircleExclamation className="text-red-500" />
+          <span className="text-base font-semibold">Delete rotating secret</span>
+        </div>
+      }
+      size="md"
+      onClose={() => {
+        setDeleteAcknowledged(false)
+        setChildDialogOpen(false)
+      }}
+    >
+      <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <p>
+          Are you sure you want to delete{' '}
+          <span className="font-semibold">{rotatingSecret.name}</span>? Phase will immediately:
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            Delete its {secretCount === 1 ? 'secret' : `${secretCount} secrets`} from{' '}
+            {rotatingSecret.environment?.name ?? 'the environment'}
+          </li>
+          {liveCredentialCount > 0 && (
+            <li>
+              Revoke its{' '}
+              {liveCredentialCount === 1
+                ? 'live credential'
+                : `${liveCredentialCount} live credentials`}{' '}
+              at the provider
+            </li>
+          )}
+          {createdUser && (
+            <li>
+              Delete the user <span className="font-semibold">{createdUser}</span>, which Phase
+              created
+            </li>
+          )}
+        </ul>
+        <Alert variant="warning" icon size="md">
+          <span>Any client still using these secrets will face authentication errors.</span>
+        </Alert>
+        <Checkbox
+          checked={deleteAcknowledged}
+          onChange={setDeleteAcknowledged}
+          label="I understand that this cannot be undone."
+        />
+        <div className="flex justify-between gap-2 pt-4">
+          <Button variant="secondary" onClick={() => deleteConfirmRef.current?.closeModal()}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleDelete}
+            isLoading={deleting}
+            disabled={!deleteAcknowledged}
+            icon={FaTrashCan}
+          >
+            Delete
+          </Button>
+        </div>
+      </div>
+    </GenericDialog>
+    <GenericDialog
       ref={dialogRef}
       title={`Manage rotating secret`}
       dialogTitle={
@@ -586,10 +675,7 @@ export const ManageRotatingSecretDialog = forwardRef<
       size="lg"
       canClose={() => !childDialogOpen}
       onOpen={() => setIsOpen(true)}
-      onClose={() => {
-        setIsOpen(false)
-        setConfirmDelete(false)
-      }}
+      onClose={() => setIsOpen(false)}
     >
       <div className="pt-2">
         <Tab.Group selectedIndex={tab} onChange={setTab}>
@@ -738,6 +824,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                           </div>
                           <Button
                             variant="danger"
+                            classString="shrink-0"
                             onClick={openRotateConfirm}
                             isLoading={rotating}
                             disabled={!rotatingSecret.isActive}
@@ -757,34 +844,17 @@ export const ManageRotatingSecretDialog = forwardRef<
                               Delete Secret
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Permanently delete this rotating secret, revoke all live credentials
-                              and delete any user Phase created for it.
+                              Permanently delete this rotating secret and revoke all live credentials.
                             </div>
                           </div>
-                          {confirmDelete ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-2xs text-red-500">Are you sure?</span>
-                              <Button variant="secondary" onClick={() => setConfirmDelete(false)}>
-                                Cancel
-                              </Button>
-                              <Button
-                                variant="danger"
-                                onClick={handleDelete}
-                                isLoading={deleting}
-                                icon={FaTrashCan}
-                              >
-                                Confirm delete
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button
-                              variant="danger"
-                              onClick={() => setConfirmDelete(true)}
-                              icon={FaTrashCan}
-                            >
-                              Delete
-                            </Button>
-                          )}
+                          <Button
+                            variant="danger"
+                            classString="shrink-0"
+                            onClick={openDeleteConfirm}
+                            icon={FaTrashCan}
+                          >
+                            Delete
+                          </Button>
                         </div>
                       </Disclosure.Panel>
                     </Transition>
@@ -795,7 +865,18 @@ export const ManageRotatingSecretDialog = forwardRef<
 
             {/* Credentials */}
             <Tab.Panel>
-              <div className="flex justify-end py-1">
+              <div className="flex justify-end gap-1 py-1">
+                {awsUser && (
+                  <a href={awsUser.url} target="_blank" rel="noreferrer">
+                    <Button
+                      variant="ghost"
+                      icon={FaArrowUpRightFromSquare}
+                      title={`Open ${awsUser.user} in the AWS console (account ${awsUser.account})`}
+                    >
+                      View in AWS
+                    </Button>
+                  </a>
+                )}
                 <Button
                   variant="ghost"
                   onClick={handleRefresh}

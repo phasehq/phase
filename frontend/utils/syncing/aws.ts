@@ -246,8 +246,30 @@ const AWS_CONSOLE_HOSTS: Record<string, string> = {
   'aws-cn': 'console.amazonaws.cn',
 }
 
-export const awsCloudShellUrl = (partition: string) =>
-  `https://${AWS_CONSOLE_HOSTS[partition] ?? AWS_CONSOLE_HOSTS.aws}/cloudshell/home`
+const awsConsole = (partition: string) =>
+  `https://${AWS_CONSOLE_HOSTS[partition] ?? AWS_CONSOLE_HOSTS.aws}`
+
+export const awsCloudShellUrl = (partition: string) => `${awsConsole(partition)}/cloudshell/home`
+
+/** The user a rotating secret's credential belongs to, and their page in the AWS console */
+export const awsRotatedUser = (
+  provider: string,
+  credential: { providerCredentialId?: string | null; metadata?: any }
+) => {
+  if (!credential.providerCredentialId) return null
+  const [account, ...rest] = credential.providerCredentialId.split(':')
+  const base = awsConsole(credential.metadata?.partition)
+  if (provider === 'aws' || provider === 'aws_ses_smtp') {
+    const [user] = rest
+    const path = `/iam/home#/users/details/${encodeURIComponent(user)}?section=security_credentials`
+    return { account, user, url: base + path }
+  }
+  if (provider === 'aws_elasticache') {
+    const [region, user] = rest
+    return { account, user, url: `${base}/elasticache/home?region=${region}#/users/${user}` }
+  }
+  return null
+}
 
 export const awsTrustPolicy = (principalArn: string, externalId: string) => ({
   Version: '2012-10-17',

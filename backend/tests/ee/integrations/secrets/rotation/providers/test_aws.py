@@ -100,6 +100,7 @@ def aws_clients():
     clients = {"iam": MagicMock(name="iam"), "sts": MagicMock(name="sts")}
     clients["sts"].get_caller_identity.return_value = {"Account": ACCOUNT}
     clients["iam"].list_user_tags.return_value = {"Tags": []}
+    clients["iam"].meta.partition = "aws"
     session.client.side_effect = lambda service, **kwargs: clients[service]
     with patch(f"{_AWS}._session", return_value=session) as build_session:
         yield SimpleNamespace(session=session, build_session=build_session, **clients)
@@ -300,6 +301,7 @@ def test_mint_creates_an_access_key_for_the_configured_user(aws_clients):
     }
     assert list(result.values) == [f.id for f in AWSProvider.output_schema]
     assert result.metadata == {
+        "partition": "aws",
         "account_id": ACCOUNT,
         "user_name": "deploy-bot",
         "user_created": False,

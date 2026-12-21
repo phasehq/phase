@@ -14,6 +14,7 @@ import { RotationStatusBadge } from '@/ee/components/secrets/rotation/RotationSt
 import { humanReadableDurationLong } from '@/utils/time'
 import clsx from 'clsx'
 import { memo, useEffect, useState } from 'react'
+import { FaCog } from 'react-icons/fa'
 
 export const DynamicSecretActions = memo(function DynamicSecretActions({
   secret,
@@ -83,7 +84,7 @@ export const RotationStatusCell = memo(function RotationStatusCell({
       type="button"
       onClick={() => onManage(rotatingSecret.id)}
       title={`Manage ${rotatingSecret.name} in ${envName}${status ? ` (${status.label})` : ''}`}
-      className="flex h-full min-h-8 w-full min-w-0 items-center gap-2 px-3 py-1.5 transition-colors hover:bg-zinc-300/50 dark:hover:bg-zinc-800"
+      className="group/rotation flex h-full min-h-8 w-full min-w-0 items-center gap-2 px-3 py-1.5 transition-colors [container-type:inline-size] hover:bg-zinc-300/50 dark:hover:bg-zinc-800"
     >
       <RotationStatusBadge
         health={rotatingSecret.health}
@@ -91,6 +92,10 @@ export const RotationStatusCell = memo(function RotationStatusCell({
         showLabel={!status}
       />
       {status && <span className={clsx('truncate text-2xs', status.tone)}>{status.label}</span>}
+      <span className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-neutral-500 transition-colors group-hover/rotation:text-zinc-900 dark:group-hover/rotation:text-zinc-100">
+        <FaCog className="shrink-0" />
+        <span className="hidden [@container_(min-width:12rem)]:inline">Manage</span>
+      </span>
     </button>
   )
 })

@@ -422,6 +422,7 @@ class AWSElastiCacheProvider(CredentialProvider):
             provider_credential_id=_encode_provider_id(account, region, user_id),
             values={"username": user.get("UserName") or user_id, "password": password},
             metadata={
+                "partition": ec.meta.partition,
                 "account_id": account,
                 "region": region,
                 "user_id": user_id,

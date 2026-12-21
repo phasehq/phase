@@ -725,6 +725,7 @@ class AWSProvider(CredentialProvider):
                 "secret_access_key": access_key["SecretAccessKey"],
             },
             metadata={
+                "partition": iam.meta.partition,
                 "account_id": account,
                 "user_name": key_user_name,
                 "user_created": bool(created and created["created"]),
