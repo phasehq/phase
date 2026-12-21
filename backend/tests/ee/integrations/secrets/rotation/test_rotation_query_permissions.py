@@ -311,3 +311,20 @@ def test_import_template_rejects_unregistered_provider(monkeypatch):
 
     mocks.permission.assert_not_called()
     _assert_credential_unused(mocks)
+
+
+def test_existing_credentials_of_a_rotating_secret_need_update(monkeypatch):
+    model = MagicMock()
+    model.objects.select_related.return_value.filter.return_value.first.return_value = (
+        MagicMock()
+    )
+    monkeypatch.setattr(queries, "RotatingSecret", model)
+    monkeypatch.setattr(queries, "user_has_permission", MagicMock(return_value=False))
+    untracked = MagicMock()
+    monkeypatch.setattr(queries, "untracked_credentials", untracked)
+
+    with pytest.raises(GraphQLError, match="permission to manage"):
+        queries.resolve_rotation_existing_credentials(
+            None, _make_info(), rotating_secret_id="rs-1"
+        )
+    untracked.assert_not_called()

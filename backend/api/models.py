@@ -1273,6 +1273,9 @@ class RotatingSecretCredential(models.Model):
     REVOKED = "revoked"
     MINT_FAILED = "mint_failed"
     REVOKE_FAILED = "revoke_failed"
+    # Not made by Phase, and only revoked to make room for a rotation. Deleting
+    # the rotating secret leaves it alone.
+    EXTERNAL = "external"
     STATUS_OPTIONS = [
         (PENDING, "Pending"),
         (ACTIVE, "Active"),
@@ -1281,6 +1284,7 @@ class RotatingSecretCredential(models.Model):
         (REVOKED, "Revoked"),
         (MINT_FAILED, "Mint Failed"),
         (REVOKE_FAILED, "Revoke Failed"),
+        (EXTERNAL, "External"),
     ]
 
     id = models.TextField(default=uuid4, primary_key=True, editable=False)

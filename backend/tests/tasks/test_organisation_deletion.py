@@ -693,6 +693,7 @@ class TestRevokeRotatingSecretCredentials:
 
         assert RotatingSecretCredential.ACTIVE in statuses
         assert RotatingSecretCredential.REVOKED not in statuses
+        assert RotatingSecretCredential.EXTERNAL not in statuses
 
     def test_retries_credentials_whose_revoke_already_failed(self):
         # The org's deletion is the last chance to revoke them.

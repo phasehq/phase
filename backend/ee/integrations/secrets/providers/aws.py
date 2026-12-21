@@ -27,6 +27,7 @@ from .base import (
     ConfigSchemaField,
     CredentialProvider,
     CredentialSchemaField,
+    ExistingCredential,
     MintResult,
     OutputSchemaField,
     ResourceOption,
@@ -174,7 +175,7 @@ def _translate_error(
                 message,
                 user_message=(
                     f"IAM user '{subject}' already has 2 access keys, the AWS "
-                    "limit. If one isn't managed by Phase, delete it in AWS."
+                    "limit. Delete one that isn't in use."
                 ),
                 raw=raw,
             )
@@ -438,6 +439,28 @@ def ensure_iam_user(iam, config: dict, caller_id: str) -> dict:
             pass
         raise
     return {"user_name": user_name, "created": True}
+
+
+def _existing_key(iam, provider_credential_id: str, key: dict) -> ExistingCredential:
+    try:
+        used = iam.get_access_key_last_used(AccessKeyId=key["AccessKeyId"])[
+            "AccessKeyLastUsed"
+        ]
+    except (ClientError, BotoCoreError):
+        used = None
+    last_used_at = (used or {}).get("LastUsedDate")
+    return ExistingCredential(
+        id=provider_credential_id,
+        name=key["AccessKeyId"],
+        is_active=key.get("Status") == "Active",
+        created_at=key.get("CreateDate"),
+        last_used_at=last_used_at,
+        last_used_by=(
+            f"{used.get('ServiceName')} in {used.get('Region')}" if last_used_at else ""
+        ),
+        last_use_known=used is not None,
+        metadata={"partition": iam.meta.partition},
+    )
 
 
 def delete_iam_user(iam, user_name: str) -> None:
@@ -742,6 +765,41 @@ class AWSProvider(CredentialProvider):
                 ),
             },
         )
+
+    @classmethod
+    def existing_credentials(
+        cls, root_creds: dict, config: dict, *, caller_id: str = ""
+    ) -> list[ExistingCredential]:
+        user_name = iam_user_name(config)
+        try:
+            iam = _client(root_creds, "iam")
+            owner = _owner(iam, user_name)
+            if owner and owner != caller_id:
+                raise owned_elsewhere("IAM user", user_name)
+            if creating_user(config) and not owner:
+                # Someone else's user, which mint() won't touch.
+                return []
+            keys = iam.list_access_keys(UserName=user_name).get("AccessKeyMetadata") or []
+            account = account_of(root_creds) if keys else ""
+        except (ClientError, BotoCoreError) as e:
+            if error_code(e) == "NoSuchEntity":
+                return []
+            raise _translate_error(
+                e, "list", user_name, permissions_hint=cls.permissions_hint
+            ) from e
+        if root_creds.get("access_key_id") in [key["AccessKeyId"] for key in keys]:
+            raise ProviderConfigError(
+                f"The root credentials are an access key of {user_name}",
+                user_message=(
+                    f"Phase's service credentials are an access key of '{user_name}', "
+                    "so Phase can't rotate that user's keys. Pick another user, or use "
+                    "a role as the service credentials."
+                ),
+            )
+        return [
+            _existing_key(iam, _encode_provider_id(account, user_name, key["AccessKeyId"]), key)
+            for key in keys
+        ]
 
     @classmethod
     def revoke(cls, root_creds: dict, provider_credential_id: str) -> dict | None:

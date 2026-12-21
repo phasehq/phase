@@ -385,8 +385,8 @@ def test_mint_key_limit_retries_and_names_the_cause(aws_clients):
         AWSProvider.mint(ACCESS_KEY_CREDS, CONFIG, caller_id="rs-1")
 
     assert exc.value.user_message == (
-        "IAM user 'deploy-bot' already has 2 access keys, the AWS limit. If one "
-        "isn't managed by Phase, delete it in AWS."
+        "IAM user 'deploy-bot' already has 2 access keys, the AWS limit. Delete "
+        "one that isn't in use."
     )
     assert exc.value.raw == {
         "error_code": "LimitExceeded",
@@ -799,7 +799,7 @@ def _patch_mutations(monkeypatch, credential_provider):
 
 
 # Both use an interval below the minimum, so accepted credentials stop at that check.
-def _create_rotating_secret():
+def _create_rotating_secret(**kwargs):
     return mutations.CreateRotatingSecretMutation.mutate(
         None,
         _make_info(),
@@ -811,7 +811,21 @@ def _create_rotating_secret():
         config=dict(CONFIG),
         key_map=[],
         rotation_interval_seconds=30,
+        **kwargs,
     )
+
+
+def test_deleting_a_users_keys_needs_access_to_the_credentials(monkeypatch):
+    _patch_mutations(monkeypatch, "aws")
+    monkeypatch.setattr(
+        mutations, "get_readable_credential", MagicMock(side_effect=GraphQLError("no access"))
+    )
+    take_over = MagicMock()
+    monkeypatch.setattr(mutations, "engine_take_over", take_over)
+
+    with pytest.raises(GraphQLError, match="no access"):
+        _create_rotating_secret(take_over=[{"id": "key", "revoke_now": True}])
+    take_over.assert_not_called()
 
 
 def _update_rotating_secret():

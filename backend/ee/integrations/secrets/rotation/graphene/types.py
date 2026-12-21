@@ -54,6 +54,25 @@ class RotationProviderResourceType(graphene.ObjectType):
     description = graphene.String(required=True)
 
 
+class RotationExistingCredentialType(graphene.ObjectType):
+    id = graphene.String(required=True)
+    name = graphene.String(required=True)
+    is_active = graphene.Boolean(required=True)
+    created_at = graphene.DateTime()
+    last_used_at = graphene.DateTime()
+    last_used_by = graphene.String(required=True)
+    last_use_known = graphene.Boolean(required=True)
+    metadata = GenericScalar(required=True)
+
+
+class RotationTakeOverInput(graphene.InputObjectType):
+    """Consent to revoke a credential Phase didn't make: now, or once a
+    rotation needs its room."""
+
+    id = graphene.String(required=True)
+    revoke_now = graphene.Boolean(required=True)
+
+
 class RotationCloneKeyMapEntry(graphene.ObjectType):
     """One output → plaintext key name pairing, ready to seed CreateRotatingSecret."""
 

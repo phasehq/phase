@@ -9,6 +9,7 @@ lease id).
 
 import abc
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, ClassVar
 
 from .exceptions import ProviderConfigError
@@ -67,6 +68,20 @@ class ResourceOption:
     id: str
     name: str
     description: str = ""
+
+
+@dataclass
+class ExistingCredential:
+    id: str
+    name: str
+    is_active: bool = True
+    created_at: datetime | None = None
+    last_used_at: datetime | None = None
+    # e.g. "s3 in us-east-1"
+    last_used_by: str = ""
+    # False when the provider wouldn't say, which isn't "never used".
+    last_use_known: bool = True
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -137,6 +152,15 @@ class CredentialProvider(abc.ABC):
         provider_credential_id: str,
     ) -> dict | None:
         """Revoke a credential by its provider-side ID. 404 must raise ProviderNotFound."""
+
+    @classmethod
+    def existing_credentials(
+        cls, root_creds: dict, config: dict, *, caller_id: str = ""
+    ) -> list[ExistingCredential]:
+        """What counts towards max_live_credentials for this config's user,
+        whoever made it. `id` is in provider_credential_id format. Raises if
+        the caller may not rotate that user, as mint() would."""
+        return []
 
     @classmethod
     def accepted_credential_providers(cls) -> tuple[str, ...]:

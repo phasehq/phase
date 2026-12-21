@@ -27,6 +27,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.providers.sanitize import sanitize
 
 from .providers import get_provider
+from .utils import untracked_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +438,7 @@ def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[Pr
                 RotatingSecretCredential.EXPIRING,
                 RotatingSecretCredential.REVOKING,
                 RotatingSecretCredential.REVOKE_FAILED,
+                RotatingSecretCredential.EXTERNAL,
             ]
         ).order_by("created_at")
     )
@@ -458,6 +460,44 @@ def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[Pr
             return ProviderTransientError(message, user_message=message)
         live.remove(oldest)
     return None
+
+
+def take_over(rotating_secret, revoke_now: dict[str, bool], *, actor_kwargs: dict) -> None:
+    """Track credentials Phase didn't make, by provider ID, as the caller
+    agreed: a rotation that needs their room revokes them. Those mapped to
+    True are revoked now. IDs that aren't live on the user are ignored."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    for existing in untracked_credentials(
+        rotating_secret.environment.app.organisation,
+        rotating_secret.authentication_id,
+        rotating_secret.provider,
+        rotating_secret.config,
+        caller_id=str(rotating_secret.id),
+    ):
+        if existing.id not in revoke_now:
+            continue
+        cred = RotatingSecretCredential.objects.create(
+            rotating_secret=rotating_secret,
+            status=RotatingSecretCredential.EXTERNAL,
+            provider_credential_id=existing.id,
+            metadata={
+                **existing.metadata,
+                "create_date": existing.created_at and existing.created_at.isoformat(),
+            },
+        )
+        if not revoke_now[existing.id]:
+            continue
+        revoke_credential(
+            cred.id, immediate=True, actor_kwargs=actor_kwargs, reason="chosen_by_user"
+        )
+        cred.refresh_from_db()
+        if cred.status != RotatingSecretCredential.REVOKED:
+            raise ProviderConfigError(
+                f"Couldn't revoke {existing.id}",
+                user_message=(
+                    f"Phase couldn't delete {existing.name}: {cred.last_failure_reason}"
+                ),
+            )
 
 
 def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
@@ -983,6 +1023,22 @@ def resume(rotating_secret, *, actor_kwargs: Optional[dict] = None):
     )
     _schedule_next_rotation(rotating_secret, delay=delay)
     record_event(rotating_secret, "resumed", **(actor_kwargs or {}))
+
+
+def rotate_soon(rotating_secret) -> None:
+    """Rotate as soon as a worker is free, even if a failure paused rotation."""
+    rotating_secret.is_active = True
+    rotating_secret.consecutive_failure_count = 0
+    rotating_secret.paused_remaining = None
+    rotating_secret.save(
+        update_fields=[
+            "is_active",
+            "consecutive_failure_count",
+            "paused_remaining",
+            "updated_at",
+        ]
+    )
+    _schedule_next_rotation(rotating_secret, delay=timedelta(0))
 
 
 def reschedule(rotating_secret, *, trigger_syncs: bool = True):

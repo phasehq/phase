@@ -4,7 +4,9 @@ import {
   EnvironmentType,
   KeyMapInput,
   ProviderCredentialsType,
+  RotationExistingCredentialType,
   RotationProviderType,
+  RotationTakeOverInput,
 } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
 import { Card } from '@/components/common/Card'
@@ -19,6 +21,7 @@ import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { Step, Stepper } from '@/components/onboarding/Stepper'
 import { organisationContext } from '@/contexts/organisationContext'
 import { CreateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/createRotatingSecret.gql'
+import { GetRotationExistingCredentials } from '@/graphql/queries/secrets/rotation/getRotationExistingCredentials.gql'
 import { GetRotationProviders } from '@/graphql/queries/secrets/rotation/getRotationProviders.gql'
 import { ImportRotationTemplate } from '@/graphql/queries/secrets/rotation/importRotationTemplate.gql'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
@@ -47,10 +50,12 @@ import {
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { FaCogs } from 'react-icons/fa'
 import { FaArrowRightLong, FaFileImport } from 'react-icons/fa6'
 import { MdOutlinePassword, MdSchedule } from 'react-icons/md'
 import { toast } from 'react-toastify'
+import { ExistingKeysDialog } from './ExistingKeysDialog'
 import { RotationChoicePicker, RotationResourcePicker } from './RotationConfigPicker'
 
 type CreateRotatingSecretDialogRef = {
@@ -128,7 +133,16 @@ export const CreateRotatingSecretDialog = forwardRef<
     variables: { orgId: organisation?.id },
     skip: !organisation,
   })
-  const [createRotatingSecret, { loading: creating }] = useMutation(CreateRotatingSecretOP)
+  const [createRotatingSecret, { loading: creating }] = useMutation(CreateRotatingSecretOP, {
+    context: { suppressGlobalErrorToast: true },
+  })
+  const [findExistingKeys, { loading: checking }] = useLazyQuery(GetRotationExistingCredentials, {
+    fetchPolicy: 'network-only',
+    context: { suppressGlobalErrorToast: true },
+  })
+  const [existingKeys, setExistingKeys] = useState<RotationExistingCredentialType[]>([])
+  const [keysDialogOpen, setKeysDialogOpen] = useState(false)
+  const keysDialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
 
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   useImperativeHandle(ref, () => ({
@@ -504,6 +518,31 @@ export const CreateRotatingSecretDialog = forwardRef<
       return
     }
 
+    const { data, error } = await findExistingKeys({
+      variables: {
+        providerId: provider.id,
+        authenticationId: credential.id,
+        config: submittedConfig(),
+      },
+    })
+    if (error) {
+      toast.error(error.message)
+      return
+    }
+    if (data?.rotationExistingCredentials?.length) {
+      setExistingKeys(data.rotationExistingCredentials)
+      setKeysDialogOpen(true)
+      keysDialogRef.current?.openModal()
+      return
+    }
+    await create()
+  }
+
+  const submittedConfig = () =>
+    coerceConfigForSubmit(config, (provider?.configSchema as SchemaField[] | undefined) ?? [])
+
+  const create = async (takeOver?: RotationTakeOverInput[]) => {
+    if (!provider || !credential) return
     const encryptedKeyMap = await Promise.all(
       keyMap.map(async (k) => ({
         ...k,
@@ -523,24 +562,26 @@ export const CreateRotatingSecretDialog = forwardRef<
           path,
           provider: provider.id,
           authenticationId: credential.id,
-          config: coerceConfigForSubmit(
-            config,
-            (provider.configSchema as SchemaField[] | undefined) ?? []
-          ),
+          config: submittedConfig(),
           keyMap: encryptedKeyMap,
           rotationIntervalSeconds: intervalSeconds,
           revocationDelaySeconds: revocationDelaySeconds,
+          takeOver,
         },
         // By name: the grid's rows and group headers
         refetchQueries: ['GetAppSecrets', 'GetRotatingSecrets'],
       })
       toast.success('Created rotating secret.')
       reset()
+      // Flushed, so this dialog's `canClose` no longer sees the pop-up open
+      flushSync(() => keysDialogRef.current?.closeModal())
       dialogRef.current?.closeModal()
       onCreated?.()
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to create rotating secret'
       toast.error(message)
+      // The user's keys may have changed, so the next attempt looks again
+      keysDialogRef.current?.closeModal()
     }
   }
 
@@ -572,7 +613,24 @@ export const CreateRotatingSecretDialog = forwardRef<
   const outputFields = (provider?.outputSchema as SchemaField[] | undefined) ?? []
 
   return (
-    <GenericDialog ref={dialogRef} title="Set up a Rotating Secret" size="lg" onClose={reset}>
+    <>
+    <ExistingKeysDialog
+      ref={keysDialogRef}
+      keys={existingKeys}
+      full={existingKeys.length > 1}
+      nextRotation={`the first rotation, in ${humanReadableDurationLong(intervalSeconds)}`}
+      confirmLabel={existingKeys.length > 1 ? 'Delete key and create' : 'Create and mint'}
+      loading={creating}
+      onConfirm={create}
+      onClose={() => setKeysDialogOpen(false)}
+    />
+    <GenericDialog
+      ref={dialogRef}
+      title="Set up a Rotating Secret"
+      size="lg"
+      canClose={() => !keysDialogOpen}
+      onClose={reset}
+    >
       {!environment.app.sseEnabled ? (
         <div className="space-y-4 pt-4">
           <div>
@@ -877,7 +935,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                 <Button variant="secondary" type="button" onClick={prev}>
                   Back
                 </Button>
-                <Button variant="primary" type="submit" isLoading={creating}>
+                <Button variant="primary" type="submit" isLoading={checking || creating}>
                   {step < steps.length - 1 ? 'Next' : 'Create and mint'}
                 </Button>
               </div>
@@ -886,6 +944,7 @@ export const CreateRotatingSecretDialog = forwardRef<
         </div>
       )}
     </GenericDialog>
+    </>
   )
 })
 

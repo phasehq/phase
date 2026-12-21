@@ -4,15 +4,18 @@ the engine pieces they rely on."""
 import base64
 import hashlib
 import hmac
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError
 
+from api.models import RotatingSecret, RotatingSecretCredential
 from ee.integrations.secrets.providers import aws, aws_elasticache
 from ee.integrations.secrets.providers.aws import AWSProvider, AWSSESSMTPProvider
 from ee.integrations.secrets.providers.aws_elasticache import AWSElastiCacheProvider
+from ee.integrations.secrets.providers.base import ExistingCredential
 from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
     ProviderTransientError,
@@ -388,3 +391,75 @@ def test_two_rotating_secrets_cant_share_a_user(provider, config, in_use):
     model.objects.filter.return_value.exclude.return_value = [other]
     with patch.object(utils.apps, "get_model", return_value=model):
         assert utils.target_in_use("org", "cred-1", provider, config) is in_use
+
+
+def test_existing_keys_say_when_they_were_last_used(iam):
+    used_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    iam.list_access_keys.return_value = {
+        "AccessKeyMetadata": [
+            {"AccessKeyId": "AKIAUSED", "Status": "Active", "CreateDate": used_at},
+            {"AccessKeyId": "AKIADENIED", "Status": "Inactive", "CreateDate": used_at},
+        ]
+    }
+    iam.get_access_key_last_used.side_effect = [
+        {
+            "AccessKeyLastUsed": {
+                "LastUsedDate": used_at,
+                "ServiceName": "s3",
+                "Region": "us-east-1",
+            }
+        },
+        _error("AccessDenied"),
+    ]
+
+    used, denied = AWSProvider.existing_credentials(ROOT, EXISTING)
+
+    assert used.id == f"{ACCOUNT}:phase-mailer:AKIAUSED"
+    assert (used.last_used_at, used.last_used_by) == (used_at, "s3 in us-east-1")
+    # Not the same as a key that was never used.
+    assert (denied.last_used_at, denied.last_use_known) == (None, False)
+    assert denied.is_active is False
+
+
+def test_the_key_phase_signs_in_with_is_never_offered(iam):
+    iam.list_access_keys.return_value = {
+        "AccessKeyMetadata": [{"AccessKeyId": ROOT["access_key_id"], "Status": "Active"}]
+    }
+    with pytest.raises(ProviderConfigError) as exc:
+        AWSProvider.existing_credentials(ROOT, EXISTING)
+    assert "service credentials" in exc.value.user_message
+
+
+@pytest.mark.parametrize("config", [EXISTING, CREATE])
+def test_another_rotating_secrets_user_is_refused_before_a_key_is_touched(iam, config):
+    iam.list_user_tags.return_value = {"Tags": THEIRS}
+    with pytest.raises(ProviderConfigError, match="belongs to another"):
+        AWSProvider.existing_credentials(ROOT, config, caller_id="rs-1")
+    iam.list_access_keys.assert_not_called()
+
+
+def test_only_keys_found_on_the_user_are_taken_over():
+    found = [ExistingCredential(id=key, name=key) for key in ("now", "later", "not-asked")]
+    model = MagicMock()
+    model.objects.create.return_value.status = model.REVOKED
+    with patch.object(engine, "untracked_credentials", return_value=found), patch.object(
+        engine.apps, "get_model", return_value=model
+    ), patch.object(engine, "revoke_credential") as revoke_credential:
+        engine.take_over(
+            MagicMock(), {"now": True, "later": False, "another-users": True}, actor_kwargs={}
+        )
+
+    created = [call.kwargs for call in model.objects.create.call_args_list]
+    assert [c["provider_credential_id"] for c in created] == ["now", "later"]
+    assert {c["status"] for c in created} == {model.EXTERNAL}
+    revoke_credential.assert_called_once()
+
+
+def test_deleting_a_rotating_secret_leaves_keys_phase_didnt_make():
+    rotating_secret = MagicMock()
+    with patch.object(engine, "cancel_rotation_jobs"), patch.object(engine, "queue_teardown"):
+        RotatingSecret.delete(rotating_secret)
+
+    revoked = rotating_secret.credentials.filter.call_args.kwargs["status__in"]
+    assert RotatingSecretCredential.ACTIVE in revoked
+    assert RotatingSecretCredential.EXTERNAL not in revoked

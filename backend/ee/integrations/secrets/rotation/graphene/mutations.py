@@ -25,6 +25,7 @@ from api.utils.audit_logging import get_actor_info_from_graphql, log_audit_event
 from api.utils.crypto import decrypt_asymmetric, get_server_keypair
 from api.utils.rest import get_resolver_request_meta
 from api.utils.secrets import create_environment_folder_structure, normalize_path_string
+from backend.graphene.queries.syncing import get_readable_credential
 from backend.quotas import can_use_rotating_secrets
 from ee.integrations.secrets.rotation.engine import (
     manual_rotate as engine_manual_rotate,
@@ -34,6 +35,8 @@ from ee.integrations.secrets.rotation.engine import (
     revoke_credential,
     cancel_rotation_jobs,
     record_event,
+    rotate_soon,
+    take_over as engine_take_over,
 )
 from ee.integrations.secrets.providers.exceptions import (
     ProviderError,
@@ -47,7 +50,7 @@ from ee.integrations.secrets.rotation.utils import (
     validate_provider_config,
 )
 
-from .types import KeyMapInput, RotatingSecretType
+from .types import KeyMapInput, RotatingSecretType, RotationTakeOverInput
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +120,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
         key_map = graphene.List(KeyMapInput, required=True)
         rotation_interval_seconds = graphene.Int(required=True)
         revocation_delay_seconds = graphene.Int(required=False)
+        take_over = graphene.List(graphene.NonNull(RotationTakeOverInput))
 
     rotating_secret = graphene.Field(RotatingSecretType)
 
@@ -136,6 +140,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
         description="",
         path="/",
         revocation_delay_seconds=0,
+        take_over=None,
     ):
         user = info.context.user
 
@@ -182,6 +187,14 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 "Another rotating secret already rotates this user with these "
                 "credentials. Pick another user."
             )
+        if take_over:
+            # Deleting a user's keys takes the access that listing them does.
+            get_readable_credential(
+                info,
+                authentication_id,
+                get_provider(provider).accepted_credential_providers(),
+                get_provider(provider).name,
+            )
 
         if rotation_interval_seconds < 60:
             raise GraphQLError("Rotation interval must be at least 60 seconds")
@@ -215,6 +228,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
         if path and path != "/":
             folder = create_environment_folder_structure(path, env.id)
 
+        key_deleted = False
         try:
             with transaction.atomic():
                 rs = RotatingSecret.objects.create(
@@ -242,10 +256,20 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                     },
                     **actor_kwargs,
                 )
+                if take_over:
+                    engine_take_over(
+                        rs,
+                        {t["id"]: t["revoke_now"] for t in take_over},
+                        actor_kwargs=actor_kwargs,
+                    )
+                    key_deleted = any(t["revoke_now"] for t in take_over)
                 # Synchronous so a mint failure rolls back the create.
                 perform_initial_rotation(rs, actor_kwargs=actor_kwargs)
         except ProviderError as e:
-            raise GraphQLError(f"Failed to mint initial credential: {e.user_message}")
+            raise GraphQLError(
+                f"Failed to mint initial credential: {e.user_message}"
+                + (" The key you chose is already deleted." if key_deleted else "")
+            )
 
         rs.refresh_from_db()
         log_audit_event(
@@ -259,6 +283,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 "provider": rs.provider,
                 "rotation_interval_seconds": rotation_interval_seconds,
                 "revocation_delay_seconds": revocation_delay_seconds,
+                **({"take_over": [dict(t) for t in take_over]} if take_over else {}),
             },
             description=f"Created rotating secret '{rs.name}' ({rs.provider})",
             **_audit_actor(info, org),
@@ -546,6 +571,54 @@ class RevokeRotatingSecretCredentialMutation(graphene.Mutation):
             **_audit_actor(info, org),
         )
         return RevokeRotatingSecretCredentialMutation(ok=True)
+
+
+class TakeOverRotatingSecretCredentialsMutation(graphene.Mutation):
+    """Make room on a user that is out of credentials, then rotate."""
+
+    class Arguments:
+        rotating_secret_id = graphene.ID(required=True)
+        take_over = graphene.List(graphene.NonNull(RotationTakeOverInput), required=True)
+
+    rotating_secret = graphene.Field(RotatingSecretType)
+
+    @classmethod
+    def mutate(cls, root, info, rotating_secret_id, take_over):
+        user = info.context.user
+        try:
+            rs = RotatingSecret.objects.get(
+                id=rotating_secret_id, deleted_at__isnull=True
+            )
+        except RotatingSecret.DoesNotExist:
+            raise GraphQLError("Rotating secret not found")
+        org = rs.environment.app.organisation
+        if not user_has_permission(
+            user, "update", "RotatingSecrets", org, True, app=rs.environment.app
+        ):
+            raise GraphQLError("You don't have permission to revoke credentials")
+        if not user_can_access_environment(user.userId, rs.environment.id):
+            raise GraphQLError("You don't have access to this environment")
+
+        try:
+            engine_take_over(
+                rs,
+                {t["id"]: t["revoke_now"] for t in take_over},
+                actor_kwargs=_actor_kwargs(info, organisation=org),
+            )
+        except ProviderError as e:
+            raise GraphQLError(e.user_message)
+        rotate_soon(rs)
+        log_audit_event(
+            organisation=org,
+            event_type="U",
+            resource_type="rs",
+            resource_id=rs.id,
+            resource_metadata=_rs_resource_metadata(rs),
+            new_values={"take_over": [dict(t) for t in take_over]},
+            description=f"Made room for a new credential of '{rs.name}'",
+            **_audit_actor(info, org),
+        )
+        return TakeOverRotatingSecretCredentialsMutation(rotating_secret=rs)
 
 
 class PauseRotatingSecretMutation(graphene.Mutation):

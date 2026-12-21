@@ -9,6 +9,8 @@ from api.utils.secrets import (
     compute_key_digest,
     get_environment_keys,
 )
+from api.utils.syncing.auth import get_credentials
+from ee.integrations.secrets.providers.base import ExistingCredential
 from ee.integrations.secrets.providers.exceptions import ProviderConfigError, ProviderError
 
 from .providers import get_provider
@@ -109,6 +111,28 @@ def target_in_use(organisation, authentication_id, provider_id: str, config: dic
         except ProviderError:
             continue
     return False
+
+
+def untracked_credentials(
+    organisation, authentication_id, provider_id: str, config: dict, *, caller_id: str = ""
+) -> list[ExistingCredential]:
+    """What is live on the config's user that no rotating secret tracks."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    existing = get_provider(provider_id).existing_credentials(
+        get_credentials(authentication_id), config or {}, caller_id=caller_id
+    )
+    if not existing:
+        return []
+    tracked = set(
+        RotatingSecretCredential.objects.filter(
+            rotating_secret__environment__app__organisation=organisation,
+            rotating_secret__deleted_at__isnull=True,
+            provider_credential_id__in=[c.id for c in existing],
+        )
+        .exclude(status=RotatingSecretCredential.REVOKED)
+        .values_list("provider_credential_id", flat=True)
+    )
+    return [c for c in existing if c.id not in tracked]
 
 
 def auto_enable_sse(app) -> None:

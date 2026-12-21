@@ -178,6 +178,7 @@ export const AWS_IAM_KEY_ROTATION: AwsIntegration = {
           'iam:CreateAccessKey',
           'iam:DeleteAccessKey',
           'iam:ListAccessKeys',
+          'iam:GetAccessKeyLastUsed',
           'iam:CreateUser',
           'iam:TagUser',
           'iam:DeleteUser',
