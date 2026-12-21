@@ -283,6 +283,21 @@ def test_users_phase_cant_rotate_are_refused(ec, user, tags, message):
     ec.modify_user.assert_not_called()
 
 
+def test_awss_own_user_group_is_not_offered(ec):
+    ec.get_paginator.return_value.paginate.return_value = [
+        {"UserGroups": [{"UserGroupId": "default.iam-user-group"}, {"UserGroupId": "app-group"}]}
+    ]
+
+    options = AWSElastiCacheProvider.list_resources(ROOT, "elasticache_user_group", EC_CREATE)
+
+    assert [option.id for option in options] == ["app-group"]
+    with pytest.raises(ProviderConfigError) as exc:
+        validate_provider_config(
+            "aws_elasticache", {**EC_CREATE, "user_group_id": "default.iam-user-group"}
+        )
+    assert "AWS manages the user group" in exc.value.user_message
+
+
 def test_a_new_user_gets_its_groups_engine_and_joins_it(ec):
     created = {**USER, "UserId": "phase-app", "UserName": "phase-app", "UserGroupIds": []}
     ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [created]}]

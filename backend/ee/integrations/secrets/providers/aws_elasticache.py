@@ -61,6 +61,12 @@ _EXISTING = {"user_mode": [USER_MODE_EXISTING]}
 _CREATE = {"user_mode": [USER_MODE_CREATE]}
 
 
+def _aws_owned(group_id: str) -> bool:
+    """AWS's own groups, such as default.iam-user-group, can't be changed.
+    Only their IDs have a dot."""
+    return "." in group_id
+
+
 def _new_password() -> str:
     return "".join(secrets.choice(_PASSWORD_ALPHABET) for _ in range(_PASSWORD_LENGTH))
 
@@ -306,10 +312,19 @@ class AWSElastiCacheProvider(CredentialProvider):
                 "access_string is required",
                 user_message="Enter the user's access string, such as 'on ~* +@all'.",
             )
-        if not config.get("user_group_id"):
+        group_id = config.get("user_group_id")
+        if not isinstance(group_id, str) or not group_id:
             raise ProviderConfigError(
                 "user_group_id is required",
                 user_message="Pick the user group to add the user to.",
+            )
+        if _aws_owned(group_id):
+            raise ProviderConfigError(
+                f"{group_id} is managed by AWS",
+                user_message=(
+                    f"AWS manages the user group '{group_id}', so users can't be "
+                    "added to it. Pick another group."
+                ),
             )
 
     @classmethod
@@ -360,6 +375,8 @@ class AWSElastiCacheProvider(CredentialProvider):
                 pages = ec.get_paginator("describe_user_groups").paginate()
                 for page in itertools.islice(pages, _MAX_PAGES):
                     for group in page.get("UserGroups") or []:
+                        if _aws_owned(group["UserGroupId"]):
+                            continue
                         caches = [
                             *(group.get("ReplicationGroups") or []),
                             *(group.get("ServerlessCaches") or []),
