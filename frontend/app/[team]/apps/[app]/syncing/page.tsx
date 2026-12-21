@@ -21,6 +21,8 @@ export default function Syncing(props: { params: Promise<{ team: string; app: st
 
   const openCreateSyncPanel = searchParams?.get('newSync')
 
+  const linkedSyncId = searchParams?.get('sync')
+
   const { hasPermission } = useAppPermissions(params.app)
 
   const userCanReadIntegrations = hasPermission('Integrations', 'read', true)
@@ -87,7 +89,13 @@ export default function Syncing(props: { params: Promise<{ team: string; app: st
             <div className="flex flex-col gap-2 border-b border-neutral-500/40 pb-8">
               <div className="text-sm font-medium pb-4">Active Syncs</div>
               {data.syncs.map((sync: EnvironmentSyncType) => (
-                <SyncCard key={sync.id} sync={sync} showAppName={false} showManageButton={true} />
+                <SyncCard
+                  key={sync.id}
+                  sync={sync}
+                  showAppName={false}
+                  showManageButton={true}
+                  linked={sync.id === linkedSyncId}
+                />
               ))}
             </div>
           )}

@@ -1,5 +1,19 @@
-from api.utils.crypto import decrypt_asymmetric, get_server_keypair
+import base64
+import json
+import re
+import secrets
+
+from api.utils.crypto import (
+    decrypt_asymmetric,
+    decrypt_raw,
+    encrypt_raw,
+    get_server_keypair,
+)
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from api.services import Providers
+from nacl.encoding import RawEncoder
+from nacl.hash import blake2b
 from backend.utils.secrets import get_secret
 
 
@@ -122,7 +136,7 @@ def get_aws_assume_role_credentials(environment_sync):
     }
 
 
-def validate_aws_assume_role_auth():
+def validate_aws_assume_role_auth(region=None):
     """
     Check if AWS integration credentials are available for assume role functionality.
     This validates that the Phase instance can perform STS assume role operations.
@@ -141,7 +155,7 @@ def validate_aws_assume_role_auth():
                 'sts',
                 aws_access_key_id=aws_access_key_id,
                 aws_secret_access_key=aws_secret_access_key,
-                region_name='us-east-1'  # STS is available in all regions
+                region_name=region or 'us-east-1'  # STS is available in all regions
             )
             
             # Make a simple call to validate credentials
@@ -155,7 +169,7 @@ def validate_aws_assume_role_auth():
         else:
             # Try using instance/machine roles
             try:
-                sts_client = boto3.client('sts', region_name='us-east-1')
+                sts_client = boto3.client('sts', region_name=region or 'us-east-1')
                 response = sts_client.get_caller_identity()
                 
                 return {
@@ -194,7 +208,7 @@ def validate_aws_assume_role_credentials(role_arn, region=None, external_id=None
     """
     try:
         # First check if we have the base credentials to perform assume role
-        auth_validation = validate_aws_assume_role_auth()
+        auth_validation = validate_aws_assume_role_auth(region)
         if not auth_validation['valid']:
             return auth_validation
         
@@ -260,3 +274,164 @@ def validate_aws_assume_role_credentials(role_arn, region=None, external_id=None
                 'message': f'Role assumption failed: {error_message}',
                 'error': error_message
             }
+
+
+EXTERNAL_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+EXTERNAL_ID_PACKAGE_CONTEXT = b"phase:aws:external-id-package:v1"
+ROLE_ARN_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
+
+EXTERNAL_ID_NOT_CHECKED_MESSAGE = (
+    "Phase can assume this role without its External ID, so other Phase "
+    "organisations could use it too. Make the role's trust policy require "
+    "this credential's External ID (sts:ExternalId with StringEquals) and try "
+    "again. A trust policy change can take a few seconds to apply."
+)
+
+ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE = (
+    "This credential names a role but isn't an AWS Assume Role credential, so "
+    "Phase won't assume the role. Set it up again as AWS Assume Role."
+)
+
+
+def role_arn_outside_assume_role(credential):
+    return (
+        credential is not None
+        and "role_arn" in (credential.credentials or {})
+        and credential.provider != Providers.AWS_ASSUME_ROLE["id"]
+    )
+
+
+class AWSExternalIdError(Exception):
+    pass
+
+
+def generate_external_id():
+    return secrets.token_hex(32)
+
+
+def _external_id_package_key():
+    _, server_secret_key = get_server_keypair()
+    return blake2b(
+        EXTERNAL_ID_PACKAGE_CONTEXT,
+        key=server_secret_key,
+        digest_size=32,
+        encoder=RawEncoder,
+    )
+
+
+def seal_external_id(organisation_id, external_id):
+    payload = {"external_id": external_id, "organisation_id": str(organisation_id)}
+    sealed = encrypt_raw(json.dumps(payload), _external_id_package_key())
+    return base64.urlsafe_b64encode(bytes(sealed)).decode()
+
+
+def open_external_id(package, organisation_id):
+    try:
+        payload = json.loads(
+            decrypt_raw(base64.urlsafe_b64decode(package), _external_id_package_key())
+        )
+        external_id = payload["external_id"]
+        package_organisation = payload["organisation_id"]
+    except (TypeError, ValueError, KeyError):
+        raise AWSExternalIdError(
+            "This External ID wasn't made by this Phase instance. Start the setup again."
+        )
+    if package_organisation != str(organisation_id):
+        raise AWSExternalIdError(
+            "This External ID belongs to a different organisation. Start the setup again."
+        )
+    if not EXTERNAL_ID_PATTERN.match(str(external_id)):
+        raise AWSExternalIdError(
+            "This External ID wasn't made by this Phase instance. Start the setup again."
+        )
+    return external_id
+
+
+def _phase_sts_client(region=None):
+    region = region or boto3.session.Session().region_name or "us-east-1"
+    aws_access_key_id = get_secret("AWS_INTEGRATION_ACCESS_KEY_ID")
+    aws_secret_access_key = get_secret("AWS_INTEGRATION_SECRET_ACCESS_KEY")
+    if aws_access_key_id and aws_secret_access_key:
+        return boto3.client(
+            "sts",
+            aws_access_key_id=aws_access_key_id,
+            aws_secret_access_key=aws_secret_access_key,
+            region_name=region,
+        )
+    return boto3.client("sts", region_name=region)
+
+
+_ASSUMED_ROLE_ARN = re.compile(
+    r"^arn:(aws[a-z-]*):sts::(\d{12}):assumed-role/([\w+=,.@-]{1,64})/[^/]+$"
+)
+_IAM_USER_ARN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:user/[\w+=,.@/-]{1,512}$")
+
+
+def trusted_principal_arn(caller_arn):
+    """A role session's role, or an IAM user; None for anything else."""
+    match = _ASSUMED_ROLE_ARN.match(caller_arn or "")
+    if match:
+        partition, account, role = match.groups()
+        return f"arn:{partition}:iam::{account}:role/{role}"
+    if _IAM_USER_ARN.match(caller_arn or ""):
+        return caller_arn
+    return None
+
+
+_principal_arn = {}
+
+
+def phase_principal_arn():
+    if "arn" not in _principal_arn:
+        try:
+            caller = _phase_sts_client().get_caller_identity()
+        except (BotoCoreError, ClientError):
+            return None
+        arn = trusted_principal_arn(caller.get("Arn"))
+        if not arn:
+            return None
+        _principal_arn["arn"] = arn
+    return _principal_arn["arn"]
+
+
+def role_ignores_external_id(role_arn, region=None):
+    client = _phase_sts_client(region)
+    for external_id in (None, generate_external_id()):
+        params = {"RoleArn": role_arn, "RoleSessionName": "phase-external-id-check"}
+        if external_id:
+            params["ExternalId"] = external_id
+        try:
+            client.assume_role(**params)
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "AccessDenied":
+                continue
+            raise AWSExternalIdError(
+                f"Phase couldn't check this role's trust policy: {error}"
+            )
+        except BotoCoreError as error:
+            raise AWSExternalIdError(
+                f"Phase couldn't reach AWS to check this role's trust policy: {error}"
+            )
+        return True
+    return False
+
+
+def verify_aws_role(role_arn, region, external_id):
+    if not ROLE_ARN_PATTERN.match(role_arn or ""):
+        return {
+            "valid": False,
+            "message": "Enter a role ARN such as arn:aws:iam::123456789012:role/phase-integration.",
+        }
+    result = validate_aws_assume_role_credentials(role_arn, region, external_id)
+    if not result.get("valid"):
+        return result
+    try:
+        if role_ignores_external_id(role_arn, region):
+            return {
+                "valid": False,
+                "message": EXTERNAL_ID_NOT_CHECKED_MESSAGE,
+                "role_ignores_external_id": True,
+            }
+    except AWSExternalIdError as error:
+        return {"valid": False, "message": str(error)}
+    return result

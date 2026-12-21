@@ -4,12 +4,13 @@ import django_rq
 
 from allauth.account.signals import user_signed_up
 from django.contrib.auth.signals import user_logged_in
-from django.db.models.signals import pre_delete
+from django.db import transaction
+from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
 from django.conf import settings
 from django.utils import timezone
 from backend.api.notifier import notify_slack
-from api.models import RotatingSecret, RotatingSecretCredential
+from api.models import Environment, RotatingSecret, RotatingSecretCredential
 
 CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
@@ -72,3 +73,16 @@ def _rotating_secret_pre_delete(sender, instance, **kwargs):
             revoke_credential(cred.id, immediate=True)
         except Exception:
             pass
+
+
+@receiver(post_delete, sender=Environment)
+def _environment_post_delete(sender, instance, **kwargs):
+    # The read log has no foreign key for a cascade to follow. Run once the
+    # delete is committed: no read of the environment can be logged after
+    # that, so none is left behind.
+    from api.utils.secret_read_log import delete_environment_read_logs
+
+    environment_id = str(instance.id)
+    transaction.on_commit(
+        lambda: delete_environment_read_logs(environment_id), robust=True
+    )

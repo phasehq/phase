@@ -5,6 +5,7 @@ import { Button } from '../common/Button'
 import { CreateCloudflarePagesSync } from './Cloudflare/CreateCloudflarePagesSync'
 import React from 'react'
 import { CreateAWSSecretsSync } from './AWS/CreateAWSSecretsSync'
+import { CreateAWSParameterStoreSync } from './AWS/CreateAWSParameterStoreSync'
 import { CreateGhActionsSync } from './GitHub/CreateGhActionsSync'
 import { CreateGhDependabotSync } from './GitHub/CreateGhDependabotSync'
 import { CreateVaultSync } from './Vault/CreateVaultSync'
@@ -45,6 +46,8 @@ export const CreateSyncDialog = (props: {
     switch (service) {
       case 'aws_secrets_manager':
         return <CreateAWSSecretsSync appId={props.appId} closeModal={closeModal} />
+      case 'aws_parameter_store':
+        return <CreateAWSParameterStoreSync appId={props.appId} closeModal={closeModal} />
       case 'cloudflare_pages':
         return <CreateCloudflarePagesSync appId={props.appId} closeModal={closeModal} />
       case 'github_actions':
