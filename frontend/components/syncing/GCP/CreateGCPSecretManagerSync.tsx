@@ -20,6 +20,7 @@ import { EnvironmentType, GcpSecretType, ProviderCredentialsType } from '@/apoll
 import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { Alert } from '@/components/common/Alert'
+import { Checkbox } from '@/components/common/Checkbox'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
   GCP_GLOBAL_LOCATION,
@@ -481,12 +482,9 @@ export const CreateGCPSecretManagerSync = (props: { appId: string; closeModal: (
           <div className="pt-8">
             <Alert variant="info" size="sm">
               <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={consentGiven}
-                  onChange={(e) => setConsentGiven(e.target.checked)}
-                  className="accent-emerald-500 mt-1"
-                />
+                <span className="flex h-6 items-center shrink-0">
+                  <Checkbox size="sm" checked={consentGiven} onChange={setConsentGiven} />
+                </span>
                 <span className="block space-y-1">
                   <span className="block">
                     I understand that:<span className="text-red-500 ml-0.5">*</span>

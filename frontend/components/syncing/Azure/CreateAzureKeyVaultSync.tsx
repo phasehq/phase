@@ -19,6 +19,7 @@ import { toast } from 'react-toastify'
 import { VscAzure } from 'react-icons/vsc'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { organisationContext } from '@/contexts/organisationContext'
+import { Checkbox } from '@/components/common/Checkbox'
 import { Input } from '@/components/common/Input'
 import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
@@ -444,12 +445,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
         )}
         {credentialsValid && (
           <label className="flex items-center gap-2 pt-8 cursor-pointer text-sm text-neutral-500">
-            <input
-              type="checkbox"
-              checked={consentGiven}
-              onChange={(e) => setConsentGiven(e.target.checked)}
-              className="accent-emerald-500"
-            />
+            <Checkbox size="sm" checked={consentGiven} onChange={setConsentGiven} />
             <span>
               I understand that secrets in the destination that are not in Phase will be{' '}
               {syncMode === 'individual' ? 'disabled' : 'overwritten'}.
