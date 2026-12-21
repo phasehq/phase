@@ -92,7 +92,8 @@ export const RotationStatusCell = memo(function RotationStatusCell({
         showLabel={!status}
       />
       {status && <span className={clsx('truncate text-2xs', status.tone)}>{status.label}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-neutral-500 transition-colors group-hover/rotation:text-zinc-900 dark:group-hover/rotation:text-zinc-100">
+      {/* A phone has no hover, so it always shows there */}
+      <span className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-neutral-500 sm:hidden sm:group-hover/rotation:flex sm:group-focus-visible/rotation:flex">
         <FaCog className="shrink-0" />
         <span className="hidden [@container_(min-width:12rem)]:inline">Manage</span>
       </span>
