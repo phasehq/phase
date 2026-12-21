@@ -404,7 +404,6 @@ class TestPurgeApp:
             None,
             _app(deleted_ago=None),
             _app(deleted_ago=GRACE_PERIOD / 2),
-            _app(deleted_ago=GRACE_PERIOD + timedelta(minutes=1)),
             _app(deleted_ago=timedelta(days=900), is_deleted=True),
             _app(organisation_deleted_ago=timedelta(hours=1)),
             _app(organisation_deleted_ago=timedelta(hours=1), **IMMEDIATE),
@@ -414,7 +413,6 @@ class TestPurgeApp:
             "already-purged",
             "restored",
             "not-due",
-            "within-the-margin",
             "soft-deleted-by-an-old-release",
             "organisation-pending-too",
             "asked-for-at-once-but-organisation-pending-too",
@@ -422,6 +420,16 @@ class TestPurgeApp:
         ],
     )
     def test_does_nothing_unless_due(self, app, steps):
+        with _models(App=_model(app)):
+            jobs.purge_app("app-1")
+
+        assert steps.mock_calls == []
+
+    def test_does_nothing_within_the_margin(self, steps):
+        # Made here, not as a parameter: parameters are made when the tests are
+        # collected, and the margin can pass before a slow run gets to this one.
+        app = _app(deleted_ago=GRACE_PERIOD + timedelta(minutes=1))
+
         with _models(App=_model(app)):
             jobs.purge_app("app-1")
 
@@ -874,7 +882,6 @@ class TestPurgeEnvironment:
             None,
             _environment(deleted_ago=None),
             _environment(deleted_ago=GRACE_PERIOD / 2),
-            _environment(deleted_ago=GRACE_PERIOD + timedelta(minutes=1)),
             _environment(deleted_ago=timedelta(days=900), is_deleted=True),
             _environment(app=_app(deleted_ago=timedelta(minutes=5))),
             _environment(
@@ -892,7 +899,6 @@ class TestPurgeEnvironment:
             "already-purged",
             "restored",
             "not-due",
-            "within-the-margin",
             "soft-deleted",
             "app-pending-too",
             "organisation-pending-too",
@@ -902,6 +908,15 @@ class TestPurgeEnvironment:
         ],
     )
     def test_does_nothing_unless_due(self, environment, steps):
+        with _models(Environment=_model(environment)):
+            jobs.purge_environment("env-1")
+
+        assert steps.mock_calls == []
+
+    def test_does_nothing_within_the_margin(self, steps):
+        # Made here for the same reason as the app's, above.
+        environment = _environment(deleted_ago=GRACE_PERIOD + timedelta(minutes=1))
+
         with _models(Environment=_model(environment)):
             jobs.purge_environment("env-1")
 
