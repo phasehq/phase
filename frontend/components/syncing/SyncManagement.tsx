@@ -1,212 +1,83 @@
-import {
-  ApiEnvironmentSyncStatusChoices,
-  EnvironmentSyncType,
-  ProviderCredentialsType,
-} from '@/apollo/graphql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import TriggerEnvSync from '@/graphql/mutations/syncing/triggerSync.gql'
-import UpdateSyncAuth from '@/graphql/mutations/syncing/updateSyncAuthentication.gql'
-import ToggleSync from '@/graphql/mutations/syncing/toggleSync.gql'
+import { EnvironmentSyncType } from '@/apollo/graphql'
 import { relativeTimeFromDates } from '@/utils/time'
-import { useMutation } from '@apollo/client'
-import clsx from 'clsx'
-import { FaAngleDoubleRight, FaExclamationTriangle, FaSync } from 'react-icons/fa'
-import { Button } from '../common/Button'
+import { envColor } from '@/utils/environment'
+import { FaCircle, FaExclamationTriangle } from 'react-icons/fa'
+import { ReactNode } from 'react'
 import { DeleteSyncDialog } from './DeleteSyncDialog'
-import { SyncStatusIndicator } from './SyncStatusIndicator'
-import { useContext, useState } from 'react'
-import { ProviderCredentialPicker } from './ProviderCredentialPicker'
-import { organisationContext } from '@/contexts/organisationContext'
-import { toast } from 'react-toastify'
-import { Switch } from '@headlessui/react'
 import { useAppPermissions } from '@/hooks/useAppPermissions'
-import { usePathname } from 'next/navigation'
 import { ServiceInfo } from './ServiceInfo'
+import { syncFolderLabel } from './EnvSyncsMenu'
+import { hasSyncForm, SyncForm } from './SyncForm'
+
+const Detail = ({ label, children }: { label: string; children: ReactNode }) => (
+  <>
+    <dt className="text-xs text-neutral-500">{label}</dt>
+    <dd className="min-w-0 text-sm text-zinc-900 dark:text-zinc-100">{children}</dd>
+  </>
+)
+
+/** The sync's settings, read-only for those who can't change them */
+const SyncDetails = ({ sync }: { sync: EnvironmentSyncType }) => (
+  <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-6 gap-y-2.5">
+    <Detail label="Environment">
+      <span className="flex items-center gap-1.5">
+        <FaCircle
+          aria-hidden
+          className="shrink-0 text-[6px]"
+          style={{ color: envColor(sync.environment) }}
+        />
+        {sync.environment.name}
+      </span>
+    </Detail>
+    <Detail label="Folder">
+      <code className="font-mono text-xs">{syncFolderLabel(sync.path)}</code>
+    </Detail>
+    <Detail label="Destination">
+      <ServiceInfo sync={sync} showMetadata />
+    </Detail>
+    <Detail label="Credentials">
+      {sync.authentication ? (
+        sync.authentication.name
+      ) : (
+        <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-500">
+          <FaExclamationTriangle aria-hidden className="text-xs" /> None set
+        </span>
+      )}
+    </Detail>
+  </dl>
+)
 
 export const SyncManagement = (props: { sync: EnvironmentSyncType; closeModal?: () => void }) => {
   const { sync, closeModal } = props
 
-  const { activeOrganisation: organisation } = useContext(organisationContext)
-
-  const [triggerSync] = useMutation(TriggerEnvSync)
-  const [updateAuth] = useMutation(UpdateSyncAuth)
-  const [toggleSyncActive] = useMutation(ToggleSync)
-
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(sync.authentication!)
-  const [isActive, setIsActive] = useState<boolean>(sync.isActive)
-
   const { hasPermission } = useAppPermissions(sync.environment.app.id)
 
-  const userCanTriggerSyncs =
-    hasPermission('Integrations', 'create', true) || hasPermission('Integrations', 'update', true)
-
-  const handleSync = async () => {
-    await triggerSync({
-      variables: { syncId: sync.id },
-      refetchQueries: [
-        {
-          query: GetAppSyncStatus,
-          variables: { appId: sync.environment.app.id },
-        },
-      ],
-    })
-  }
-
-  const handleToggleSyncActive = async () => {
-    setIsActive(!isActive)
-    await toggleSyncActive({
-      variables: { syncId: sync.id },
-      refetchQueries: [
-        {
-          query: GetAppSyncStatus,
-          variables: { appId: sync.environment.app.id },
-        },
-      ],
-    })
-    toast.success(`${isActive ? 'Paused' : 'Resumed'} syncing`, { autoClose: 2000 })
-  }
-
-  const handleUpdateAuth = async (cred: ProviderCredentialsType) => {
-    setCredential(cred)
-
-    if (cred !== null && cred.id !== credential?.id) {
-      await updateAuth({
-        variables: {
-          syncId: sync.id,
-          credentialId: cred.id,
-        },
-        refetchQueries: [
-          {
-            query: GetAppSyncStatus,
-            variables: { appId: sync.environment.app.id },
-          },
-        ],
-      })
-      toast.success('Updated sync authentication')
-    }
-  }
-
-  const isSyncing =
-    sync.status === ApiEnvironmentSyncStatusChoices.InProgress ||
-    sync.status === ApiEnvironmentSyncStatusChoices.Queued
-
-  const userCanReadCredentials = hasPermission('IntegrationCredentials', 'read')
   const userCanUpdateSyncs = hasPermission('Integrations', 'update', true)
   const userCanDeleteSyncs = hasPermission('Integrations', 'delete', true)
+  // The settings form lists the service's resources, which needs the credentials read
+  const userCanReadCredentials = hasPermission('IntegrationCredentials', 'read')
+
+  const service = sync.serviceInfo?.id ?? ''
+  const editable = userCanUpdateSyncs && userCanReadCredentials && hasSyncForm(service)
 
   return (
-    <div className="space-y-3 pt-4">
-      <div className="grid grid-cols-2 w-full gap-3">
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">App</div>
-        <div className="font-medium text-sm text-black dark:text-white">
-          {sync.environment.app.name}
-        </div>
+    <div className="space-y-4">
+      {editable ? (
+        <SyncForm
+          service={service}
+          appId={sync.environment.app.id}
+          sync={sync}
+          closeModal={closeModal ?? (() => {})}
+        />
+      ) : (
+        <SyncDetails sync={sync} />
+      )}
 
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Environment</div>
-        <div className="font-medium text-sm text-black dark:text-white">
-          {sync.environment.name}
-        </div>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Path</div>
-        <code className="font-medium text-sm text-black dark:text-white">{sync.path}</code>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Service</div>
-        <div className="font-medium text-sm text-black dark:text-white">
-          {sync.serviceInfo?.name}
-        </div>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Resource</div>
-        <div className="font-medium text-sm text-black dark:text-white">
-          <ServiceInfo sync={sync} showMetadata />
-        </div>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Automatic syncing</div>
-        <div className="flex items-center gap-2 text-sm text-black dark:text-white">
-          <div
-            className={clsx(
-              'h-2 w-2 rounded-full',
-              sync.isActive ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
-            )}
-          ></div>
-          {sync.isActive ? 'Active' : 'Paused'}
-
-          {userCanUpdateSyncs && (
-            <Switch
-              id="toggle-sync"
-              checked={isActive}
-              onChange={handleToggleSyncActive}
-              className={`${
-                isActive
-                  ? 'bg-emerald-400/10 ring-emerald-400/20'
-                  : 'bg-neutral-500/40 ring-neutral-500/30'
-              } relative inline-flex h-5 w-9 items-center rounded-full ring-1 ring-inset`}
-            >
-              <span className="sr-only">Active</span>
-              <span
-                className={`${
-                  isActive ? 'translate-x-5 bg-emerald-400' : 'translate-x-0.5 bg-black'
-                } flex items-center justify-center h-3.5 w-3.5 transform rounded-full transition`}
-              ></span>
-            </Switch>
-          )}
-        </div>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Created</div>
-        <div className="font-medium text-sm text-black dark:text-white">
-          {relativeTimeFromDates(new Date(sync.createdAt))}
-        </div>
-
-        <div className="text-neutral-500 uppercase tracking-widest text-2xs">Last sync</div>
-        <div className="font-medium text-sm flex items-center gap-2 text-black dark:text-white">
-          <SyncStatusIndicator status={sync.status} showLabel />
-          {sync.status !== ApiEnvironmentSyncStatusChoices.InProgress &&
-            sync.status !== ApiEnvironmentSyncStatusChoices.Queued &&
-            sync.lastSync &&
-            relativeTimeFromDates(new Date(sync.lastSync))}
-        </div>
-
-        <hr className="border-neutral-500/20 col-span-2" />
-
-        <div className="col-span-2 flex items-end gap-4 w-full">
-          <div
-            className="w-full grow"
-            title={
-              userCanUpdateSyncs && userCanReadCredentials
-                ? 'Update Sync authentication'
-                : "You don't have the permissions required to update sync authentication"
-            }
-          >
-            {userCanUpdateSyncs && userCanReadCredentials && (
-              <ProviderCredentialPicker
-                credential={credential}
-                setCredential={(cred) => handleUpdateAuth(cred)}
-                orgId={organisation!.id}
-                disabled={!userCanUpdateSyncs || !userCanReadCredentials}
-                newCredentialCallback={closeModal}
-                providerFilter={sync.serviceInfo?.provider?.id}
-              />
-            )}
-          </div>
-          {credential === null && (
-            <div className="py-2">
-              <FaExclamationTriangle
-                className="text-amber-500"
-                title="No authentication credentials assigned to this sync"
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="col-span-2 flex items-center justify-between gap-4 pt-3 border-t border-neutral-500/40">
-          <div>{userCanDeleteSyncs && <DeleteSyncDialog sync={sync} />}</div>
-          <Button
-            variant="primary"
-            onClick={handleSync}
-            disabled={!userCanTriggerSyncs || isSyncing}
-          >
-            <FaSync className={isSyncing ? 'animate-spin' : ''} /> Sync now
-          </Button>
-        </div>
+      <div className="flex items-center justify-between gap-4 border-t border-neutral-500/20 pt-3">
+        <span className="text-2xs text-neutral-500">
+          Created {relativeTimeFromDates(new Date(sync.createdAt))}
+        </span>
+        {userCanDeleteSyncs && <DeleteSyncDialog sync={sync} />}
       </div>
     </div>
   )

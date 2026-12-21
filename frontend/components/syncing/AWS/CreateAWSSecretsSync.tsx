@@ -1,355 +1,180 @@
 import GetAwsSecrets from '@/graphql/queries/syncing/aws/getSecrets.gql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
 import CreateNewAWSSecretsSync from '@/graphql/mutations/syncing/aws/CreateAwsSecretsSync.gql'
-import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
-import { Fragment, useContext, useEffect, useState } from 'react'
-import { Button } from '../../common/Button'
+import { useLazyQuery } from '@apollo/client'
+import { FormEvent, useContext, useState } from 'react'
 import { AwsSecretType, EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
-import { Disclosure, Listbox, RadioGroup, Transition } from '@headlessui/react'
-import clsx from 'clsx'
-import {
-  FaAngleDoubleDown,
-  FaChevronDown,
-  FaChevronRight,
-  FaCircle,
-  FaDotCircle,
-  FaPlus,
-} from 'react-icons/fa'
 import { toast } from 'react-toastify'
-import { LiaAws } from 'react-icons/lia'
-import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { organisationContext } from '@/contexts/organisationContext'
-import { Input } from '@/components/common/Input'
-import { SyncPathInput } from '@/components/syncing/SyncPathInput'
+import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
+import type { SyncFormProps } from '../SyncForm'
+import {
+  SyncCombobox,
+  SyncCredentialBar,
+  SyncFlowDivider,
+  SyncFormFooter,
+  SyncFormLoading,
+  SyncFormSection,
+  SyncPills,
+  SyncSourceFields,
+  SyncTextField,
+} from '../SyncFormParts'
+import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
 
-export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => void }) => {
+type SecretChoice = 'new' | 'existing'
+
+const SECRET_CHOICES: { value: SecretChoice; label: string }[] = [
+  { value: 'new', label: 'Create new' },
+  { value: 'existing', label: 'Use existing' },
+]
+
+const defaultSecretName = (env: EnvironmentType) =>
+  `${env.app.name.replace(/ /g, '-')}/${env.name}`.toLowerCase()
+
+export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const stored = storedOptions(sync)
 
-  const { appId, closeModal } = props
-
-  const { data } = useQuery(GetAppSyncStatus, { variables: { appId } })
-  const { data: appEnvsData } = useQuery(GetAppEnvironments, {
-    variables: {
-      appId,
-    },
+  const source = useSyncSource(appId, sync)
+  const { save, saving } = useSaveSync({
+    appId,
+    sync,
+    createMutation: CreateNewAWSSecretsSync,
+    closeModal,
   })
+
   const [getAwsSecrets, { loading }] = useLazyQuery(GetAwsSecrets)
 
-  const [createAwsSecretSync, { data: syncData, loading: creating }] =
-    useMutation(CreateNewAWSSecretsSync)
-
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
-
-  const [awsSecrets, setAwsSecrets] = useState<AwsSecretType[]>([])
-
-  const [createNewSecret, setCreateNewSecret] = useState(true)
-
-  const [newAwsSecretName, setNewAwsSecretName] = useState<string>('')
-  const [secretNameIsCustom, setSecretNameIsCustom] = useState(false)
-
-  const [kmsKeyId, setKmsKeyId] = useState<string>('')
-
-  const [awsSecret, setCfProject] = useState<AwsSecretType | null>(null)
-
-  const [phaseEnv, setPhaseEnv] = useState<EnvironmentType | null>(null)
-  const [path, setPath] = useState('/')
-
+  const [credential, setCredential] = useState<ProviderCredentialsType | null>(
+    sync?.authentication ?? null
+  )
   const [credentialsValid, setCredentialsValid] = useState(false)
 
-  useEffect(() => {
-    if (appEnvsData?.appEnvironments.length > 0) {
-      const defaultEnv: EnvironmentType = appEnvsData.appEnvironments[0]
-      setPhaseEnv(defaultEnv)
-      setNewAwsSecretName(
-        `${defaultEnv.app.name.replace(/ /g, '-')}/${defaultEnv.name}`.toLowerCase()
-      )
+  const [awsSecrets, setAwsSecrets] = useState<AwsSecretType[]>([])
+  // When editing, unset until the check shows whether the sync's secret exists yet
+  const [secretChoice, setSecretChoice] = useState<SecretChoice | null>(sync ? null : 'new')
+  const [awsSecret, setAwsSecret] = useState<AwsSecretType | null>(null)
+  // Null while the name follows the environment
+  const [customSecretName, setCustomSecretName] = useState<string | null>(
+    stored.secret_name ?? null
+  )
+  const [kmsKeyId, setKmsKeyId] = useState<string>(stored.kms_id ?? '')
+
+  const newSecretName = customSecretName ?? (source.env ? defaultSecretName(source.env) : '')
+
+  const checkCredentials = async () => {
+    if (!credential) {
+      toast.error('Please select credentials to use for this sync')
+      return
     }
-  }, [appEnvsData])
+    const { data } = await getAwsSecrets({ variables: { credentialId: credential.id } })
+    const secrets: AwsSecretType[] | undefined = data?.awsSecrets?.filter(
+      (secret: AwsSecretType | null) => secret?.name
+    )
+    if (!secrets) return
 
-  useEffect(() => {
-    if (phaseEnv && !secretNameIsCustom)
-      setNewAwsSecretName(`${phaseEnv.app.name.replace(/ /g, '-')}/${phaseEnv.name}`.toLowerCase())
-  }, [phaseEnv, secretNameIsCustom])
+    // Keep what's chosen, or the sync's secret, wherever these credentials can see it
+    const name = awsSecret ? awsSecret.name : stored.secret_name
+    const existing = secrets.find((secret) => secret.name === name) ?? null
 
-  const handleUpdateSecretName = (secretName: string) => {
-    setNewAwsSecretName(secretName)
-    setSecretNameIsCustom(true)
+    setAwsSecrets(secrets)
+    setAwsSecret(existing)
+    // A secret the sync creates is only listed once it has run
+    setSecretChoice((choice) => choice ?? (existing ? 'existing' : 'new'))
+    setCredentialsValid(true)
   }
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
+  const opening = useOpenOnSettings(sync, checkCredentials)
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
-    if (credential === null) {
-      toast.error('Please select credentials to use for this sync')
-      return false
-    }
+    if (!credentialsValid) return checkCredentials()
 
-    if (!credentialsValid) {
-      const { data: secretsData } = await getAwsSecrets({
-        variables: {
-          credentialId: credential.id,
-        },
-      })
+    const secretName = secretChoice === 'existing' ? awsSecret?.name : newSecretName.trim()
 
-      if (secretsData.awsSecrets) setAwsSecrets(secretsData.awsSecrets)
-      setCredentialsValid(true)
-    } else if (!createNewSecret && awsSecret === null) {
-      toast.error('Please select an AWS Secret to use for this sync!')
-      return false
+    if (!credential || !source.env) {
+      toast.error('Please select an environment to sync')
+    } else if (!secretName) {
+      toast.error(
+        secretChoice === 'existing'
+          ? 'Please select an AWS Secret to use for this sync!'
+          : 'Please enter a name for the new AWS Secret'
+      )
     } else {
-      await createAwsSecretSync({
-        variables: {
-          envId: phaseEnv?.id,
-          path,
-          credentialId: credential.id,
-          secretName: createNewSecret ? newAwsSecretName : awsSecret!.name,
-          kmsId: kmsKeyId || null,
-        },
-        refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
+      await save({
+        envId: source.env.id,
+        path: source.path,
+        credentialId: credential.id,
+        secretName,
+        kmsId: kmsKeyId.trim() || null,
       })
-
-      toast.success('Created new Sync!')
-      closeModal()
     }
   }
 
+  if (opening) return <SyncFormLoading />
+
   return (
-    <div className="p-4 space-y-6">
-      <div>
-        <div className="text-sm font-semibold flex items-center gap-2">
-          <LiaAws />
-          AWS Secrets Manager
-        </div>
-        <div className="text-neutral-500 text-2xs">Sync an environment with AWS Secrets Manager.</div>
-      </div>
-      <form onSubmit={handleSubmit}>
-        {!credentialsValid && (
-          <div className="space-y-4">
-            <div className="font-medium text-black dark:text-white">
-              Step 1: Choose authentication credentials
-            </div>
-            <div className="flex items-end gap-2 justify-between">
-              <div className="w-full">
-                <ProviderCredentialPicker
-                  credential={credential}
-                  setCredential={(cred) => setCredential(cred)}
-                  orgId={organisation!.id}
-                  providerFilter={'aws'}
-                  setDefault={true}
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {!credentialsValid ? (
+        <ProviderCredentialPicker
+          credential={credential}
+          setCredential={setCredential}
+          orgId={organisation!.id}
+          providerFilter="aws"
+          setDefault={!sync}
+        />
+      ) : (
+        <>
+          <SyncCredentialBar credential={credential} onChange={() => setCredentialsValid(false)} />
+
+          <SyncSourceFields appId={appId} source={source} />
+
+          <SyncFlowDivider />
+
+          <SyncFormSection title="Destination">
+            <SyncPills
+              label="Secret"
+              value={secretChoice}
+              onChange={setSecretChoice}
+              options={SECRET_CHOICES}
+              required
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              {secretChoice === 'existing' ? (
+                <SyncCombobox
+                  label="Existing secret"
+                  items={awsSecrets}
+                  value={awsSecret}
+                  onChange={setAwsSecret}
+                  itemKey={(secret) => secret.arn ?? secret.name ?? ''}
+                  itemLabel={(secret) => secret.name ?? ''}
+                  itemDetail={(secret) => secret.arn}
                 />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {credentialsValid && (
-          <div className="space-y-6">
-            <div className="space-y-4">
-              <RadioGroup value={phaseEnv} onChange={setPhaseEnv}>
-                <RadioGroup.Label as={Fragment}>
-                  <label className="block text-neutral-500 text-sm mb-2">Phase Environment</label>
-                </RadioGroup.Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {appEnvsData.appEnvironments.map((env: EnvironmentType) => (
-                    <RadioGroup.Option key={env.id} value={env} as={Fragment}>
-                      {({ active, checked }) => (
-                        <div
-                          className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full capitalize',
-                            active && 'border-zinc-700',
-                            checked && 'bg-zinc-700'
-                          )}
-                        >
-                          {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          <span>{env.name}</span>
-                        </div>
-                      )}
-                    </RadioGroup.Option>
-                  ))}
-                </div>
-              </RadioGroup>
-
-              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
-            </div>
-
-            <div className="flex justify-between items-center gap-4 py-8">
-              <div className="border-b border-neutral-500/40 w-full"></div>
-              <FaAngleDoubleDown className="shrink-0 text-neutral-500 text-xl" />
-              <div className="border-b border-neutral-500/40 w-full"></div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-8">
-              <div
-                role="button"
-                onClick={() => setCreateNewSecret(true)}
-                className={clsx(
-                  'flex items-center gap-2 py-1 px-2 cursor-pointer  hover:border-zinc-700 border border-zinc-800  rounded-full',
-
-                  createNewSecret ? 'bg-zinc-700' : 'bg-zinc-800'
-                )}
-              >
-                {createNewSecret ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                <span>Create new AWS Secret</span>
-              </div>
-
-              <div
-                role="button"
-                onClick={() => setCreateNewSecret(false)}
-                className={clsx(
-                  'flex items-center gap-2 py-1 px-2 cursor-pointer  hover:border-zinc-700 border border-zinc-800  rounded-full',
-
-                  !createNewSecret ? 'bg-zinc-700' : 'bg-zinc-800'
-                )}
-              >
-                {!createNewSecret ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                <span>Use existing AWS Secret</span>
-              </div>
-
-              {createNewSecret ? (
-                <div className={clsx('space-y-2 col-span-2', !createNewSecret && 'opacity-60')}>
-                  <Input
-                    value={newAwsSecretName}
-                    setValue={handleUpdateSecretName}
-                    label={'New AWS Secret name'}
-                    disabled={!createNewSecret}
-                    required={createNewSecret}
-                  />
-                </div>
               ) : (
-                <div className={clsx('space-y-2 col-span-2', createNewSecret && 'opacity-60')}>
-                  <label className="block text-gray-700 text-sm font-bold mb-2">
-                    AWS Secret{!createNewSecret && <span className="text-red-500 ml-1">*</span>}
-                  </label>
-                  <div className="relative">
-                    <Listbox value={awsSecret} onChange={setCfProject}>
-                      {({ open }) => (
-                        <>
-                          <Listbox.Button as={Fragment} aria-disabled={createNewSecret}>
-                            <div
-                              className={clsx(
-                                'p-2 flex items-center justify-between rounded-md h-10 gap-2 font-semibold',
-                                createNewSecret ? 'cursor-not-allowed' : 'cursor-pointer'
-                              )}
-                            >
-                              {awsSecret?.name || 'Select a Secret'}
-
-                              <FaChevronDown
-                                className={clsx(
-                                  'transition-transform ease duration-300 text-neutral-500',
-                                  open ? 'rotate-180' : 'rotate-0'
-                                )}
-                              />
-                            </div>
-                          </Listbox.Button>
-                          <Listbox.Options>
-                            <div className="bg-zinc-300 dark:bg-zinc-800 p-2 rounded-md shadow-2xl absolute z-10 w-full max-h-80 overflow-y-auto">
-                              {awsSecrets.map((secret) => (
-                                <Listbox.Option key={secret.arn} value={secret} as={Fragment}>
-                                  {({ active, selected }) => (
-                                    <div
-                                      className={clsx(
-                                        'flex flex-col p-2 cursor-pointer rounded-md w-full',
-                                        active && 'bg-zinc-400 dark:bg-zinc-700'
-                                      )}
-                                    >
-                                      <div className="font-semibold text-black dark:text-white">
-                                        {secret.name}
-                                      </div>
-                                      <div className="text-neutral-500 text-xs">{secret.arn}</div>
-                                    </div>
-                                  )}
-                                </Listbox.Option>
-                              ))}
-                            </div>
-                          </Listbox.Options>
-                        </>
-                      )}
-                    </Listbox>
-                  </div>
-                </div>
+                <SyncTextField
+                  label="New secret name"
+                  value={newSecretName}
+                  onChange={setCustomSecretName}
+                  required
+                />
               )}
-
-              <div className="col-span-2">
-                <Disclosure
-                  as="div"
-                  className="ring-1 ring-inset ring-neutral-500/40 rounded-md p-px flex flex-col divide-y divide-neutral-500/30 w-full"
-                >
-                  {({ open }) => (
-                    <>
-                      <Disclosure.Button>
-                        <div
-                          className={clsx(
-                            'p-2 flex justify-between items-center gap-8 transition ease w-full',
-                            open
-                              ? 'bg-zinc-200 dark:bg-zinc-800 rounded-t-md'
-                              : 'bg-zinc-300 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded-md'
-                          )}
-                        >
-                          <div className="flex items-center gap-2">
-                            <FaPlus />
-                            <div className="font-semibold text-black dark:text-white">Advanced</div>
-                          </div>
-                          <FaChevronRight
-                            className={clsx(
-                              'transform transition ease text-neutral-500',
-                              open ? 'rotate-90' : 'rotate-0'
-                            )}
-                          />
-                        </div>
-                      </Disclosure.Button>
-
-                      <Transition
-                        enter="transition duration-100 ease-out"
-                        enterFrom="transform scale-95 opacity-0"
-                        enterTo="transform scale-100 opacity-100"
-                        leave="transition duration-75 ease-out"
-                        leaveFrom="transform scale-100 opacity-100"
-                        leaveTo="transform scale-95 opacity-0"
-                      >
-                        <Disclosure.Panel>
-                          <div className="p-4">
-                            <div className="space-y-8 ">
-                              <div>
-                                <h3 className="text-black dark:text-white font-semibold">
-                                  Customer managed key
-                                </h3>
-                                <div className="text-neutral-500 text-sm">
-                                  Encrypt secrets with AWS KMS CMK (Customer Managed Key)
-                                </div>
-                              </div>
-
-                              <Input
-                                value={kmsKeyId}
-                                setValue={setKmsKeyId}
-                                label={'KMS Key ARN (Optional)'}
-                                required={false}
-                              />
-                            </div>
-                          </div>
-                        </Disclosure.Panel>
-                      </Transition>
-                    </>
-                  )}
-                </Disclosure>
-              </div>
+              <SyncTextField
+                label="KMS key ARN"
+                value={kmsKeyId}
+                onChange={setKmsKeyId}
+                placeholder="arn:aws:kms:…"
+                hint="Encrypt secrets with AWS KMS CMK (Customer Managed Key)"
+              />
             </div>
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-8">
-          <div>
-            {credentialsValid && (
-              <Button variant="secondary" onClick={() => setCredentialsValid(false)}>
-                Back
-              </Button>
-            )}
-          </div>
+          </SyncFormSection>
+        </>
+      )}
 
-          <Button isLoading={loading || creating} variant="primary" type="submit">
-            {credentialsValid ? 'Create' : 'Next'}
-          </Button>
-        </div>
-      </form>
-    </div>
+      <SyncFormFooter
+        onSettings={credentialsValid}
+        editing={Boolean(sync)}
+        loading={loading || saving}
+      />
+    </form>
   )
 }

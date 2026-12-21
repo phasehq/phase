@@ -280,6 +280,7 @@ from .graphene.mutations.syncing import (
     ToggleSyncActive,
     TriggerSync,
     UpdateProviderCredentials,
+    UpdateSync,
     UpdateSyncAuthentication,
 )
 from api.utils.resource_deletion import pending_deletion
@@ -1675,6 +1676,7 @@ class Mutation(graphene.ObjectType):
     trigger_sync = TriggerSync.Field()
     toggle_sync_active = ToggleSyncActive.Field()
     update_sync_authentication = UpdateSyncAuthentication.Field()
+    update_sync = UpdateSync.Field()
 
     create_provider_credentials = CreateProviderCredentials.Field()
     update_provider_credentials = UpdateProviderCredentials.Field()

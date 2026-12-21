@@ -1,0 +1,106 @@
+import { EnvironmentSyncType, EnvironmentType } from '@/apollo/graphql'
+import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
+import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
+import UpdateSyncSettings from '@/graphql/mutations/syncing/updateSync.gql'
+import { DocumentNode, useMutation, useQuery } from '@apollo/client'
+import { useEffect, useRef, useState } from 'react'
+import { toast } from 'react-toastify'
+
+/** A create mutation's variables: what the sync sends, the credentials it uses and its options */
+export type SyncVariables = {
+  envId: string
+  path: string
+  credentialId: string
+  [option: string]: unknown
+}
+
+/** The options a sync was set up with, as the backend stores them */
+export const storedOptions = (sync?: EnvironmentSyncType): Record<string, any> =>
+  sync ? JSON.parse(sync.options) : {}
+
+/** The environment and folder a sync sends: the sync's own, else the app's first environment */
+export const useSyncSource = (appId: string, sync?: EnvironmentSyncType) => {
+  const { data } = useQuery(GetAppEnvironments, { variables: { appId } })
+  const environments: EnvironmentType[] = data?.appEnvironments ?? []
+
+  const [envId, setEnvId] = useState<string | null>(sync?.environment.id ?? null)
+  const [path, setPath] = useState(sync?.path ?? '/')
+
+  const env = envId
+    ? environments.find((environment) => environment.id === envId) ?? null
+    : environments[0] ?? null
+
+  return { environments, env, setEnvId, path, setPath }
+}
+
+export type SyncSource = ReturnType<typeof useSyncSource>
+
+/**
+ * When editing, runs the form's credentials step once with the sync's own credentials, so
+ * the form opens on its settings. Returns true until that's done.
+ */
+export const useOpenOnSettings = (
+  sync: EnvironmentSyncType | undefined,
+  checkCredentials: () => Promise<unknown>
+) => {
+  const [opening, setOpening] = useState(Boolean(sync?.authentication))
+  const started = useRef(false)
+
+  useEffect(() => {
+    if (!opening || started.current) return
+    started.current = true
+    checkCredentials().finally(() => setOpening(false))
+    // Runs once, with the sync's settings
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  return opening
+}
+
+/** Creates a sync with the service's create mutation, or saves the changes to the one given */
+export const useSaveSync = ({
+  appId,
+  sync,
+  createMutation,
+  closeModal,
+}: {
+  appId: string
+  sync?: EnvironmentSyncType
+  createMutation: DocumentNode
+  closeModal: () => void
+}) => {
+  const refetchQueries = [{ query: GetAppSyncStatus, variables: { appId } }]
+  // The form shows the error itself
+  const context = { suppressGlobalErrorToast: true }
+  const [create, { loading: creating }] = useMutation(createMutation, { context })
+  const [update, { loading: updating }] = useMutation(UpdateSyncSettings, { context })
+
+  const save = async ({ envId, path, credentialId, ...options }: SyncVariables) => {
+    try {
+      if (sync) {
+        await update({
+          variables: {
+            syncId: sync.id,
+            // Only what changed, so an unchanged source or credential isn't checked again
+            envId: envId === sync.environment.id ? undefined : envId,
+            path: path === sync.path ? undefined : path,
+            credentialId: credentialId === sync.authentication?.id ? undefined : credentialId,
+            options,
+          },
+          refetchQueries,
+        })
+        toast.success('Saved sync settings')
+      } else {
+        await create({ variables: { envId, path, credentialId, ...options }, refetchQueries })
+        toast.success('Created new Sync!')
+        closeModal()
+      }
+      return true
+    } catch (error: any) {
+      toast.error(error.message)
+      return false
+    }
+  }
+
+  return { save, saving: creating || updating }
+}

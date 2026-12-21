@@ -11,11 +11,23 @@ import {
 jest.mock('@/components/syncing/SyncManagement', () => ({
   SyncManagement: () => <div>Sync settings</div>,
 }))
+jest.mock('@/graphql/queries/syncing/getAppSyncStatus.gql', () => 'GetAppSyncStatus', {
+  virtual: true,
+})
+jest.mock('@/graphql/mutations/syncing/triggerSync.gql', () => 'TriggerSync', { virtual: true })
+jest.mock('@/graphql/mutations/syncing/toggleSync.gql', () => 'ToggleSync', { virtual: true })
+jest.mock('@/hooks/useAppPermissions', () => ({
+  useAppPermissions: () => ({ hasPermission: () => true }),
+}))
+jest.mock('@apollo/client', () => ({
+  ...jest.requireActual('@apollo/client'),
+  useMutation: () => [jest.fn(), { loading: false }],
+}))
 
 import { DeployControls, useDeployRun } from '@/components/environments/secrets/DeployControls'
 import { SecretChanges } from '@/components/environments/secrets/DeployPreview'
 import { EnvSyncsMenu } from '@/components/syncing/EnvSyncsMenu'
-import { SyncCard } from '@/components/syncing/SyncCard'
+import { SyncList } from '@/components/syncing/SyncList'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -142,41 +154,90 @@ describe('links to a sync', () => {
     expect(syncLinks()).toEqual([`${SYNCS_HREF}?sync=sync-1`, `${SYNCS_HREF}?sync=sync-2`])
   })
 
+  const selectedTab = () =>
+    dialog()?.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? ''
+  const row = (syncId: string) =>
+    container.querySelector(`li[data-sync-id="${syncId}"]`) as HTMLLIElement
+
   it("opens a linked sync at its history, with the latest run's log", async () => {
     await render(
-      <SyncCard sync={makeSync('sync-1', { history: failedHistory })} showManageButton linked />
+      <SyncList
+        syncs={[makeSync('sync-1', { history: failedHistory }), makeSync('sync-2')]}
+        linkedSyncId="sync-1"
+      />
     )
 
-    expect(dialog()?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-      'History'
-    )
+    expect(selectedTab()).toMatch(/^History/)
     expect(dialog()?.textContent).toContain('GitHub API error 403: Resource not accessible')
     // An earlier run's log stays closed
     expect(dialog()?.textContent).not.toContain('Secrets synced successfully')
-    expect(scrolledIntoView).toEqual([container.firstElementChild])
+    expect(scrolledIntoView).toEqual([row('sync-1')])
   })
 
   it('leaves a sync that was not linked to closed', async () => {
-    await render(
-      <SyncCard sync={makeSync('sync-1', { history: failedHistory })} showManageButton />
-    )
+    await render(<SyncList syncs={[makeSync('sync-1', { history: failedHistory })]} />)
 
     expect(dialog()).toBeNull()
     expect(scrolledIntoView).toEqual([])
   })
 
+  it('opens a sync from its row at its settings', async () => {
+    await render(<SyncList syncs={[makeSync('sync-1', { history: failedHistory })]} />)
+
+    await click(row('sync-1').querySelector('button[title="Manage sync"]')!)
+
+    expect(selectedTab()).toBe('Settings')
+    expect(dialog()?.textContent).toContain('Sync settings')
+  })
+
   it('stays closed once closed, as the syncs are polled again', async () => {
     const sync = makeSync('sync-1', { history: failedHistory })
-    await render(<SyncCard sync={sync} showManageButton linked />)
-    // The close button sits in the dialog's title
-    await click(dialog()!.querySelector('button')!)
+    await render(<SyncList syncs={[sync]} linkedSyncId="sync-1" />)
+    await click(dialog()!.querySelector('button[title="Close"]')!)
     await act(async () => jest.runAllTimers())
     expect(dialog()).toBeNull()
 
     await render(
-      <SyncCard sync={{ ...sync, lastSync: '2026-06-01T11:59:00Z' }} showManageButton linked />
+      <SyncList syncs={[{ ...sync, lastSync: '2026-06-01T11:59:00Z' }]} linkedSyncId="sync-1" />
     )
 
     expect(dialog()).toBeNull()
+  })
+
+  it('keeps a sync open when a change moves it to another environment', async () => {
+    const staging = { id: 'staging', name: 'Staging', index: 1 }
+    const sync = makeSync('sync-1')
+    await render(<SyncList syncs={[sync, makeSync('sync-2')]} />)
+    await click(row('sync-1').querySelector('button[title="Manage sync"]')!)
+    const opened = dialog()
+    expect(opened).not.toBeNull()
+
+    await render(
+      <SyncList
+        syncs={[
+          { ...sync, environment: { ...staging, app: sync.environment.app } as never },
+          makeSync('sync-2'),
+        ]}
+      />
+    )
+
+    expect(row('sync-1').closest('section')?.querySelector('h3')?.textContent).toBe('Staging')
+    expect(dialog()).toBe(opened)
+    expect(selectedTab()).toBe('Settings')
+  })
+
+  it("lists an app's syncs by environment, in the environments' order", async () => {
+    const staging = { id: 'staging', name: 'Staging', index: 1 }
+    await render(
+      <SyncList
+        syncs={[
+          makeSync('sync-1', { environment: { ...staging, app: { id: 'app-1' } } as never }),
+          makeSync('sync-2'),
+        ]}
+      />
+    )
+
+    const groups = Array.from(container.querySelectorAll('section h3')).map((h) => h.textContent)
+    expect(groups).toEqual(['Production', 'Staging'])
   })
 })
