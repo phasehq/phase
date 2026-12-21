@@ -132,7 +132,8 @@ def slow(monkeypatch):
     monkeypatch.setattr(engine, "get_environment_keys", lambda id: ("public", "private"))
     monkeypatch.setattr(engine, "encrypt_values_for_env", lambda values, env: values)
     monkeypatch.setattr(engine, "decrypt_asymmetric", lambda value, *keys: value)
-    monkeypatch.setattr(engine, "_scheduler", MagicMock())
+    slow.scheduler = MagicMock()
+    monkeypatch.setattr(engine, "_scheduler", lambda: slow.scheduler)
     monkeypatch.setattr(
         engine, "_materialise_secret_rows", lambda rs, credential: slow.served.append(credential)
     )
@@ -239,3 +240,57 @@ def test_a_rotation_waits_for_the_slot_it_frees(slow):
     slow.rotate()
     assert expiring.status == "revoked"
     slow.provider.mint.assert_called_once()
+
+
+@pytest.mark.parametrize("run", ["rotate", "revoke"])
+def test_a_killed_run_leaves_one_to_pick_it_up(slow, run):
+    old = slow.add("active" if run == "rotate" else "expiring")
+    left = {}
+
+    def mid_run(*args, **kwargs):
+        # All that would be left if the process died here.
+        left["booked"] = slow.scheduler.enqueue_at.call_args
+        left["cancelled"] = slow.scheduler.cancel.called
+        raise ProviderTransientError("busy")
+
+    slow.provider.mint.side_effect = slow.provider.revoke.side_effect = mid_run
+    if run == "rotate":
+        slow.rotate()
+        expected = ((engine.perform_rotation, "rs-1"), {"if_killed": True})
+    else:
+        slow.revoke(old)
+        expected = ((engine.revoke_credential, old.id), {})
+
+    assert (left["booked"].args[1:], left["booked"].kwargs) == expected
+    assert not left["cancelled"]
+    assert slow.scheduler.cancel.called
+
+
+def test_editing_the_interval_does_not_hold_back_a_new_credential(slow):
+    slow.add("active")
+    slow.add("pending")
+
+    engine._schedule_next_rotation(slow.rs)
+
+    next_check = slow.scheduler.enqueue_at.call_args.args[0]
+    assert next_check <= timezone.now() + engine.SETTLE_POLL
+
+
+def test_picking_up_a_killed_run_does_nothing_once_another_finished_it(slow):
+    slow.add("active")
+    slow.rs.next_rotation_at = timezone.now() + timedelta(days=30)
+
+    engine.perform_rotation("rs-1", if_killed=True)
+
+    slow.provider.mint.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["active", "pending", "external"])
+def test_a_credential_that_was_not_retired_does_not_expire(slow, status):
+    # The run that retired it was killed after it booked this, and rolled back.
+    credential = slow.add(status)
+
+    slow.revoke(credential)
+
+    slow.provider.revoke.assert_not_called()
+    assert credential.status == status

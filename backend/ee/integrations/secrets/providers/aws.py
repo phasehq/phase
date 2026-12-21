@@ -154,6 +154,17 @@ def _translate_error(
                 ),
                 raw=raw,
             )
+        if code == "RequestExpired" or aws_message.startswith(
+            ("Signature expired", "Signature not yet current")
+        ):
+            return ProviderTransientError(
+                message,
+                user_message=(
+                    "AWS rejected the request because the clock of this Phase "
+                    "instance is wrong. Will retry."
+                ),
+                raw=raw,
+            )
         if action == "assume_role":
             return ProviderAuthError(
                 message,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import timedelta
 from typing import Optional
 
@@ -40,6 +40,8 @@ MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5
 # waiting for it becomes a problem to report.
 SETTLE_POLL = timedelta(minutes=1)
 SETTLE_LIMIT = timedelta(minutes=30)
+# When a run that was killed is picked up again. Longer than a job can take.
+IF_KILLED_DELAY = timedelta(minutes=5)
 
 
 def record_event(
@@ -280,14 +282,36 @@ def _cancel_job(job_id: Optional[str]) -> None:
         logger.debug("Could not cancel scheduled job %s", job_id, exc_info=True)
 
 
+@contextmanager
+def _picked_up_if_killed(job_function, *args, **kwargs):
+    """Books another run, for when a deploy or a crash kills this one before
+    it can schedule what comes next."""
+    booked = _scheduler().enqueue_at(
+        timezone.now() + IF_KILLED_DELAY, job_function, *args, **kwargs
+    )
+    try:
+        yield
+    finally:
+        _cancel_job(booked.id)
+        # Cancelling leaves the job's data in Redis for good.
+        with suppress(Exception):
+            booked.delete()
+
+
 def _schedule_next_rotation(
     rotating_secret, *, delay: Optional[timedelta] = None, trigger_syncs: bool = True
 ):
     _cancel_job(rotating_secret.rotation_job_id)
     # bool(timedelta(0)) is False — explicit None check so a zero-remaining
     # resume fires immediately instead of waiting a full interval.
-    effective_delay = delay if delay is not None else rotating_secret.rotation_interval
-    when = timezone.now() + effective_delay
+    if delay is None:
+        RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+        # A credential the provider is applying is served as soon as it works.
+        applying = rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING
+        ).exists()
+        delay = SETTLE_POLL if applying else rotating_secret.rotation_interval
+    when = timezone.now() + delay
     new_job = _scheduler().enqueue_at(when, perform_rotation, rotating_secret.id)
     rotating_secret.rotation_job_id = new_job.id
     rotating_secret.next_rotation_at = when
@@ -602,13 +626,21 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
 
 
 @job(QUEUE_NAME, timeout=120)
-def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: Optional[dict] = None):
+def perform_rotation(
+    rotating_secret_id,
+    *,
+    manual: bool = False,
+    actor_kwargs: Optional[dict] = None,
+    if_killed: bool = False,
+):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
     actor_kwargs = actor_kwargs or {}
 
     try:
-        with transaction.atomic():
+        with _picked_up_if_killed(
+            perform_rotation, rotating_secret_id, if_killed=True
+        ), transaction.atomic():
             rs = RotatingSecret.objects.select_for_update().get(
                 id=rotating_secret_id, deleted_at__isnull=True
             )
@@ -631,6 +663,9 @@ def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: 
                     "Skipping rotation for %s: environment is pending deletion",
                     rs.id,
                 )
+                return
+            # Another run finished the work of the one that was killed.
+            if if_killed and rs.next_rotation_at and rs.next_rotation_at > timezone.now():
                 return
 
             try:
@@ -777,7 +812,12 @@ def _check_revoke_later(cred) -> None:
 
 
 @job(QUEUE_NAME, timeout=120)
-def revoke_credential(
+def revoke_credential(credential_id, **kwargs):
+    with _picked_up_if_killed(revoke_credential, credential_id):
+        _revoke_credential(credential_id, **kwargs)
+
+
+def _revoke_credential(
     credential_id,
     *,
     immediate: bool = False,
@@ -800,6 +840,14 @@ def revoke_credential(
             return
 
         if cred.status == RotatingSecretCredential.REVOKED and cred.revoked_at is not None:
+            return
+        # Not retired after all: the run that booked this was killed and
+        # rolled back.
+        if not immediate and cred.status in (
+            RotatingSecretCredential.ACTIVE,
+            RotatingSecretCredential.PENDING,
+            RotatingSecretCredential.EXTERNAL,
+        ):
             return
 
         cred.status = RotatingSecretCredential.REVOKING

@@ -273,6 +273,13 @@ def test_session_assume_role_failures_are_auth_errors(error):
     [
         _client_error("Throttling", "AssumeRole"),
         EndpointConnectionError(endpoint_url="https://sts.eu-west-1.amazonaws.com/"),
+        # The clock is off, such as after the host slept.
+        _client_error(
+            "SignatureDoesNotMatch",
+            "AssumeRole",
+            403,
+            message="Signature expired: 20261221T131449Z is now earlier than 20261221T131620Z",
+        ),
     ],
 )
 def test_session_assume_role_outages_are_transient(error):

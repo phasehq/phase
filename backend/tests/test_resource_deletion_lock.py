@@ -597,6 +597,8 @@ class TestRotationsPauseWhileLocked:
         ), patch.object(
             engine, "get_provider", return_value=MagicMock(applies_slowly=False)
         ), patch.object(
+            engine, "_scheduler"
+        ), patch.object(
             engine, "_mint_once"
         ) as mint, patch.object(
             engine, "_retire_prior_credential"
