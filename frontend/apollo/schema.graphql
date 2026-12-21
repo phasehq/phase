@@ -70,6 +70,7 @@ type Query {
   supabaseProjects(credentialId: ID): [SupabaseProjectType]
   coolifyApplications(credentialId: ID): [CoolifyApplicationType]
   vercelProjects(credentialId: ID): [VercelTeamProjectsType]
+  netlifySites(credentialId: ID): [NetlifyTeamType]
   renderServices(credentialId: ID): [RenderServiceType]
   renderEnvgroups(credentialId: ID): [RenderEnvGroupType]
   azureKvSecrets(credentialId: ID, vaultUri: String): [AzureKeyVaultSecretType]
@@ -1450,6 +1451,19 @@ type VercelEnvironmentType {
   type: String
 }
 
+type NetlifyTeamType {
+  id: String!
+  name: String!
+  slug: String
+  sites: [NetlifySiteType]
+}
+
+type NetlifySiteType {
+  id: String!
+  name: String!
+  url: String
+}
+
 type RenderServiceType {
   id: ID!
   name: String!
@@ -2403,6 +2417,7 @@ type Mutation {
   createSupabaseSync(credentialId: ID, envId: ID, path: String, projectName: String, projectRef: String): CreateSupabaseSync
   createCoolifySync(applicationName: String, applicationUuid: String, credentialId: ID, envId: ID, path: String, syncPreview: Boolean): CreateCoolifySync
   createVercelSync(credentialId: ID, envId: ID, environment: String, path: String, projectId: String, projectName: String, secretType: String, teamId: String, teamName: String): CreateVercelSync
+  createNetlifySync(branch: String, context: String, credentialId: ID, envId: ID, path: String, secret: Boolean, siteId: String): CreateNetlifySync
   createRenderSync(credentialId: ID, envId: ID, path: String, resourceId: String, resourceName: String, resourceType: RenderResourceType, secretFileName: String): CreateRenderSync
   createAzureKeyVaultSync(credentialId: ID, envId: ID, path: String, secretName: String, syncMode: String, vaultUri: String): CreateAzureKeyVaultSync
 
@@ -3201,6 +3216,10 @@ type CreateCoolifySync {
 }
 
 type CreateVercelSync {
+  sync: EnvironmentSyncType
+}
+
+type CreateNetlifySync {
   sync: EnvironmentSyncType
 }
 

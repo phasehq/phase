@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('api', '0155_secretevent_agent_columns'),
+        ('api', '0156_secretevent_agent_columns'),
     ]
 
     operations = [

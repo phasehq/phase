@@ -371,7 +371,7 @@ export const SyncPathInput = (props: {
               ) : null
             ) : selectedSecretCount > 0 ? (
               <span className="flex items-start gap-1.5">
-                <FaKey className="shrink-0 mt-px" />
+                <FaKey className="shrink-0 mt-1" />
                 <span>
                   Syncs{' '}
                   <span className="font-medium text-zinc-900 dark:text-zinc-100">
@@ -389,7 +389,7 @@ export const SyncPathInput = (props: {
               </span>
             ) : !selectedOption ? (
               <span className="flex items-start gap-1.5 text-amber-600 dark:text-amber-500">
-                <FaExclamationTriangle className="shrink-0 mt-px" />
+                <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
                   There&apos;s no folder at <code className="font-mono">{selectedPath}</code> in{' '}
                   <span className="capitalize">{envName}</span>. Nothing will be synced until it
@@ -398,7 +398,7 @@ export const SyncPathInput = (props: {
               </span>
             ) : (
               <span className="flex items-start gap-1.5 text-amber-600 dark:text-amber-500">
-                <FaExclamationTriangle className="shrink-0 mt-px" />
+                <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
                   No secrets at <code className="font-mono">{selectedPath}</code> yet. Nothing will
                   be synced until you add some.

@@ -15,6 +15,7 @@ import {
   SiCloudflare,
   SiRender,
   SiGooglecloud,
+  SiNetlify,
 } from 'react-icons/si'
 import { LiaAws } from 'react-icons/lia'
 import { VscAzure } from 'react-icons/vsc'
@@ -50,6 +51,8 @@ export const ProviderIcon = (props: { providerId: string }) => {
   if (id.includes('vercel')) return <SiVercel className="shrink-0 text-[#000000] dark:text-white" />
 
   if (id.includes('render')) return <SiRender className="shrink-0 text-[#000000] dark:text-white" />
+
+  if (id.includes('netlify')) return <SiNetlify className="shrink-0 text-[#05BDBA]" />
 
   if (id.includes('supabase')) return <SiSupabase className="shrink-0 text-[#3FCF8E]" />
 

@@ -38,6 +38,7 @@ from api.utils.syncing.railway.main import (
     fetch_railway_projects,
 )
 from api.utils.syncing.vercel.main import test_vercel_creds, list_vercel_projects
+from api.utils.syncing.netlify.main import NetlifyError, list_netlify_sites
 from api.utils.syncing.cloudflare.workers import list_cloudflare_workers
 from api.utils.syncing.render.main import (
     list_render_services,
@@ -462,6 +463,16 @@ def resolve_vercel_projects(root, info, credential_id):
         return projects
     except Exception as ex:
         raise GraphQLError(f"Error listing Vercel projects: {str(ex)}")
+
+
+def resolve_netlify_sites(root, info, credential_id):
+    get_readable_credential(info, credential_id, ("netlify",), "Netlify")
+    try:
+        return list_netlify_sites(credential_id)
+    except NetlifyError as ex:
+        raise GraphQLError(str(ex))
+    except Exception as ex:
+        raise GraphQLError(f"Couldn't list Netlify sites: {describe_error(ex)}")
 
 
 def resolve_azure_kv_secrets(root, info, credential_id, vault_uri):

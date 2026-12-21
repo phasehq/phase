@@ -144,6 +144,8 @@ export const CreateProviderCredentials = (props: {
     else if (provider.id === 'railway')
       return 'https://docs.phase.dev/integrations/platforms/railway'
     else if (provider.id === 'vercel') return 'https://docs.phase.dev/integrations/platforms/vercel'
+    else if (provider.id === 'netlify')
+      return 'https://docs.phase.dev/integrations/platforms/netlify'
     else if (provider.id === 'gcp')
       return 'https://docs.phase.dev/integrations/platforms/gcp-secret-manager'
     else if (provider.id === 'coolify')
