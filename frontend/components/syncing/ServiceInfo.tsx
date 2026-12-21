@@ -1,6 +1,7 @@
 import { EnvironmentSyncType, RailwayResourceInput, VercelProjectType } from '@/apollo/graphql'
 import { FaEyeSlash, FaLock } from 'react-icons/fa'
 import { GITLAB_ALL_ENVIRONMENTS_SCOPE } from '@/utils/syncing/gitlab'
+import { netlifyContextLabel } from '@/utils/syncing/netlify'
 
 export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: boolean }) => {
   const { sync, showMetadata } = props
@@ -142,6 +143,20 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
         {team?.name && `${team.name} / `} {project.name} ({environment})
         {secretType === 'encrypted' && <FaLock title="Encrypted" />}
         {secretType === 'sensitive' && <FaEyeSlash title="Sensitive" />}
+      </div>
+    )
+  } else if (sync.serviceInfo?.id?.includes('netlify')) {
+    const options = JSON.parse(sync.options)
+    return (
+      <div className="flex flex-col gap-1 text-neutral-500">
+        <div className="flex items-center gap-2">
+          {options['site']?.name}{' '}
+          <span className="font-normal">
+            ({netlifyContextLabel(options['context'], options['branch'])})
+          </span>
+          {options['secret'] && <FaEyeSlash title="Secret values" />}
+        </div>
+        {showMetadata && <code className="text-2xs">{options['account']?.name}</code>}
       </div>
     )
   } else if (sync.serviceInfo?.id?.includes('render')) {

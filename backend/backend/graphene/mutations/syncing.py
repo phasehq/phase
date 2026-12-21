@@ -3,6 +3,7 @@ import re
 
 from api.tasks.syncing import trigger_sync_tasks
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
+from api.utils.safe_requests import describe_error
 from api.utils.secrets import normalize_path_string
 from api.utils.syncing.aws.auth import (
     AWSExternalIdError,
@@ -20,6 +21,12 @@ from api.utils.syncing.aws.parameter_store import (
     validate_region as validate_aws_region,
 )
 from api.utils.syncing.azure.key_vault import validate_vault_uri
+from api.utils.syncing.netlify.main import (
+    NetlifyError,
+    get_netlify_site,
+    validate_netlify_context,
+    validate_netlify_id,
+)
 from api.utils.syncing.gcp.auth import (
     ISSUER_PATTERN,
     KEY_ID_PATTERN,
@@ -1671,6 +1678,119 @@ class CreateVercelSync(graphene.Mutation):
         trigger_sync_tasks(sync)
 
         return CreateVercelSync(sync=sync)
+
+
+class CreateNetlifySync(graphene.Mutation):
+    class Arguments:
+        env_id = graphene.ID()
+        path = graphene.String()
+        credential_id = graphene.ID()
+        site_id = graphene.String()
+        context = graphene.String()
+        branch = graphene.String(required=False)
+        secret = graphene.Boolean(required=False)
+
+    sync = graphene.Field(EnvironmentSyncType)
+
+    @classmethod
+    def mutate(
+        cls,
+        root,
+        info,
+        env_id,
+        path,
+        credential_id,
+        site_id,
+        context,
+        branch=None,
+        secret=False,
+    ):
+        service_id = ServiceConfig.NETLIFY["id"]
+
+        try:
+            site_id = validate_netlify_id(site_id)
+            context, branch = validate_netlify_context(context, branch, secret)
+        except ValueError as e:
+            raise GraphQLError(str(e))
+
+        env = Environment.objects.get(id=env_id)
+
+        authentication = ProviderCredentials.objects.get(id=credential_id)
+        if authentication.organisation != env.app.organisation:
+            raise GraphQLError(
+                "The credential provided does not belong to this organization."
+            )
+        if authentication.provider != Providers.NETLIFY["id"]:
+            raise GraphQLError("These credentials can't be used with Netlify.")
+
+        if not env.app.sse_enabled:
+            raise GraphQLError("Syncing is not enabled for this environment!")
+
+        if not user_can_access_app(info.context.user.userId, env.app.id):
+            raise GraphQLError("You don't have access to this app")
+
+        if not user_can_access_environment(info.context.user.userId, env.id):
+            raise GraphQLError("You don't have access to this environment")
+
+        if not user_has_permission(
+            info.context.user,
+            "create",
+            "Integrations",
+            env.app.organisation,
+            True,
+            app=env.app,
+        ):
+            raise GraphQLError("You don't have permission to create Integrations")
+
+        if not user_has_permission(
+            info.context.user, "read", "IntegrationCredentials", env.app.organisation
+        ):
+            raise GraphQLError("You don't have permission to access these credentials")
+
+        try:
+            site = get_netlify_site(credential_id, site_id)
+        except NetlifyError as e:
+            raise GraphQLError(str(e))
+        except Exception as e:
+            raise GraphQLError(f"Couldn't reach Netlify: {describe_error(e)}")
+
+        sync_options = {
+            "account": {"id": site["account_id"], "name": site["account_name"]},
+            "site": {"id": site["id"], "name": site["name"]},
+            "context": context,
+            "secret": bool(secret),
+        }
+        if branch:
+            sync_options["branch"] = branch
+
+        existing_syncs = EnvironmentSync.objects.filter(
+            environment__app__organisation=env.app.organisation,
+            service=service_id,
+            deleted_at=None,
+        )
+        for es in existing_syncs:
+            if (es.options.get("site") or {}).get("id") == site["id"] and (
+                "all" in (context, es.options.get("context"))
+                or (
+                    es.options.get("context") == context
+                    and es.options.get("branch") == sync_options.get("branch")
+                )
+            ):
+                raise GraphQLError(
+                    "Another sync already writes to this Netlify site and deploy context."
+                )
+
+        sync = EnvironmentSync.objects.create(
+            environment=env,
+            path=normalize_path_string(path),
+            service=service_id,
+            options=sync_options,
+            authentication_id=credential_id,
+        )
+
+        trigger_sync_tasks(sync)
+
+        return CreateNetlifySync(sync=sync)
 
 
 class CreateAzureKeyVaultSync(graphene.Mutation):
