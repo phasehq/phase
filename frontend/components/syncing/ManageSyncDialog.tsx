@@ -1,6 +1,6 @@
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { Tab } from '@headlessui/react'
-import { useState, Fragment, ReactNode, useRef } from 'react'
+import { useState, Fragment, ReactNode, useRef, useEffect } from 'react'
 import { FaAngleDoubleRight } from 'react-icons/fa'
 import { SyncManagement } from './SyncManagement'
 import { SyncHistory } from './SyncHistory'
@@ -9,13 +9,26 @@ import { ProviderIcon } from './ProviderIcon'
 import { ServiceInfo } from './ServiceInfo'
 import GenericDialog from '@/components/common/GenericDialog'
 
-export const ManageSyncDialog = (props: { sync: EnvironmentSyncType; button: ReactNode }) => {
-  const { sync, button } = props
+const HISTORY_TAB = 1
 
-  const [tabIndex, setTabIndex] = useState(0)
+export const ManageSyncDialog = (props: {
+  sync: EnvironmentSyncType
+  button: ReactNode
+  /** Opens at once on the sync's history, its latest run expanded */
+  openAtHistory?: boolean
+}) => {
+  const { sync, button, openAtHistory } = props
+
+  const [tabIndex, setTabIndex] = useState(openAtHistory ? HISTORY_TAB : 0)
   const dialogRef = useRef<{ closeModal: () => void; openModal: () => void }>(null)
 
   const closeModal = () => dialogRef.current?.closeModal()
+
+  useEffect(() => {
+    if (!openAtHistory) return
+    setTabIndex(HISTORY_TAB)
+    dialogRef.current?.openModal()
+  }, [openAtHistory])
 
   const tabs = [
     {
@@ -24,7 +37,7 @@ export const ManageSyncDialog = (props: { sync: EnvironmentSyncType; button: Rea
     },
     {
       label: 'History',
-      component: <SyncHistory history={sync.history} />,
+      component: <SyncHistory history={sync.history} openLatest={openAtHistory} />,
     },
   ]
 
