@@ -1236,6 +1236,7 @@ class RotatingSecret(models.Model):
         cancel_rotation_jobs(self)
         for cred in self.credentials.filter(
             status__in=[
+                RotatingSecretCredential.PENDING,
                 RotatingSecretCredential.ACTIVE,
                 RotatingSecretCredential.EXPIRING,
                 RotatingSecretCredential.REVOKING,

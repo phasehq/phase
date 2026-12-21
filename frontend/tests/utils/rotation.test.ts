@@ -1,4 +1,9 @@
 import {
+  ApiRotatingSecretCredentialStatusChoices as Status,
+  RotatingSecretCredentialType,
+} from '@/apollo/graphql'
+import {
+  applyingChange,
   coerceConfigForSubmit,
   configFieldDisplayValue,
   findInvalidJsonField,
@@ -141,4 +146,16 @@ describe('configFieldDisplayValue', () => {
     expect(configFieldDisplayValue(fields[1], 5)).toBe('5')
     expect(configFieldDisplayValue(fields[1], undefined)).toBe('')
   })
+})
+
+test('tells what a slow provider is still applying', () => {
+  const change = (...credentials: Partial<RotatingSecretCredentialType>[]) =>
+    applyingChange({ credentials: credentials as RotatingSecretCredentialType[] })
+  const accepted = '2026-12-21T11:18:00Z'
+
+  expect(change({ status: Status.Active }, { status: Status.Expiring })).toBeNull()
+  expect(change({ status: Status.Active }, { status: Status.Pending })).toBe('adding')
+  expect(change({ status: Status.Revoking, revokedAt: accepted })).toBe('removing')
+  // A revoke the provider hasn't taken yet
+  expect(change({ status: Status.Revoking })).toBeNull()
 })

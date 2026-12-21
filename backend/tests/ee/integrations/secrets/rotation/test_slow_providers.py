@@ -1,0 +1,241 @@
+"""Providers that take minutes to apply a change, such as ElastiCache."""
+
+from datetime import timedelta
+from itertools import count
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from django.utils import timezone
+
+from api.models import RotatingSecret, RotatingSecretCredential
+from ee.integrations.secrets.providers.base import MintResult
+from ee.integrations.secrets.providers.exceptions import ProviderTransientError
+from ee.integrations.secrets.rotation import engine
+
+
+class _Credentials(list):
+    """The queryset calls the engine makes, over a list."""
+
+    def filter(self, status=None, status__in=None, created_at__lt=None):
+        return _Credentials(
+            c
+            for c in self
+            if (status is None or c.status == status)
+            and (status__in is None or c.status in status__in)
+            and (created_at__lt is None or c.created_at < created_at__lt)
+        )
+
+    def exclude(self, id=None):
+        return _Credentials(c for c in self if c.id != id)
+
+    def order_by(self, field):
+        return _Credentials(
+            sorted(self, key=lambda c: c.created_at, reverse=field.startswith("-"))
+        )
+
+    def first(self):
+        return self[0] if self else None
+
+    def exists(self):
+        return bool(self)
+
+    def all(self):
+        return self
+
+
+class _Slow:
+    """A rotating secret on a provider that is busy after every change."""
+
+    def __init__(self):
+        self.settled = True
+        self.credentials = _Credentials()
+        self.served = []
+        self.events = []
+        self._ids = count(1)
+        self.rs = MagicMock(
+            id="rs-1",
+            is_active=True,
+            health=RotatingSecret.HEALTHY,
+            consecutive_failure_count=0,
+            credentials=self.credentials,
+            rotation_interval=timedelta(days=30),
+            revocation_delay=timedelta(minutes=1),
+        )
+        self.provider = MagicMock(
+            applies_slowly=True, uses_live_values=True, max_live_credentials=2
+        )
+        self.provider.name = "AWS ElastiCache"
+        self.provider.is_settled.side_effect = lambda *args: self.settled
+        self.provider.mint.side_effect = self._mint
+        self.provider.revoke.side_effect = self._change
+
+    def _change(self, *args, **kwargs):
+        self.settled = False
+
+    def _mint(self, *args, **kwargs):
+        self._change()
+        name = f"password-{next(self._ids)}"
+        return MintResult(provider_credential_id=name, values={"password": name})
+
+    def add(self, status, **kwargs):
+        number = next(self._ids)
+        credential = SimpleNamespace(
+            **{
+                "id": f"cred-{number}",
+                "rotating_secret": self.rs,
+                "status": status,
+                "provider_credential_id": f"password-{number}",
+                "encrypted_values": {},
+                "metadata": {},
+                "failure_count": 0,
+                "revoke_job_id": None,
+                "revoked_at": None,
+                "created_at": timezone.now(),
+                "save": lambda **kwargs: None,
+                "refresh_from_db": lambda: None,
+                **kwargs,
+            }
+        )
+        self.credentials.append(credential)
+        return credential
+
+    def rotate(self):
+        engine.perform_rotation("rs-1")
+
+    def revoke(self, credential, **kwargs):
+        engine.revoke_credential(credential.id, **kwargs)
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    slow = _Slow()
+
+    secrets, credentials = MagicMock(), MagicMock()
+    for name in ("HEALTHY", "DEGRADED", "FAILED"):
+        setattr(secrets, name, getattr(RotatingSecret, name))
+    secrets.objects.select_for_update.return_value.get.return_value = slow.rs
+    for name in ("PENDING", "ACTIVE", "EXPIRING", "REVOKING", "REVOKED", "REVOKE_FAILED", "EXTERNAL"):
+        setattr(credentials, name, getattr(RotatingSecretCredential, name))
+    credentials.objects.create.side_effect = lambda **kwargs: slow.add(**kwargs)
+    credentials.objects.select_for_update.return_value.select_related.return_value.get.side_effect = (
+        lambda id: next(c for c in slow.credentials if c.id == id)
+    )
+    models = {"RotatingSecret": secrets, "RotatingSecretCredential": credentials}
+
+    monkeypatch.setattr(engine.apps, "get_model", lambda app, name: models[name])
+    monkeypatch.setattr(engine, "transaction", MagicMock())
+    monkeypatch.setattr(engine, "organisation_is_locked", lambda id: False)
+    monkeypatch.setattr(engine, "environment_is_locked", lambda id: False)
+    monkeypatch.setattr(engine, "get_provider", lambda id: slow.provider)
+    monkeypatch.setattr(engine, "get_credentials", lambda id: {})
+    monkeypatch.setattr(engine, "get_environment_keys", lambda id: ("public", "private"))
+    monkeypatch.setattr(engine, "encrypt_values_for_env", lambda values, env: values)
+    monkeypatch.setattr(engine, "decrypt_asymmetric", lambda value, *keys: value)
+    monkeypatch.setattr(engine, "_scheduler", MagicMock())
+    monkeypatch.setattr(
+        engine, "_materialise_secret_rows", lambda rs, credential: slow.served.append(credential)
+    )
+    monkeypatch.setattr(
+        engine, "record_event", lambda rs, event_type, **kwargs: slow.events.append(event_type)
+    )
+    return slow
+
+
+def test_a_rotation_waits_for_the_provider_at_every_step(slow):
+    old = slow.add("active")
+
+    slow.rotate()
+    new = slow.credentials[-1]
+    assert (new.status, old.status, slow.served) == ("pending", "active", [])
+
+    slow.rotate()
+    assert (new.status, slow.provider.mint.call_count) == ("pending", 1)
+
+    slow.settled = True
+    slow.rotate()
+    assert (new.status, old.status, slow.served) == ("active", "expiring", [new])
+
+    slow.revoke(old)
+    slow.revoke(old)
+    assert (old.status, slow.provider.revoke.call_count) == ("revoking", 1)
+
+    slow.settled = True
+    slow.revoke(old)
+    assert (old.status, slow.provider.revoke.call_count) == ("revoked", 1)
+
+    assert slow.rs.health == RotatingSecret.HEALTHY
+    assert slow.events == [
+        "mint_attempted",
+        "rotated",
+        "revoke_attempted",
+        "revoked",
+    ]
+
+
+def test_the_first_credential_is_served_while_it_is_applied(slow):
+    engine.perform_initial_rotation(slow.rs, actor_kwargs={})
+
+    (first,) = slow.credentials
+    assert (first.status, slow.served) == ("pending", [first])
+
+    slow.settled = True
+    slow.rotate()
+    assert (first.status, slow.served) == ("active", [first])
+
+
+def test_a_revoke_keeps_a_credential_that_is_being_applied(slow):
+    slow.add("active", encrypted_values={"password": "current"})
+    slow.add("pending", encrypted_values={"password": "next"})
+    old = slow.add("expiring", encrypted_values={"password": "old"})
+
+    slow.revoke(old)
+
+    live_values = slow.provider.revoke.call_args.kwargs["live_values"]
+    assert {"password": "next"} in live_values
+    assert {"password": "old"} not in live_values
+
+
+def test_rotate_now_waits_its_turn_then_drops_every_other_credential_at_once(slow):
+    old = slow.add("active", encrypted_values={"password": "leaked"})
+    slow.settled = False
+    with pytest.raises(ProviderTransientError, match="still applying"):
+        engine.manual_rotate(slow.rs)
+    slow.provider.mint.assert_not_called()
+
+    slow.settled = True
+    engine.manual_rotate(slow.rs)
+
+    new = slow.credentials[-1]
+    assert slow.provider.mint.call_args.kwargs["live_values"] == []
+    assert (new.status, old.status, slow.served) == ("active", "revoking", [new])
+
+    slow.settled = True
+    slow.revoke(old)
+    assert old.status == "revoked"
+    slow.provider.revoke.assert_not_called()
+
+
+def test_a_change_that_never_ends_is_reported(slow):
+    slow.add("active")
+    slow.add("pending", created_at=timezone.now() - timedelta(hours=1))
+    slow.settled = False
+
+    slow.rotate()
+
+    assert slow.rs.health == RotatingSecret.DEGRADED
+    assert "health_degraded" in slow.events
+
+
+def test_a_rotation_waits_for_the_slot_it_frees(slow):
+    slow.add("active")
+    expiring = slow.add("expiring", created_at=timezone.now() - timedelta(days=1))
+
+    slow.rotate()
+    assert expiring.status == "revoking"
+    slow.provider.mint.assert_not_called()
+
+    slow.settled = True
+    slow.rotate()
+    assert expiring.status == "revoked"
+    slow.provider.mint.assert_called_once()

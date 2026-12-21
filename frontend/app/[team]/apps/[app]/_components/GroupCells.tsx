@@ -11,6 +11,7 @@ import { DeleteDynamicSecretDialog } from '@/ee/components/secrets/dynamic/Delet
 import { ManageLeasesDialog } from '@/ee/components/secrets/dynamic/ManageLeasesDialog'
 import { UpdateDynamicSecretDialog } from '@/ee/components/secrets/dynamic/UpdateDynamicSecretDialog'
 import { RotationStatusBadge } from '@/ee/components/secrets/rotation/RotationStatusBadge'
+import { applyingChange } from '@/utils/rotation'
 import { humanReadableDurationLong } from '@/utils/time'
 import clsx from 'clsx'
 import { memo, useEffect, useState } from 'react'
@@ -46,6 +47,7 @@ const rotationStatus = (rs: RotatingSecretType, now: number) => {
   if (rs.health === ApiRotatingSecretHealthChoices.Failed)
     return { label: 'Rotation failed', tone: 'text-red-500' }
   if (!rs.isActive) return { label: 'Rotation paused', tone: 'text-neutral-500' }
+  if (applyingChange(rs)) return { label: 'Applying in AWS', tone: 'text-blue-500' }
   if (!rs.nextRotationAt) return null
   const remainingMs = new Date(rs.nextRotationAt).getTime() - now
   const remaining = humanReadableDurationLong(Math.floor(remainingMs / 1000))
@@ -89,6 +91,7 @@ export const RotationStatusCell = memo(function RotationStatusCell({
       <RotationStatusBadge
         health={rotatingSecret.health}
         isActive={rotatingSecret.isActive}
+        isApplying={Boolean(applyingChange(rotatingSecret))}
         showLabel={!status}
       />
       {status && <span className={clsx('truncate text-2xs', status.tone)}>{status.label}</span>}

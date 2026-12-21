@@ -304,6 +304,7 @@ def _credential(status, created):
         status=status,
         created_at=created,
         revoke_job_id="job",
+        revoked_at=None,
         last_failure_reason="AWS denied the request",
     )
     cred.refresh_from_db = lambda: None
@@ -391,6 +392,32 @@ def test_two_rotating_secrets_cant_share_a_user(provider, config, in_use):
     model.objects.filter.return_value.exclude.return_value = [other]
     with patch.object(utils.apps, "get_model", return_value=model):
         assert utils.target_in_use("org", "cred-1", provider, config) is in_use
+
+
+@pytest.mark.parametrize(("status", "settled"), [("modifying", False), ("active", True)])
+def test_elasticache_is_settled_once_the_user_is_active(status, settled):
+    ec = MagicMock()
+    ec.describe_users.return_value = {"Users": [{"Status": status}]}
+    with patch.object(aws_elasticache, "client", return_value=ec):
+        assert AWSElastiCacheProvider.is_settled(ROOT, EC_CREATE) is settled
+    # Deleting a rotating secret checks this too, and mustn't add its user back.
+    ec.modify_user_group.assert_not_called()
+
+
+def test_a_new_elasticache_user_joins_a_busy_group_once_it_can():
+    group = {"UserIds": ["default"]}
+    ec = MagicMock()
+    ec.describe_user_groups.return_value = {"UserGroups": [group]}
+    ec.modify_user_group.side_effect = _error("InvalidUserGroupState")
+    with patch.object(aws_elasticache, "client", return_value=ec):
+        assert AWSElastiCacheProvider.finish_mint(ROOT, EC_CREATE) is False
+
+        ec.modify_user_group.side_effect = None
+        assert AWSElastiCacheProvider.finish_mint(ROOT, EC_CREATE) is False
+
+        group["UserIds"].append(EC_CREATE["new_user_id"])
+        assert AWSElastiCacheProvider.finish_mint(ROOT, EC_CREATE) is True
+    assert ec.modify_user_group.call_count == 2
 
 
 def test_existing_keys_say_when_they_were_last_used(iam):

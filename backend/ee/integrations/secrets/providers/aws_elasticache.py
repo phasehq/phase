@@ -128,6 +128,19 @@ def _active_user(ec, user_id: str, timeout: float) -> dict | None:
         time.sleep(_POLL_SECONDS)
 
 
+def _join_group(ec, group_id: str, user_id: str) -> bool:
+    """Put the user in the group. True once it's in: a busy group takes it later."""
+    group = (ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or [{}])[0]
+    if user_id in (group.get("UserIds") or []):
+        return True
+    try:
+        ec.modify_user_group(UserGroupId=group_id, UserIdsToAdd=[user_id])
+    except ClientError as e:
+        if error_code(e) not in _BUSY:
+            raise
+    return False
+
+
 def _translate(error: Exception, action: str, subject: str):
     return translate_error(
         error,
@@ -148,8 +161,9 @@ class AWSElastiCacheProvider(CredentialProvider):
     extra_credential_providers = ("aws_assume_role",)
     max_live_credentials = 2
     uses_live_values = True
+    applies_slowly = True
     target_fields = ("user_id", "new_user_id", "new_user_name")
-    busy_timeout_seconds = 30
+    busy_timeout_seconds = 10
 
     config_schema = [
         ConfigSchemaField(
@@ -425,8 +439,8 @@ class AWSElastiCacheProvider(CredentialProvider):
                     UserId=user_id,
                     AuthenticationMode={"Type": "password", "Passwords": passwords},
                 )
-            if group_id and group_id not in (user.get("UserGroupIds") or []):
-                ec.modify_user_group(UserGroupId=group_id, UserIdsToAdd=[user_id])
+            if group_id:
+                _join_group(ec, group_id, user_id)
             arn = user.get("ARN") or ""
             account = arn.split(":")[4] if arn.count(":") >= 5 else account_of(root_creds)
         except (ClientError, BotoCoreError) as e:
@@ -503,6 +517,27 @@ class AWSElastiCacheProvider(CredentialProvider):
                 return {"user_id": user_id, "deleted": False}
             raise error from e
         return {"user_id": user_id, "deleted": True}
+
+    @classmethod
+    def is_settled(cls, root_creds: dict, config: dict) -> bool:
+        user_id = _user_id(config)
+        try:
+            ec = client(root_creds, "elasticache", config["region"])
+            user = _describe_user(ec, user_id)
+        except (ClientError, BotoCoreError) as e:
+            raise _translate(e, "list", user_id) from e
+        return user is None or user.get("Status") == "active"
+
+    @classmethod
+    def finish_mint(cls, root_creds: dict, config: dict) -> bool:
+        if not _creating(config):
+            return True
+        user_id = _user_id(config)
+        try:
+            ec = client(root_creds, "elasticache", config["region"])
+            return _join_group(ec, config["user_group_id"], user_id)
+        except (ClientError, BotoCoreError) as e:
+            raise _translate(e, "mint", user_id) from e
 
     @classmethod
     def target(cls, config: dict) -> str | None:

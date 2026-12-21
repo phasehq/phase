@@ -119,6 +119,9 @@ class CredentialProvider(abc.ABC):
     # mint() and revoke() also receive the values of the other live
     # credentials, for providers that replace a whole set at once.
     uses_live_values: ClassVar[bool] = False
+    # The provider takes minutes to apply a change and refuses another until
+    # then. A new credential is only served once it's done.
+    applies_slowly: ClassVar[bool] = False
     # Config fields naming the user a rotating secret rotates. A copy into
     # another environment leaves them out.
     target_fields: ClassVar[tuple[str, ...]] = ()
@@ -152,6 +155,18 @@ class CredentialProvider(abc.ABC):
         provider_credential_id: str,
     ) -> dict | None:
         """Revoke a credential by its provider-side ID. 404 must raise ProviderNotFound."""
+
+    @classmethod
+    def is_settled(cls, root_creds: dict, config: dict) -> bool:
+        """Whether the last change to this config's user has been applied, for
+        providers with applies_slowly."""
+        return True
+
+    @classmethod
+    def finish_mint(cls, root_creds: dict, config: dict) -> bool:
+        """Take the next step of a mint that couldn't do them all at once.
+        True when there's none left. Only called once settled."""
+        return True
 
     @classmethod
     def existing_credentials(

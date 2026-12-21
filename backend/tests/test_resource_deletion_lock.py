@@ -581,6 +581,10 @@ class TestRotationsPauseWhileLocked:
 
         model = MagicMock()
         rotating_secret = MagicMock(is_active=True, environment_id="env-1")
+        # No credential the provider is still applying
+        rotating_secret.credentials.filter.return_value.order_by.return_value.first.return_value = (
+            None
+        )
         model.objects.select_for_update.return_value.get.return_value = rotating_secret
         with patch.object(engine.apps, "get_model", return_value=model), patch.object(
             engine, "organisation_is_locked", return_value=False
@@ -590,6 +594,8 @@ class TestRotationsPauseWhileLocked:
             engine, "transaction"
         ), patch.object(
             engine, "_free_credential_slot", return_value=None
+        ), patch.object(
+            engine, "get_provider", return_value=MagicMock(applies_slowly=False)
         ), patch.object(
             engine, "_mint_once"
         ) as mint, patch.object(

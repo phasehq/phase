@@ -1,3 +1,21 @@
+import {
+  ApiRotatingSecretCredentialStatusChoices as CredentialStatus,
+  RotatingSecretType,
+} from '@/apollo/graphql'
+
+/**
+ * What a provider that takes minutes to apply changes is still doing: adding the new
+ * credential, or removing the old one it was asked to revoke
+ */
+export const applyingChange = (
+  rotatingSecret: Pick<RotatingSecretType, 'credentials'>
+): 'adding' | 'removing' | null => {
+  const has = (status: CredentialStatus, accepted = false) =>
+    rotatingSecret.credentials?.some((c) => c?.status === status && (!accepted || c.revokedAt))
+  if (has(CredentialStatus.Pending)) return 'adding'
+  return has(CredentialStatus.Revoking, true) ? 'removing' : null
+}
+
 export interface RotationConfigField {
   id: string
   label: string

@@ -26,6 +26,7 @@ import { RevokeRotatingSecretCredentialOP } from '@/graphql/mutations/environmen
 import { RotateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/rotateRotatingSecret.gql'
 import { TakeOverRotatingSecretCredentialsOP } from '@/graphql/mutations/environments/secrets/rotation/takeOverRotatingSecretCredentials.gql'
 import { organisationContext } from '@/contexts/organisationContext'
+import { applyingChange } from '@/utils/rotation'
 import { awsRotatedUser } from '@/utils/syncing/aws'
 import { humanReadableDurationLong, relativeTimeFromDates } from '@/utils/time'
 import { Disclosure, Tab, Transition } from '@headlessui/react'
@@ -115,10 +116,10 @@ const CREDENTIAL_STATUS_STYLES: Partial<
     label: 'Not made by Phase',
   },
   [ApiRotatingSecretCredentialStatusChoices.Pending]: {
-    color: 'text-neutral-500',
-    bg: 'bg-neutral-400/10',
-    ring: 'ring-neutral-400/30',
-    label: 'Pending',
+    color: 'text-blue-500',
+    bg: 'bg-blue-400/10',
+    ring: 'ring-blue-400/30',
+    label: 'Applying',
   },
 }
 
@@ -227,7 +228,9 @@ const CredentialCard = ({
     credential.revokedAt !== null
   // Active credentials are currently served; rotate (which mints a replacement) instead of revoking.
   const canRevoke =
-    !isTerminal && credential.status !== ApiRotatingSecretCredentialStatusChoices.Active
+    !isTerminal &&
+    credential.status !== ApiRotatingSecretCredentialStatusChoices.Active &&
+    credential.status !== ApiRotatingSecretCredentialStatusChoices.Pending
   const badgeLabel =
     credential.status === ApiRotatingSecretCredentialStatusChoices.Expiring &&
     credential.expireAt
@@ -284,9 +287,10 @@ const CredentialCard = ({
         <span>
           Created {createdAt && relativeTimeFromDates(new Date(createdAt))}
         </span>
-        {credential.revokedAt && (
-          <span>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</span>
-        )}
+        {credential.revokedAt &&
+          credential.status !== ApiRotatingSecretCredentialStatusChoices.Revoking && (
+            <span>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</span>
+          )}
         {canRevoke && (
           <div className="mt-2">
             <Button
@@ -310,6 +314,7 @@ const LifetimeBar = ({
   rotatingSecret: RotatingSecretType
 }) => {
   const isPaused = !rotatingSecret.isActive
+  const isAdding = !isPaused && applyingChange(rotatingSecret) === 'adding'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     // Stop ticking while paused — the timer is frozen at pausedRemainingSeconds.
@@ -337,7 +342,7 @@ const LifetimeBar = ({
   // credential's createdAt would double-count paused wall-clock time.
   const remainingMs = isPaused
     ? (rotatingSecret.pausedRemainingSeconds ?? 0) * 1000
-    : rotatingSecret.nextRotationAt
+    : rotatingSecret.nextRotationAt && !isAdding
       ? Math.max(0, new Date(rotatingSecret.nextRotationAt).getTime() - now)
       : 0
   const elapsedMs = Math.max(0, Math.min(intervalMs, intervalMs - remainingMs))
@@ -563,7 +568,7 @@ export const ManageRotatingSecretDialog = forwardRef<
   const handleRevokeCredential = async (credentialId: string) => {
     try {
       await revokeCredential({ variables: { credentialId } })
-      toast.success('Credential revoked')
+      toast.success('Revoking the credential')
     } catch (e: any) {
       toast.error(e.message ?? 'Revoke failed')
     }
@@ -578,9 +583,15 @@ export const ManageRotatingSecretDialog = forwardRef<
       c.status !== ApiRotatingSecretCredentialStatusChoices.MintFailed
   ).length
 
-  const activeCredential = (
-    (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
-  ).find((c) => c.status === ApiRotatingSecretCredentialStatusChoices.Active)
+  const applying = applyingChange(rotatingSecret)
+  const credentials = (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
+  const servedCredential = credentials.find(
+    (c) => c.status === ApiRotatingSecretCredentialStatusChoices.Active
+  )
+  // The first credential is served before the provider has applied it
+  const activeCredential =
+    servedCredential ??
+    credentials.find((c) => c.status === ApiRotatingSecretCredentialStatusChoices.Pending)
   const awsUser = activeCredential && awsRotatedUser(rotatingSecret.provider, activeCredential)
 
   // Deleting the rotating secret leaves these alone
@@ -771,12 +782,22 @@ export const ManageRotatingSecretDialog = forwardRef<
                 <RotationStatusBadge
                   health={rotatingSecret.health}
                   isActive={rotatingSecret.isActive}
+                  isApplying={Boolean(applying)}
                   size="md"
                 />
                 <Button variant="secondary" onClick={openEditDialog} icon={FaGear}>
                   Manage config
                 </Button>
               </div>
+              {applying && rotatingSecret.isActive && (
+                <p className="text-xs text-neutral-500">
+                  {applying === 'removing'
+                    ? 'AWS is removing the old credential, which takes a few minutes.'
+                    : servedCredential
+                      ? 'AWS is applying the new credential, which takes a few minutes. Your secrets switch to it once it works. Until then, the current one keeps working.'
+                      : 'AWS is applying the credential, which takes a few minutes. It may not work until then.'}
+                </p>
+              )}
               {rotatingSecret.lastFailureReason && (
                 <div className="text-xs text-red-500 border border-red-500/30 bg-red-400/10 rounded p-3">
                   <div className="font-semibold mb-1 flex items-center gap-1">
@@ -827,9 +848,11 @@ export const ManageRotatingSecretDialog = forwardRef<
                 <div>
                   <div className="text-neutral-500">Next rotation</div>
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
-                    {rotatingSecret.nextRotationAt
-                      ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
-                      : '—'}
+                    {applying === 'adding'
+                      ? 'Once AWS is done'
+                      : rotatingSecret.nextRotationAt
+                        ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
+                        : '—'}
                   </div>
                 </div>
                 <div>
@@ -900,10 +923,12 @@ export const ManageRotatingSecretDialog = forwardRef<
                             classString="shrink-0"
                             onClick={openRotateConfirm}
                             isLoading={rotating}
-                            disabled={!rotatingSecret.isActive}
+                            disabled={!rotatingSecret.isActive || Boolean(applying)}
                             title={
                               !rotatingSecret.isActive
                                 ? 'Resume rotation first'
+                                : applying
+                                  ? 'AWS is still applying the last change'
                                 : 'Mint a new credential and immediately revoke all live credentials'
                             }
                             icon={FaArrowsRotate}

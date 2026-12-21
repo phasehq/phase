@@ -237,14 +237,19 @@ class TestRotationsPauseWhileLocked:
     def engine(self):
         from ee.integrations.secrets.rotation import engine
 
-        model = MagicMock()
-        model.objects.select_for_update.return_value.get.return_value = MagicMock(
-            is_active=True
+        rotating_secret = MagicMock(is_active=True)
+        # No credential the provider is still applying
+        rotating_secret.credentials.filter.return_value.order_by.return_value.first.return_value = (
+            None
         )
+        model = MagicMock()
+        model.objects.select_for_update.return_value.get.return_value = rotating_secret
         with patch.object(engine.apps, "get_model", return_value=model), patch.object(
             engine, "environment_is_locked", return_value=False
         ), patch.object(engine, "transaction"), patch.object(
             engine, "_free_credential_slot", return_value=None
+        ), patch.object(
+            engine, "get_provider", return_value=MagicMock(applies_slowly=False)
         ), patch.object(
             engine, "_mint_once"
         ) as mint, patch.object(

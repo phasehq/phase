@@ -135,6 +135,8 @@ def _unrevoked_rotating_credentials(environments):
             RotatingSecretCredential.REVOKING,
             RotatingSecretCredential.REVOKE_FAILED,
         ],
+        # Set once the provider takes a revoke, even if it's still applying it.
+        revoked_at__isnull=True,
         **_scoped("rotating_secret__environment__", environments),
     )
 

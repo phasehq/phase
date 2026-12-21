@@ -36,6 +36,10 @@ QUEUE_NAME = "scheduled-jobs"
 MINT_BACKOFF_SECONDS = (60, 300, 1800, 7200)
 REVOKE_BACKOFF_SECONDS = (60, 300, 1800, 7200, 21600, 43200, 86400)
 MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5
+# How often to look whether a slow provider has applied a change, and when
+# waiting for it becomes a problem to report.
+SETTLE_POLL = timedelta(minutes=1)
+SETTLE_LIMIT = timedelta(minutes=30)
 
 
 def record_event(
@@ -136,6 +140,7 @@ def _live_values(rotating_secret, *, exclude_id=None) -> list[dict]:
     credentials = (
         rotating_secret.credentials.filter(
             status__in=[
+                RotatingSecretCredential.PENDING,
                 RotatingSecretCredential.ACTIVE,
                 RotatingSecretCredential.EXPIRING,
             ]
@@ -171,6 +176,36 @@ def _held(provider_cls, rotating_secret):
             id=rotating_secret.id
         )
         yield
+
+
+def _is_settled(rotating_secret) -> bool:
+    provider_cls = get_provider(rotating_secret.provider)
+    if not provider_cls.applies_slowly or not rotating_secret.authentication_id:
+        return True
+    return provider_cls.is_settled(
+        get_credentials(rotating_secret.authentication_id), rotating_secret.config
+    )
+
+
+def _wait_until_settled(rotating_secret) -> None:
+    """Come back for a change the provider is still applying. Not a failure,
+    unless it never ends."""
+    RotatingSecret = apps.get_model("api", "RotatingSecret")
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    if (
+        rotating_secret.health == RotatingSecret.HEALTHY
+        and rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING,
+            created_at__lt=timezone.now() - SETTLE_LIMIT,
+        ).exists()
+    ):
+        name = get_provider(rotating_secret.provider).name
+        _set_health(
+            rotating_secret,
+            RotatingSecret.DEGRADED,
+            reason=f"{name} is taking unusually long to apply the new credential.",
+        )
+    _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL, trigger_syncs=False)
 
 
 def _set_health(rotating_secret, status, *, reason: str = ""):
@@ -307,12 +342,18 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         **actor_kwargs,
     )
 
+    # Break-glass: replacing the whole set drops the others right away.
+    live_kwargs = (
+        {"live_values": []}
+        if manual and provider_cls.uses_live_values
+        else _live_kwargs(provider_cls, rotating_secret)
+    )
     try:
         result = provider_cls.mint(
             root_creds,
             rotating_secret.config,
             caller_id=str(rotating_secret.id),
-            **_live_kwargs(provider_cls, rotating_secret),
+            **live_kwargs,
         )
     except ProviderError as e:
         record_event(
@@ -358,18 +399,24 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
             user_message="Internal error encrypting the new credential.",
         ) from e
 
+    pending = provider_cls.applies_slowly and not manual
     # Savepoint: outer perform_rotation catches ProviderError + returns,
     # which would commit a phantom ACTIVE cred whose key we've revoked.
     try:
         with transaction.atomic():
             cred = RotatingSecretCredential.objects.create(
                 rotating_secret=rotating_secret,
-                status=RotatingSecretCredential.ACTIVE,
+                status=(
+                    RotatingSecretCredential.PENDING
+                    if pending
+                    else RotatingSecretCredential.ACTIVE
+                ),
                 provider_credential_id=result.provider_credential_id,
                 encrypted_values=encrypted,
                 metadata=sanitize(result.metadata),
             )
-            _materialise_secret_rows(rotating_secret, cred)
+            if not pending or not _has_active(rotating_secret):
+                _materialise_secret_rows(rotating_secret, cred)
     except Exception as e:
         logger.exception(
             "DB write failed after mint; attempting compensating revoke",
@@ -396,6 +443,20 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         ) from e
 
     return cred
+
+
+def _has_active(rotating_secret) -> bool:
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    return rotating_secret.credentials.filter(status=RotatingSecretCredential.ACTIVE).exists()
+
+
+def _activate(rotating_secret, pending) -> None:
+    """Serve a credential the provider has applied. A first one already is."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    if _has_active(rotating_secret):
+        _materialise_secret_rows(rotating_secret, pending)
+    pending.status = RotatingSecretCredential.ACTIVE
+    pending.save(update_fields=["status"])
 
 
 def _retire_prior_credential(rotating_secret, new_credential, *, actor_kwargs: dict):
@@ -450,7 +511,7 @@ def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[Pr
             oldest.id, immediate=True, actor_kwargs=actor_kwargs, reason="credential_limit"
         )
         oldest.refresh_from_db()
-        if oldest.status != RotatingSecretCredential.REVOKED:
+        if oldest.status != RotatingSecretCredential.REVOKED and not oldest.revoked_at:
             message = (
                 f"The provider allows {limit} credentials at once, and Phase couldn't "
                 f"revoke an old one to make room: {oldest.last_failure_reason}"
@@ -502,6 +563,7 @@ def take_over(rotating_secret, revoke_now: dict[str, bool], *, actor_kwargs: dic
 
 def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
 
     with transaction.atomic():
         rotating_secret = (
@@ -519,6 +581,9 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
                 rotating_secret.id,
             )
             raise
+        if cred.status == RotatingSecretCredential.PENDING:
+            _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL)
+            return cred
         record_event(
             rotating_secret,
             "rotated",
@@ -569,10 +634,37 @@ def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: 
                 return
 
             try:
-                slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
-                if slot_error:
-                    raise slot_error
-                cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=manual)
+                if not _is_settled(rs):
+                    _wait_until_settled(rs)
+                    return
+                cred = (
+                    rs.credentials.filter(status=RotatingSecretCredential.PENDING)
+                    .order_by("-created_at")
+                    .first()
+                )
+                if cred:
+                    if not get_provider(rs.provider).finish_mint(
+                        get_credentials(rs.authentication_id), rs.config
+                    ):
+                        _wait_until_settled(rs)
+                        return
+                    _activate(rs, cred)
+                else:
+                    slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+                    if slot_error:
+                        raise slot_error
+                    # Freeing a slot is a change to wait for too.
+                    freeing = (
+                        get_provider(rs.provider).applies_slowly
+                        and rs.credentials.filter(
+                            status=RotatingSecretCredential.REVOKING
+                        ).exists()
+                    )
+                    if not freeing:
+                        cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=manual)
+                    if freeing or cred.status == RotatingSecretCredential.PENDING:
+                        _wait_until_settled(rs)
+                        return
             except ProviderError as e:
                 _handle_mint_failure(rs, e)
                 return
@@ -677,6 +769,13 @@ def _handle_mint_failure(rotating_secret, error: ProviderError):
     _set_health(rotating_secret, RotatingSecret.FAILED, reason=error.user_message)
 
 
+def _check_revoke_later(cred) -> None:
+    _cancel_job(cred.revoke_job_id)
+    new_job = _scheduler().enqueue_at(timezone.now() + SETTLE_POLL, revoke_credential, cred.id)
+    cred.revoke_job_id = new_job.id
+    cred.save(update_fields=["revoke_job_id"])
+
+
 @job(QUEUE_NAME, timeout=120)
 def revoke_credential(
     credential_id,
@@ -720,6 +819,31 @@ def revoke_credential(
         )
         _mark_revoke_unknown_failure(cred, e, actor_kwargs=actor_kwargs)
         raise
+
+    try:
+        if not _is_settled(rs):
+            _check_revoke_later(cred)
+            return
+    except ProviderError as e:
+        _handle_revoke_failure(
+            cred, e, transient=isinstance(e, ProviderTransientError), actor_kwargs=actor_kwargs
+        )
+        return
+    if cred.revoked_at:
+        # The provider took this revoke earlier, and has now applied it.
+        cred.status = RotatingSecretCredential.REVOKED
+        cred.save(update_fields=["status"])
+        record_event(
+            rs,
+            "revoked",
+            credential=cred,
+            metadata={
+                "provider": rs.provider,
+                "provider_credential_id": cred.provider_credential_id,
+            },
+            **actor_kwargs,
+        )
+        return
 
     record_event(
         rs,
@@ -781,13 +905,18 @@ def revoke_credential(
         raise
 
     try:
-        cred.status = RotatingSecretCredential.REVOKED
+        # Still REVOKING, with revoked_at set, until a slow provider applies it.
+        if not provider_cls.applies_slowly:
+            cred.status = RotatingSecretCredential.REVOKED
         cred.revoked_at = timezone.now()
         cred.failure_count = 0
         cred.last_failure_reason = ""
         cred.save(
             update_fields=["status", "revoked_at", "failure_count", "last_failure_reason"]
         )
+        if provider_cls.applies_slowly:
+            _check_revoke_later(cred)
+            return
         record_event(
             rs,
             "revoked",
@@ -900,6 +1029,11 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
         RotatingSecretCredential.REVOKING,
     ]
 
+    provider_cls = get_provider(rotating_secret.provider)
+    if not _is_settled(rotating_secret):
+        message = f"{provider_cls.name} is still applying the last change. Try again in a few minutes."
+        raise ProviderTransientError(message, user_message=message)
+
     others: list = []
     try:
         # Committed on its own: the revoke happened at the provider even if
@@ -908,7 +1042,12 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
             rs = RotatingSecret.objects.select_for_update().get(
                 id=rotating_secret.id, deleted_at__isnull=True
             )
-            slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+            # With uses_live_values, the mint replaces the whole set.
+            slot_error = (
+                None
+                if provider_cls.uses_live_values
+                else _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+            )
         if slot_error:
             raise slot_error
 
@@ -923,6 +1062,12 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
             )
             for prior in others:
                 _cancel_job(prior.revoke_job_id)
+                if provider_cls.uses_live_values:
+                    # The mint dropped it. Confirm that once it's applied.
+                    prior.status = RotatingSecretCredential.REVOKING
+                    prior.revoked_at = timezone.now()
+                    prior.save(update_fields=["status", "revoked_at"])
+                    _check_revoke_later(prior)
 
             record_event(
                 rs,
@@ -971,7 +1116,7 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
 
     # Revoke outside the row lock so each revoke takes its own per-credential
     # lock and a slow provider call doesn't stall the rotating_secret row.
-    for prior in others:
+    for prior in [] if provider_cls.uses_live_values else others:
         try:
             revoke_credential(prior.id, immediate=True, actor_kwargs=actor_kwargs)
         except Exception:

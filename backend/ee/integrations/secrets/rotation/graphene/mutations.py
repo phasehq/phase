@@ -80,6 +80,11 @@ def _actor_kwargs(info, organisation=None):
     }
 
 
+def _message(error: ProviderError) -> str:
+    # Written for the schedule, which retries. A request doesn't.
+    return error.user_message.replace("Will retry", "Try again in a few minutes")
+
+
 def _audit_actor(info, organisation):
     actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
         info, organisation=organisation
@@ -267,7 +272,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 perform_initial_rotation(rs, actor_kwargs=actor_kwargs)
         except ProviderError as e:
             raise GraphQLError(
-                f"Failed to mint initial credential: {e.user_message}"
+                f"Failed to mint initial credential: {_message(e)}"
                 + (" The key you chose is already deleted." if key_deleted else "")
             )
 
@@ -554,6 +559,8 @@ class RevokeRotatingSecretCredentialMutation(graphene.Mutation):
                 "Cannot revoke the active credential — use 'Rotate now' to "
                 "mint a replacement and revoke all live credentials atomically."
             )
+        if cred.status == RotatingSecretCredential.PENDING:
+            raise GraphQLError("The provider is still applying this credential.")
 
         actor_kwargs = _actor_kwargs(info, organisation=org)
         revoke_credential(cred.id, immediate=True, actor_kwargs=actor_kwargs)

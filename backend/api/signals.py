@@ -65,6 +65,7 @@ def _rotating_secret_pre_delete(sender, instance, **kwargs):
     cancel_rotation_jobs(instance)
     for cred in instance.credentials.filter(
         status__in=[
+            RotatingSecretCredential.PENDING,
             RotatingSecretCredential.ACTIVE,
             RotatingSecretCredential.EXPIRING,
             RotatingSecretCredential.REVOKING,
