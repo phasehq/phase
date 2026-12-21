@@ -9,13 +9,27 @@ from api.utils.syncing.github.actions import (
 )
 from api.utils.syncing.auth import store_oauth_token
 import base64
+import socket
 import pytest
 from unittest.mock import patch, Mock, call
+
+# A public address of api.github.com
+GITHUB_API_ADDRESS = "140.82.121.6"
+
+
+def _resolve(host, port, *args, **kwargs):
+    """DNS for these tests: what the runner's resolver returns for
+    api.github.com must not decide whether they pass."""
+    if host != "api.github.com":
+        raise socket.gaierror(socket.EAI_NONAME, "Name does not resolve")
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (GITHUB_API_ADDRESS, port or 443))]
 
 
 @pytest.fixture(autouse=True)
 def mock_settings():
-    with patch("api.utils.syncing.github.actions.settings") as mock_settings:
+    with patch("api.utils.syncing.github.actions.settings") as mock_settings, patch(
+        "api.utils.network.socket.getaddrinfo", side_effect=_resolve
+    ):
         mock_settings.APP_HOST = "cloud"
         yield mock_settings
 

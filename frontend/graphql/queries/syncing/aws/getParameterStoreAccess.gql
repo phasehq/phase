@@ -1,0 +1,3 @@
+query GetAwsParameterStoreAccess($credentialId: ID!, $region: String!) {
+  awsParameterStoreAccess(credentialId: $credentialId, region: $region)
+}

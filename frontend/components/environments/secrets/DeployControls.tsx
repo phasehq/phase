@@ -35,10 +35,10 @@ import { FaCircle, FaCodeCompare } from 'react-icons/fa6'
 import { Button } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
 import Spinner from '@/components/common/Spinner'
-import { HealthDot, SyncRow } from '@/components/syncing/EnvSyncsMenu'
+import { HealthDot, SyncRow, syncHref } from '@/components/syncing/EnvSyncsMenu'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { envColor } from '@/utils/environment'
-import { relativeTimeFromDates } from '@/utils/time'
+import { relativeTimeFromDates, relativeTimeFromElapsed } from '@/utils/time'
 import {
   byKindThenName,
   ChangesDiff,
@@ -318,7 +318,13 @@ const SyncsList = ({
             </div>
             <ul className="divide-y divide-neutral-500/15">
               {envRows.map((row) => (
-                <SyncRow key={row.sync.id} sync={row.sync} status={row.status} when={row.when} />
+                <SyncRow
+                  key={row.sync.id}
+                  sync={row.sync}
+                  status={row.status}
+                  when={row.when}
+                  href={syncHref(manageHref, row.sync.id)}
+                />
               ))}
             </ul>
           </section>
@@ -532,16 +538,16 @@ const Pill = ({ tone, children }: { tone: 'primary' | 'quiet'; children: ReactNo
 
 const SettledFace = ({ run, syncs }: { run: DeployRun; syncs: EnvironmentSyncType[] }) => {
   const done = run.runs.filter((r) => !isPending(r)).length
+  // A string per element: React can't update, or insert before, text that page translation has replaced
   const progress = (
-    <span className="tabular-nums text-neutral-500">
-      {done}/{run.runs.length}
-    </span>
+    <span className="tabular-nums text-neutral-500">{`${done}/${run.runs.length}`}</span>
   )
   if (run.phase === 'syncing')
     return (
       <>
         <Spinner size="xs" color="amber" />
-        Syncing {progress}
+        <span>{'Syncing '}</span>
+        {progress}
       </>
     )
   if (run.phase === 'failed') {
@@ -549,7 +555,7 @@ const SettledFace = ({ run, syncs }: { run: DeployRun; syncs: EnvironmentSyncTyp
     return (
       <>
         <FaTimesCircle className="shrink-0 text-red-500" />
-        <span className="text-red-600 dark:text-red-400">{plural(failed, 'sync')} failed</span>
+        <span className="text-red-600 dark:text-red-400">{`${plural(failed, 'sync')} failed`}</span>
       </>
     )
   }
@@ -559,16 +565,14 @@ const SettledFace = ({ run, syncs }: { run: DeployRun; syncs: EnvironmentSyncTyp
     return (
       <>
         <FaCheckCircle className="shrink-0 text-emerald-500" />
-        Synced{' '}
-        <span className="tabular-nums text-neutral-500">
-          {synced}/{run.runs.length}
-        </span>
+        <span>{'Synced '}</span>
+        <span className="tabular-nums text-neutral-500">{`${synced}/${run.runs.length}`}</span>
       </>
     )
   return (
     <>
       <FaCheckCircle className="shrink-0 text-emerald-500" />
-      Deployed
+      <span>Deployed</span>
       <HealthDot syncs={syncs} />
     </>
   )
@@ -608,7 +612,6 @@ const ChangesCard = ({
   syncsByEnvId,
   onReview,
   onDiscard,
-  onDeploy,
   onDiscardChanges,
   onUndoable,
 }: ChoiceProps) => {
@@ -800,27 +803,13 @@ const ChangesCard = ({
         )}
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-neutral-500/20 bg-zinc-200/50 px-3 py-2 dark:bg-zinc-900/40">
-        <Button variant="outline" icon={FaUndo} disabled={count === 0} onClick={onDiscard}>
+        <Button variant="danger" icon={FaUndo} disabled={count === 0} onClick={onDiscard}>
           Discard
         </Button>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            icon={FaCodeCompare}
-            disabled={count === 0}
-            onClick={onReview}
-          >
-            Review
-          </Button>
-          <Button
-            variant="primary"
-            icon={FaCloudUploadAlt}
-            disabled={count === 0}
-            onClick={onDeploy}
-          >
-            Deploy {plural(count, 'change')}
-          </Button>
-        </div>
+        {/* No Deploy here: the toolbar's Deploy is beside it */}
+        <Button variant="secondary" icon={FaCodeCompare} disabled={count === 0} onClick={onReview}>
+          Preview changes
+        </Button>
       </div>
     </>
   )
@@ -831,7 +820,7 @@ const HOVER_CLOSE_MS = 200
 
 /** A card rather than the dialog on hover: a pass of the mouse shouldn't take over the page */
 const PendingChanges = ({ deploying, ...props }: ChoiceProps & { deploying: boolean }) => {
-  const { changes, onReview, onDiscard, onDeploy } = props
+  const { changes, onReview, onDiscard } = props
   const [open, setOpen] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const later = (next: boolean, ms: number) => {
@@ -854,7 +843,6 @@ const PendingChanges = ({ deploying, ...props }: ChoiceProps & { deploying: bool
   }
 
   const count = changes.changes.length
-  const envNames = changedEnvNames(changes)
   const shown = open && !deploying
 
   return (
@@ -873,9 +861,15 @@ const PendingChanges = ({ deploying, ...props }: ChoiceProps & { deploying: bool
       {/* Steps down with the width, so it never squeezes the search or wraps the toolbar */}
       <button
         type="button"
-        onClick={choose(onReview)}
+        // Opens the card, as a hover does; its Preview changes opens the dialog. A phone has no
+        // card: there a tap opens the dialog
+        onClick={() => {
+          if (!window.matchMedia('(min-width: 768px)').matches) return choose(onReview)()
+          clearTimeout(timer.current)
+          setOpen(true)
+        }}
         disabled={deploying || count === 0}
-        title="Review the changes"
+        title="Undeployed changes"
         aria-haspopup="dialog"
         className={clsx(
           'flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 text-xs transition-colors hover:bg-zinc-200 focus:outline-none focus-visible:bg-zinc-200 disabled:pointer-events-none dark:hover:bg-zinc-800 dark:focus-visible:bg-zinc-800 lg:px-2.5',
@@ -883,15 +877,10 @@ const PendingChanges = ({ deploying, ...props }: ChoiceProps & { deploying: bool
         )}
       >
         <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+        {/* The envs they're in are in the card */}
         <span className="font-medium text-zinc-900 dark:text-zinc-100">
-          {count} <span className="hidden lg:inline">undeployed </span>
-          {count === 1 ? 'change' : 'changes'}
+          {plural(count, 'change')}
         </span>
-        {envNames.length > 0 && (
-          <span className="hidden text-neutral-500 xl:inline">
-            in {envNames.length <= 2 ? envNames.join(', ') : plural(envNames.length, 'environment')}
-          </span>
-        )}
         <FaChevronDown className="hidden shrink-0 text-[8px] text-neutral-500 lg:block" />
       </button>
       <Transition
@@ -903,19 +892,40 @@ const PendingChanges = ({ deploying, ...props }: ChoiceProps & { deploying: bool
         leaveFrom="opacity-100"
         leaveTo="opacity-0"
       >
-        {/* The top padding bridges the gap, so moving onto the card keeps it open */}
-        <div className="absolute right-0 top-full z-50 pt-2">
+        {/* The top padding bridges the gap, so moving onto the card keeps it open. A phone has
+            no hover: a tap opens the dialog */}
+        <div className="absolute right-0 top-full z-50 pt-2 max-md:hidden">
           <div className={clsx(PANEL, '!w-[min(28rem,calc(100vw-2rem))]')}>
-            <ChangesCard
-              {...props}
-              onReview={choose(onReview)}
-              onDiscard={choose(onDiscard)}
-              onDeploy={choose(onDeploy)}
-            />
+            <ChangesCard {...props} onReview={choose(onReview)} onDiscard={choose(onDiscard)} />
           </div>
         </div>
       </Transition>
     </div>
+  )
+}
+
+/** The latest change to any of the envs: an env's updatedAt moves with each secret saved in it */
+const lastUpdate = (environments: EnvironmentType[]) =>
+  environments.reduce<number | null>((latest, env) => {
+    const at = env.updatedAt ? Date.parse(env.updatedAt) : NaN
+    return Number.isNaN(at) ? latest : Math.max(latest ?? at, at)
+  }, null)
+
+/** When the secrets last changed, kept current while it shows */
+const UpdatedAgo = ({ at }: { at: number }) => {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  const elapsed = at - now
+  return (
+    <span
+      className="hidden whitespace-nowrap text-neutral-500 lg:inline"
+      title={new Date(at).toLocaleString()}
+    >
+      Updated {elapsed > -60_000 ? 'just now' : relativeTimeFromElapsed(elapsed)}
+    </span>
   )
 }
 
@@ -949,6 +959,7 @@ export const DeployControls = ({
   )
   const pending = dirty || deploying || undoable
   const following = !pending && run.phase !== 'idle' && run.phase !== 'deploying'
+  const updatedAt = useMemo(() => lastUpdate(environments), [environments])
   const deployedLine = (count: number) => (
     <span className="hidden items-center gap-1.5 whitespace-nowrap text-neutral-500 lg:flex">
       <FaCheckCircle className="shrink-0 text-emerald-500" />
@@ -971,6 +982,8 @@ export const DeployControls = ({
     />
   ) : following ? (
     deployedLine(run.changeCount)
+  ) : updatedAt !== null ? (
+    <UpdatedAgo at={updatedAt} />
   ) : null
 
   // Keeps the last line up while it fades away
@@ -997,7 +1010,8 @@ export const DeployControls = ({
       ) : (
         <FaCloudUploadAlt className="shrink-0 text-sm text-emerald-400" />
       )}
-      {unread ? 'Loading' : deploying ? 'Deploying' : 'Deploy'}
+      {/* In its own element: the spinner can't go in before text that page translation has replaced */}
+      <span>{unread ? 'Loading' : deploying ? 'Deploying' : 'Deploy'}</span>
     </button>
   ) : syncs.length === 0 && run.runs.length === 0 ? (
     <span className={FACE}>
@@ -1048,27 +1062,48 @@ export const DeployControls = ({
   )
 
   return (
-    <div className="flex min-w-0 items-center justify-end">
+    <>
+      {/* Outside the controls, which a phone hides: a live region that only just appeared can
+          go unannounced */}
       <span role="status" aria-live="polite" className="sr-only">
         {announcement}
       </span>
-      <Transition
-        show={Boolean(line)}
-        enter="transition-opacity duration-200"
-        enterFrom="opacity-0"
-        enterTo="opacity-100"
-        leave="transition-opacity duration-150"
-        leaveFrom="opacity-100"
-        leaveTo="opacity-0"
+      <div
+        className={clsx(
+          'flex min-w-0 items-center justify-end',
+          // On a phone it floats above the tab bar while there's a deploy to make or follow, and
+          // is gone otherwise: the toolbar there has no room for a settled pill
+          pending || following || unread
+            ? 'max-md:fixed max-md:bottom-[calc(var(--mobile-tabbar-height)+1rem)] max-md:right-4 max-md:z-30 max-md:gap-1 max-md:rounded-full max-md:bg-white max-md:p-1 max-md:shadow-lg max-md:ring-1 max-md:ring-neutral-500/20 dark:max-md:bg-zinc-900'
+            : 'max-md:hidden'
+        )}
       >
-        <div className="flex min-w-0 items-center text-xs lg:pr-2">
-          {line ?? lastLine.current}
+        <Transition
+          show={Boolean(line)}
+          enter="transition-opacity duration-200"
+          enterFrom="opacity-0"
+          enterTo="opacity-100"
+          leave="transition-opacity duration-150"
+          leaveFrom="opacity-100"
+          leaveTo="opacity-0"
+        >
+          {/* A phone shows only the pending count: it hides the other lines, and their empty box
+              would still take a gap beside the pill */}
+          <div
+            className={clsx(
+              'flex min-w-0 items-center text-xs lg:pr-2',
+              (unread || !pending) && 'max-md:hidden'
+            )}
+          >
+            {line ?? lastLine.current}
+          </div>
+        </Transition>
+        {/* Sized to the button, beside the count: as the button resizes, its width eases and the
+            count slides with it */}
+        <div className="flex shrink-0 justify-end">
+          <Pill tone={pending ? 'primary' : 'quiet'}>{face}</Pill>
         </div>
-      </Transition>
-      {/* A fixed slot, so the count beside the resizing button stays put */}
-      <div className="flex min-w-[8.625rem] shrink-0 justify-end lg:min-w-[8.75rem]">
-        <Pill tone={pending ? 'primary' : 'quiet'}>{face}</Pill>
       </div>
-    </div>
+    </>
   )
 }
