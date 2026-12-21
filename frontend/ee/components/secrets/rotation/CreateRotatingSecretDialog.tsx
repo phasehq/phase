@@ -276,7 +276,7 @@ export const CreateRotatingSecretDialog = forwardRef<
       Object.assign(initialConfig, rest)
     }
     setConfig(initialConfig)
-    setName(initialState?.name ?? `${provider.name} API key`)
+    setName(initialState?.name ?? `${provider.name} credentials`)
     if (initialState?.description) setDescription(initialState.description)
     if (initialState?.rotationIntervalSeconds)
       setIntervalSeconds(initialState.rotationIntervalSeconds)
@@ -417,22 +417,9 @@ export const CreateRotatingSecretDialog = forwardRef<
       )
     }
     const isJson = field.field_type === 'json'
-    // Below the field, not a placeholder: defaults would hide a placeholder.
-    const helpText = field.help_text && (
-      <div className="text-2xs text-neutral-500">{field.help_text}</div>
-    )
     return (
       <div key={field.id} className="space-y-1">
-        {field.field_type === 'int' ? (
-          <Input
-            type="number"
-            step="any"
-            label={field.label}
-            required={field.required}
-            value={configFieldDisplayValue(field, config[field.id])}
-            setValue={(val) => updateConfig(field.id, val)}
-          />
-        ) : (
+        {isJson || field.field_type === 'list' ? (
           <Textarea
             label={field.label}
             required={field.required}
@@ -442,9 +429,22 @@ export const CreateRotatingSecretDialog = forwardRef<
             spellCheck={isJson ? false : undefined}
             className={isJson ? 'font-mono text-2xs ph-no-capture' : undefined}
           />
+        ) : (
+          <Input
+            type={field.field_type === 'int' ? 'number' : 'text'}
+            step="any"
+            label={field.label}
+            required={field.required}
+            value={configFieldDisplayValue(field, config[field.id])}
+            setValue={(val) => updateConfig(field.id, val)}
+          />
         )}
-        {helpText}
-        {helpLink && <div className="flex justify-end">{helpLink}</div>}
+        {/* Below the field, not a placeholder: defaults would hide a placeholder. */}
+        {(field.help_text || helpLink) && (
+          <div className="text-2xs text-neutral-500">
+            {field.help_text} {helpLink}
+          </div>
+        )}
       </div>
     )
   }

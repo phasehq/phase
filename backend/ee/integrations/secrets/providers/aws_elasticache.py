@@ -12,6 +12,7 @@ import secrets
 import string
 import time
 
+import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws import (
@@ -37,6 +38,14 @@ from .exceptions import ProviderConfigError, ProviderNotFound, ProviderTransient
 _USER_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{0,39}")
 _USER_NAME_RE = re.compile(r"[\w.@-]{1,120}", re.ASCII)
 _REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
+# From boto3's bundled data, so no request is made.
+ELASTICACHE_REGIONS = [
+    region
+    for partition in ("aws", "aws-us-gov", "aws-cn")
+    for region in boto3.Session().get_available_regions(
+        "elasticache", partition_name=partition
+    )
+]
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 _PASSWORD_LENGTH = 40
 _MAX_PAGES = 20
@@ -148,6 +157,7 @@ class AWSElastiCacheProvider(CredentialProvider):
             label="Region",
             required=True,
             default="us-east-1",
+            choices=ELASTICACHE_REGIONS,
             help_text="The region of the cache and its users.",
         ),
         ConfigSchemaField(

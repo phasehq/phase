@@ -27,7 +27,7 @@ const asList = (value: unknown): string[] =>
 
 const FieldLabel = ({ field, helpLink }: { field: RotationConfigField; helpLink?: ReactNode }) => (
   <>
-    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+    <div className="text-xs text-neutral-500 flex items-center gap-2">
       {field.label}
       {field.required && <span className="text-red-500">*</span>}
       {helpLink}
@@ -133,7 +133,7 @@ const OptionsListbox = ({
             />
           </Listbox.Button>
           {options.length + extraOptions.length > 0 && (
-            <Listbox.Options className="bg-zinc-100 w-full dark:bg-zinc-800/60 p-1.5 rounded-b-md shadow-2xl backdrop-blur-md absolute z-10 space-y-1 border border-t-0 border-neutral-500/20 max-h-60 overflow-auto">
+            <Listbox.Options className="bg-zinc-100 w-full dark:bg-zinc-800/60 p-1.5 rounded-b-md shadow-2xl backdrop-blur-md absolute z-10 space-y-1 border border-t-0 border-neutral-500/20 max-h-60 overflow-auto focus:outline-none">
               {extraOptions.map(renderOption)}
               {options.length > 0 && extraOptions.length > 0 && (
                 <div className="border-t border-neutral-500/20" />
