@@ -38,7 +38,7 @@ const STYLES = {
     color: 'text-blue-500',
     bg: 'bg-blue-400/10',
     ring: 'ring-blue-400/20',
-    label: 'Applying in AWS',
+    label: 'Rotating in AWS',
     Icon: FaCircle,
   },
   paused: {
