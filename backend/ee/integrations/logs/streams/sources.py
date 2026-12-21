@@ -16,13 +16,18 @@ order is arbitrary but consistent).
 """
 
 from datetime import timedelta
+from uuid import UUID
 
 from django.apps import apps
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .serializers import audit_event_to_envelope, secret_event_to_envelope
+from .serializers import (
+    audit_event_to_envelope,
+    secret_event_to_envelope,
+    secret_read_event_to_envelope,
+)
 
 # Events are timestamped inside the writing transaction, so a slow
 # transaction can COMMIT an older-timestamped event after a newer one was
@@ -44,9 +49,11 @@ class LogSource:
     def serialize(self, event, organisation):
         raise NotImplementedError
 
-    def _cursor_filter(self, cursor):
+    def _cursor_filter(self, cursor, first_id=""):
+        """`first_id` stands in for the id of a cursor that has none yet, as
+        a new stream's: it sorts before every id of the model."""
         ts = parse_datetime(cursor["ts"]) if isinstance(cursor["ts"], str) else cursor["ts"]
-        last_id = cursor.get("id") or ""
+        last_id = cursor.get("id") or first_id
         # Redundant but load-bearing: Postgres derives no lower scan bound
         # across the OR arms.
         return (Q(timestamp__gt=ts) | (Q(timestamp=ts) & Q(id__gt=last_id))) & Q(
@@ -122,27 +129,137 @@ class OrgAuditLogSource(LogSource):
         return audit_event_to_envelope(event, organisation)
 
 
+def _secret_events(organisation):
+    SecretEvent = apps.get_model("api", "SecretEvent")
+    return SecretEvent.objects.filter(
+        environment__app__organisation=organisation
+    ).select_related(
+        "secret",
+        "environment",
+        "environment__app",
+        "user",
+        "user__user",
+        "service_token",
+        "service_account",
+        "service_account_token",
+    )
+
+
 class SecretEventLogSource(LogSource):
     id = "secrets"
     name = "App secret logs"
-    description = "Create, read, update and delete events for secrets across all apps."
+    description = "Create, update and delete events for secrets across all apps."
 
     def _queryset(self, organisation):
         SecretEvent = apps.get_model("api", "SecretEvent")
-        return SecretEvent.objects.filter(
+        # Reads are the secret_reads source's, wherever they are logged
+        return _secret_events(organisation).exclude(event_type=SecretEvent.READ)
+
+    def serialize(self, event, organisation):
+        return secret_event_to_envelope(event, organisation)
+
+
+class SecretReadLogSource(LogSource):
+    """Reads of secrets, from both places they are logged: SecretReadEvent,
+    one row per fetch, and the SecretEvent READ rows of a fetch that was
+    logged per secret. The two are merged by (timestamp, id); a cursor's id
+    may be either's."""
+
+    id = "secret_reads"
+    name = "App secret reads"
+    description = "One event for each fetch of secrets, across all apps."
+
+    def _fetches(self, organisation):
+        SecretReadEvent = apps.get_model("api", "SecretReadEvent")
+        return SecretReadEvent.objects.filter(
             environment__app__organisation=organisation
         ).select_related(
-            "secret",
             "environment",
             "environment__app",
             "user",
             "user__user",
-            "service_token",
             "service_account",
             "service_account_token",
         )
 
+    def _per_secret(self, organisation):
+        SecretEvent = apps.get_model("api", "SecretEvent")
+        return _secret_events(organisation).filter(event_type=SecretEvent.READ)
+
+    def _after(self, organisation, cursor):
+        """Both querysets, each past the cursor."""
+        return [
+            # SecretReadEvent's id is a uuid column, which "" is not
+            self._fetches(organisation).filter(
+                self._cursor_filter(cursor, UUID(int=0))
+            ),
+            self._per_secret(organisation).filter(self._cursor_filter(cursor)),
+        ]
+
+    def _merged(self, querysets, limit):
+        ordered = [queryset.order_by("timestamp", "id") for queryset in querysets]
+        if limit is not None:
+            ordered = [queryset[:limit] for queryset in ordered]
+        events = sorted(
+            (event for queryset in ordered for event in queryset),
+            key=lambda event: (event.timestamp, str(event.id)),
+        )
+        return self._with_secrets(events if limit is None else events[:limit])
+
+    def fetch(self, organisation, cursor, limit):
+        watermark = timezone.now() - timedelta(seconds=SHIP_WATERMARK_SECONDS)
+        return self._merged(
+            [
+                queryset.filter(timestamp__lt=watermark)
+                for queryset in self._after(organisation, cursor)
+            ],
+            limit,
+        )
+
+    def fetch_range(self, organisation, ts_from, ts_to, limit=None):
+        return self._merged(
+            [
+                queryset.filter(timestamp__gte=ts_from, timestamp__lte=ts_to)
+                for queryset in (
+                    self._fetches(organisation),
+                    self._per_secret(organisation),
+                )
+            ],
+            limit,
+        )
+
+    def count_before(self, organisation, cursor, ts_floor):
+        return sum(
+            queryset.filter(timestamp__lt=ts_floor).count()
+            for queryset in self._after(organisation, cursor)
+        )
+
+    def oldest_pending_timestamp(self, organisation, cursor):
+        oldest = [
+            queryset.order_by("timestamp", "id")
+            .values_list("timestamp", flat=True)
+            .first()
+            for queryset in self._after(organisation, cursor)
+        ]
+        return min((timestamp for timestamp in oldest if timestamp), default=None)
+
+    def _is_fetch(self, event):
+        return isinstance(event, apps.get_model("api", "SecretReadEvent"))
+
+    def _with_secrets(self, events):
+        from api.utils.secret_read_log import read_sets, set_key
+
+        fetches = [event for event in events if self._is_fetch(event)]
+        sets = read_sets(fetches)
+        for event in fetches:
+            event.secret_ids, event.secret_versions = sets.get(
+                set_key(event), ([], [])
+            )
+        return events
+
     def serialize(self, event, organisation):
+        if self._is_fetch(event):
+            return secret_read_event_to_envelope(event, organisation)
         return secret_event_to_envelope(event, organisation)
 
 
@@ -151,6 +268,7 @@ SOURCES = {
     for source in (
         OrgAuditLogSource(),
         SecretEventLogSource(),
+        SecretReadLogSource(),
     )
 }
 

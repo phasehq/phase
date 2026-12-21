@@ -3,7 +3,11 @@ from django.core.exceptions import ValidationError
 
 from api.models import DynamicSecret, DynamicSecretLeaseEvent
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
-from api.utils.syncing.aws.auth import get_aws_sts_session
+from api.utils.syncing.aws.auth import (
+    ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE,
+    get_aws_sts_session,
+    role_arn_outside_assume_role,
+)
 from api.utils.secrets import get_environment_keys
 
 from api.utils.rest import get_resolver_request_meta
@@ -452,6 +456,8 @@ def create_aws_dynamic_secret_lease(
             "Only one of organisation_member or service_account may be set"
         )
 
+    if role_arn_outside_assume_role(secret.authentication):
+        raise ValidationError(ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE)
     iam_client, _ = get_iam_client(secret)
     created_username = None  # Track if we created a user for cleanup
 

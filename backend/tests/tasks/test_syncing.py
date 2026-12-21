@@ -381,7 +381,7 @@ def _run_job(sync_function, locked=False, env_sync=None, path_now="/", steps=Non
         "api.tasks.syncing.transaction"
     ) as transaction, patch(
         "api.tasks.syncing.get_environment_secrets",
-        side_effect=lambda environment, path: steps.append(("read", path)) or [],
+        side_effect=lambda environment, path, **_: steps.append(("read", path)) or [],
     ):
         objects = mock_get_model.return_value.objects
         objects.filter.return_value.order_by.return_value.first.return_value = MagicMock()

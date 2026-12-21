@@ -1,0 +1,9 @@
+mutation GenerateAwsExternalId($organisationId: ID!) {
+  generateAwsExternalId(organisationId: $organisationId) {
+    externalId {
+      externalId
+      sealedExternalId
+      principalArn
+    }
+  }
+}

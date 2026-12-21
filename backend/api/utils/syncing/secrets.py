@@ -8,7 +8,7 @@ from django.apps import apps
 from api.utils.secrets import decrypt_secret_value
 
 
-def get_environment_secrets(environment, path):
+def get_environment_secrets(environment, path, include_type=False):
     """
     Decrypts and resolves secrets in the given environment, at the given path.
     A list of (key, value, comment) tuples is returned.
@@ -18,7 +18,8 @@ def get_environment_secrets(environment, path):
         path (str): The path string
 
     Returns:
-        List[Tuple[str, str, str]]: A list of tuples containing all secrets' keys, values and comments
+        List[Tuple[str, str, str]]: A list of tuples containing all secrets' keys, values and comments,
+        and their types as a fourth item with include_type
     """
 
     Secret = apps.get_model("api", "Secret")
@@ -65,6 +66,8 @@ def get_environment_secrets(environment, path):
             else ""
         )
 
-        kv_pairs.append((key, value, comment))
+        kv_pairs.append(
+            (key, value, comment, secret.type) if include_type else (key, value, comment)
+        )
 
     return kv_pairs
