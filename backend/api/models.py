@@ -1225,6 +1225,7 @@ class RotatingSecret(models.Model):
     def delete(self, *args, **kwargs):
         from ee.integrations.secrets.rotation.engine import (
             cancel_rotation_jobs,
+            drops_all_at_once,
             queue_teardown,
             revoke_credential,
         )
@@ -1234,15 +1235,16 @@ class RotatingSecret(models.Model):
         self.save()
 
         cancel_rotation_jobs(self)
-        for cred in self.credentials.filter(
-            status__in=[
-                RotatingSecretCredential.PENDING,
-                RotatingSecretCredential.ACTIVE,
-                RotatingSecretCredential.EXPIRING,
-                RotatingSecretCredential.REVOKING,
-            ]
-        ):
-            revoke_credential(cred.id, immediate=True)
+        if not drops_all_at_once(self):
+            for cred in self.credentials.filter(
+                status__in=[
+                    RotatingSecretCredential.PENDING,
+                    RotatingSecretCredential.ACTIVE,
+                    RotatingSecretCredential.EXPIRING,
+                    RotatingSecretCredential.REVOKING,
+                ]
+            ):
+                revoke_credential(cred.id, immediate=True)
 
         queue_teardown(self)
 

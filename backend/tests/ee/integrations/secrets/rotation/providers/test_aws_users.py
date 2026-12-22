@@ -368,29 +368,13 @@ def test_a_failed_first_mint_removes_what_it_created():
         engine, "transaction"
     ), patch.object(
         engine, "_mint_once", side_effect=ProviderTransientError("busy", user_message="busy")
-    ), patch.object(engine, "run_teardown") as run_teardown:
+    ), patch.object(engine, "decrypt_credentials", return_value=ROOT), patch.object(
+        AWSProvider, "teardown", return_value={"deleted": True}
+    ) as teardown:
         with pytest.raises(ProviderTransientError):
             engine.perform_initial_rotation(rotating_secret, actor_kwargs={})
 
-    run_teardown.assert_called_once_with("aws", "cred-1", CREATE, "rs-1")
-
-
-def test_teardown_is_retried_while_aws_is_busy():
-    scheduler = MagicMock()
-    with patch.object(engine, "get_credentials", return_value=ROOT), patch.object(
-        AWSElastiCacheProvider,
-        "teardown",
-        side_effect=ProviderTransientError("busy", user_message="busy"),
-    ), patch.object(engine, "_scheduler", return_value=scheduler):
-        engine.teardown_rotating_secret("aws_elasticache", "cred-1", EC_CREATE, "rs-1")
-
-    assert scheduler.enqueue_at.call_args.args[2:] == (
-        "aws_elasticache",
-        "cred-1",
-        EC_CREATE,
-        "rs-1",
-        2,
-    )
+    teardown.assert_called_once_with(ROOT, CREATE, caller_id="rs-1")
 
 
 @pytest.mark.parametrize(

@@ -670,7 +670,7 @@ class TestRevokeRotatingSecretCredentials:
             }
         )
         unrevoked = credential_model.objects.filter.return_value
-        unrevoked.values_list.return_value = ["cred-1", "cred-2"]
+        unrevoked.exclude.return_value.values_list.return_value = ["cred-1", "cred-2"]
         unrevoked.count.return_value = remaining
 
         with _models(

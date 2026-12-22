@@ -16,7 +16,7 @@ from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric
 from api.utils.organisation_deletion import organisation_is_locked
 from api.utils.resource_deletion import environment_is_locked
 from api.utils.secrets import get_environment_keys
-from api.utils.syncing.auth import get_credentials
+from api.utils.syncing.auth import decrypt_credentials, get_credentials
 
 from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
@@ -27,7 +27,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.providers.sanitize import sanitize
 
 from .providers import get_provider
-from .utils import check_account, untracked_credentials
+from .utils import check_account, target_in_use, untracked_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -599,12 +599,7 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
         except Exception:
             # The rotating secret is rolled back, so nothing else would remove
             # a user this attempt created.
-            run_teardown(
-                rotating_secret.provider,
-                rotating_secret.authentication_id,
-                rotating_secret.config,
-                rotating_secret.id,
-            )
+            run_teardown(**teardown_args(rotating_secret))
             raise
         if cred.status == RotatingSecretCredential.PENDING:
             _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL)
@@ -868,6 +863,10 @@ def _revoke_credential(
         )
         _mark_revoke_unknown_failure(cred, e, actor_kwargs=actor_kwargs)
         raise
+
+    # The teardown drops them. By now the user may be another one's to rotate.
+    if rs.deleted_at and provider_cls.uses_live_values:
+        return
 
     try:
         if not _is_settled(rs):
@@ -1253,65 +1252,166 @@ def reschedule(rotating_secret, *, trigger_syncs: bool = True):
     _schedule_next_rotation(rotating_secret, delay=delay, trigger_syncs=trigger_syncs)
 
 
-TEARDOWN_BACKOFF_SECONDS = (60, 300, 900, 1800, 3600)
+# Every minute while a slow provider applies an earlier change, then as long as
+# a revoke is retried.
+TEARDOWN_BACKOFF_SECONDS = (60,) * 10 + REVOKE_BACKOFF_SECONDS[1:]
 
 
-def run_teardown(provider_id, authentication_id, config, caller_id) -> Optional[ProviderError]:
+def drops_all_at_once(rotating_secret) -> bool:
+    """Whether a rotating secret's teardown drops its credentials, all in one
+    change, so that they aren't revoked one by one."""
+    try:
+        return get_provider(rotating_secret.provider).uses_live_values
+    except ProviderError:
+        return False
+
+
+def _unrevoked(rotating_secret_id):
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    return RotatingSecretCredential.objects.filter(
+        rotating_secret_id=rotating_secret_id,
+        status__in=[
+            RotatingSecretCredential.PENDING,
+            RotatingSecretCredential.ACTIVE,
+            RotatingSecretCredential.EXPIRING,
+            RotatingSecretCredential.REVOKING,
+            RotatingSecretCredential.REVOKE_FAILED,
+        ],
+        revoked_at__isnull=True,
+    ).select_related("rotating_secret")
+
+
+def teardown_args(rotating_secret) -> dict:
+    """What a teardown works with. Its rows, and the service credentials, may
+    be gone by the time it runs."""
+    authentication = rotating_secret.authentication
+    live = (
+        _unrevoked(rotating_secret.id).first()
+        if drops_all_at_once(rotating_secret)
+        else None
+    )
+    return {
+        "provider_id": rotating_secret.provider,
+        "authentication": (
+            (authentication.provider, authentication.credentials)
+            if authentication
+            else None
+        ),
+        "config": rotating_secret.config or {},
+        "caller_id": str(rotating_secret.id),
+        "organisation_id": str(rotating_secret.environment.app.organisation_id),
+        "live_credential_id": live.provider_credential_id if live else None,
+    }
+
+
+def run_teardown(
+    *,
+    provider_id,
+    authentication,
+    config,
+    caller_id,
+    organisation_id,
+    live_credential_id,
+) -> Optional[ProviderError]:
     """Remove what the provider set up for a rotating secret, such as a user
-    Phase created. Returns the error when it may work on a retry."""
+    Phase created. Otherwise, with one of its live credentials, drop all of
+    them. Returns the error when it may work on a retry."""
     try:
         provider_cls = get_provider(provider_id)
     except ProviderError:
         return None
-    if not provider_cls.has_teardown():
+    if not provider_cls.has_teardown() and not live_credential_id:
         return None
+    root_creds, summary = {}, None
     try:
-        summary = provider_cls.teardown(
-            get_credentials(authentication_id) if authentication_id else {},
-            config or {},
-            caller_id=str(caller_id),
-        )
+        if authentication:
+            root_creds = decrypt_credentials(*authentication)
+        summary = provider_cls.teardown(root_creds, config, caller_id=caller_id)
     except ProviderError as e:
         logger.warning(
-            "Teardown failed for rotating secret %s: %s",
+            "Teardown failed for rotating secret %s: %s", caller_id, e.user_message
+        )
+        if e.retryable:
+            return e
+    except Exception:
+        logger.exception("Teardown failed for rotating secret %s", caller_id)
+    if summary:
+        logger.info("Teardown for rotating secret %s: %s", caller_id, summary)
+    if not live_credential_id:
+        return None
+
+    try:
+        # The first rotation of another one on this user already dropped them.
+        if not (summary or {}).get("deleted") and not target_in_use(
+            organisation_id, root_creds, provider_id, config, exclude_id=caller_id
+        ):
+            provider_cls.revoke(root_creds, live_credential_id, live_values=[])
+    except ProviderNotFound:
+        pass
+    except ProviderError as e:
+        logger.warning(
+            "Couldn't drop the credentials of rotating secret %s: %s",
             caller_id,
             e.user_message,
         )
-        return e if e.retryable else None
-    except Exception:
-        logger.exception("Teardown failed for rotating secret %s", caller_id)
+        if e.retryable:
+            return e
+        _give_up_dropping(caller_id, e)
         return None
-    if summary:
-        logger.info("Teardown for rotating secret %s: %s", caller_id, summary)
+    except Exception:
+        logger.exception(
+            "Couldn't drop the credentials of rotating secret %s", caller_id
+        )
+        return None
+
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    for cred in _unrevoked(caller_id):
+        cred.status = RotatingSecretCredential.REVOKED
+        cred.revoked_at = timezone.now()
+        cred.save(update_fields=["status", "revoked_at"])
+        record_event(
+            cred.rotating_secret,
+            "revoked",
+            credential=cred,
+            metadata={
+                "provider": provider_id,
+                "provider_credential_id": cred.provider_credential_id,
+            },
+        )
     return None
 
 
+def _give_up_dropping(rotating_secret_id, error: ProviderError) -> None:
+    for cred in _unrevoked(rotating_secret_id):
+        _handle_revoke_failure(cred, error, transient=False, actor_kwargs={})
+
+
 @job(QUEUE_NAME, timeout=120)
-def teardown_rotating_secret(provider_id, authentication_id, config, caller_id, attempt: int = 1):
-    """Runs after the rotating secret's credentials are revoked. Takes what it
-    needs as arguments, as the row may be gone by then."""
-    error = run_teardown(provider_id, authentication_id, config, caller_id)
-    if error and attempt <= len(TEARDOWN_BACKOFF_SECONDS):
-        _scheduler().enqueue_at(
-            timezone.now() + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
-            teardown_rotating_secret,
-            provider_id,
-            authentication_id,
-            config,
-            caller_id,
-            attempt + 1,
-        )
+def teardown_rotating_secret(attempt: int = 1, **args):
+    """Runs once a rotating secret is deleted."""
+    with _picked_up_if_killed(teardown_rotating_secret, attempt=attempt, **args):
+        error = run_teardown(**args)
+        if not error:
+            return
+        if attempt <= len(TEARDOWN_BACKOFF_SECONDS):
+            _scheduler().enqueue_at(
+                timezone.now() + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
+                teardown_rotating_secret,
+                attempt=attempt + 1,
+                **args,
+            )
+        elif args["live_credential_id"]:
+            _give_up_dropping(args["caller_id"], error)
 
 
 def queue_teardown(rotating_secret) -> None:
     try:
-        if not get_provider(rotating_secret.provider).has_teardown():
+        provider_cls = get_provider(rotating_secret.provider)
+        if not provider_cls.has_teardown() and not provider_cls.uses_live_values:
             return
-        teardown_rotating_secret.delay(
-            rotating_secret.provider,
-            str(rotating_secret.authentication_id) if rotating_secret.authentication_id else None,
-            rotating_secret.config or {},
-            str(rotating_secret.id),
-        )
+        args = teardown_args(rotating_secret)
     except Exception:
         logger.exception("Failed to queue teardown for rotating secret %s", rotating_secret.id)
+        return
+    # Not before the deletion is certain.
+    transaction.on_commit(lambda: teardown_rotating_secret.delay(**args), robust=True)

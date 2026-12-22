@@ -34,7 +34,7 @@ from .base import (
     OutputSchemaField,
     ResourceOption,
 )
-from .exceptions import ProviderConfigError, ProviderNotFound, ProviderTransientError
+from .exceptions import ProviderBusyError, ProviderConfigError, ProviderNotFound
 
 _USER_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{0,39}")
 _USER_NAME_RE = re.compile(r"[\w.@-]{1,120}", re.ASCII)
@@ -116,6 +116,15 @@ def _owner(ec, user: dict) -> str | None:
     return next((t.get("Value") for t in tags if t.get("Key") == OWNER_TAG), None)
 
 
+def _still_applying(user_id: str) -> ProviderBusyError:
+    return ProviderBusyError(
+        f"ElastiCache user {user_id} is still applying a change",
+        user_message=(
+            f"ElastiCache is still applying a change to user '{user_id}'. Will retry."
+        ),
+    )
+
+
 def _active_user(ec, user_id: str, timeout: float) -> dict | None:
     """The user once ElastiCache has applied its last change, which it must
     have before the next one."""
@@ -125,13 +134,7 @@ def _active_user(ec, user_id: str, timeout: float) -> dict | None:
         if user is None or user.get("Status") == "active":
             return user
         if time.monotonic() >= deadline:
-            raise ProviderTransientError(
-                f"ElastiCache user {user_id} is {user.get('Status')}",
-                user_message=(
-                    f"ElastiCache is still applying a change to user '{user_id}'. "
-                    "Will retry."
-                ),
-            )
+            raise _still_applying(user_id)
         time.sleep(_POLL_SECONDS)
 
 
@@ -149,12 +152,13 @@ def _join_group(ec, group_id: str, user_id: str) -> bool:
 
 
 def _translate(error: Exception, action: str, subject: str):
+    if error_code(error) in _BUSY:
+        return _still_applying(subject)
     return translate_error(
         error,
         action,
         subject,
         not_found_codes=_NOT_FOUND,
-        transient_codes=_BUSY,
         permissions_hint=_PERMISSIONS_HINT,
     )
 

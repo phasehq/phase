@@ -130,7 +130,6 @@ def _translate_error(
     subject: str = "",
     *,
     not_found_codes: frozenset[str] = frozenset({"NoSuchEntity"}),
-    transient_codes: frozenset[str] = frozenset(),
     permissions_hint: str = "",
 ) -> ProviderError:
     """Map a boto3 error raised during `action` (assume_role, list, mint, revoke or teardown)."""
@@ -142,11 +141,7 @@ def _translate_error(
         message = f"AWS {error.operation_name} failed: {code}"
         raw = {"error_code": code, "operation": error.operation_name}
 
-        if (
-            code in _TRANSIENT_ERROR_CODES
-            or code in transient_codes
-            or (status or 0) >= 500
-        ):
+        if code in _TRANSIENT_ERROR_CODES or (status or 0) >= 500:
             return ProviderTransientError(
                 message,
                 user_message=_with_detail(

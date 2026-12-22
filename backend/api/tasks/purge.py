@@ -143,10 +143,13 @@ def _unrevoked_rotating_credentials(environments):
 
 def revoke_rotating_secret_credentials(environments):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
+    from ee.integrations.secrets.providers.exceptions import ProviderBusyError
     from ee.integrations.secrets.rotation.engine import (
         cancel_rotation_jobs,
+        drops_all_at_once,
         revoke_credential,
         run_teardown,
+        teardown_args,
     )
 
     rotating_secrets = list(
@@ -155,9 +158,22 @@ def revoke_rotating_secret_credentials(environments):
     for rotating_secret in rotating_secrets:
         cancel_rotation_jobs(rotating_secret)
 
+    # Torn down here, not in a job: the root credentials may go with the
+    # organisation.
+    dropped_at_once = [rs for rs in rotating_secrets if drops_all_at_once(rs)]
+    busy = None
+    for rotating_secret in dropped_at_once:
+        error = run_teardown(**teardown_args(rotating_secret))
+        if isinstance(error, ProviderBusyError):
+            busy = error
+
     unrevoked = _unrevoked_rotating_credentials(environments)
 
-    for credential_id in list(unrevoked.values_list("id", flat=True)):
+    for credential_id in list(
+        unrevoked.exclude(rotating_secret__in=dropped_at_once).values_list(
+            "id", flat=True
+        )
+    ):
         try:
             revoke_credential(credential_id, immediate=True)
         except Exception:
@@ -166,19 +182,17 @@ def revoke_rotating_secret_credentials(environments):
             )
 
     remaining = unrevoked.count()
+    if remaining and busy:
+        # Not blocked: the next sweep can drop them.
+        raise busy
     if remaining:
         raise PurgeBlockedError(
             f"could not revoke {remaining} rotating secret credential(s)"
         )
 
-    # Here, not in a job: the root credentials may go with the organisation.
     for rotating_secret in rotating_secrets:
-        run_teardown(
-            rotating_secret.provider,
-            rotating_secret.authentication_id,
-            rotating_secret.config,
-            rotating_secret.id,
-        )
+        if rotating_secret not in dropped_at_once:
+            run_teardown(**teardown_args(rotating_secret))
 
 
 def lock_secrets(environments):

@@ -20,14 +20,25 @@ from ee.integrations.secrets.rotation import engine
 class _Credentials(list):
     """The queryset calls the engine makes, over a list."""
 
-    def filter(self, status=None, status__in=None, created_at__lt=None):
+    def filter(
+        self,
+        status=None,
+        status__in=None,
+        created_at__lt=None,
+        revoked_at__isnull=None,
+        rotating_secret_id=None,
+    ):
         return _Credentials(
             c
             for c in self
             if (status is None or c.status == status)
             and (status__in is None or c.status in status__in)
             and (created_at__lt is None or c.created_at < created_at__lt)
+            and (revoked_at__isnull is None or (c.revoked_at is None) == revoked_at__isnull)
         )
+
+    def select_related(self, *fields):
+        return self
 
     def exclude(self, id=None):
         return _Credentials(c for c in self if c.id != id)
@@ -64,6 +75,7 @@ class _Slow:
             credentials=self.credentials,
             rotation_interval=timedelta(days=30),
             revocation_delay=timedelta(minutes=1),
+            deleted_at=None,
         )
         self.provider = MagicMock(
             applies_slowly=True, uses_live_values=True, max_live_credentials=2
@@ -72,7 +84,9 @@ class _Slow:
         self.provider.is_settled.side_effect = lambda *args: self.settled
         self.provider.mint.side_effect = self._mint
         self.provider.revoke.side_effect = self._change
+        self.provider.teardown.return_value = None
         self.check_account = MagicMock()
+        self.target_in_use = MagicMock(return_value=False)
 
     def _change(self, *args, **kwargs):
         self.settled = False
@@ -125,6 +139,7 @@ def slow(monkeypatch):
     credentials.objects.select_for_update.return_value.select_related.return_value.get.side_effect = (
         lambda id: next(c for c in slow.credentials if c.id == id)
     )
+    credentials.objects.filter = slow.credentials.filter
     models = {"RotatingSecret": secrets, "RotatingSecretCredential": credentials}
 
     monkeypatch.setattr(engine.apps, "get_model", lambda app, name: models[name])
@@ -133,7 +148,9 @@ def slow(monkeypatch):
     monkeypatch.setattr(engine, "environment_is_locked", lambda id: False)
     monkeypatch.setattr(engine, "get_provider", lambda id: slow.provider)
     monkeypatch.setattr(engine, "get_credentials", lambda id: {})
+    monkeypatch.setattr(engine, "decrypt_credentials", lambda provider, credentials: {})
     monkeypatch.setattr(engine, "check_account", slow.check_account)
+    monkeypatch.setattr(engine, "target_in_use", slow.target_in_use)
     monkeypatch.setattr(engine, "get_environment_keys", lambda id: ("public", "private"))
     monkeypatch.setattr(engine, "encrypt_values_for_env", lambda values, env: values)
     monkeypatch.setattr(engine, "decrypt_asymmetric", lambda value, *keys: value)
@@ -210,6 +227,46 @@ def test_a_revoke_keeps_a_credential_that_is_being_applied(slow):
     live_values = slow.provider.revoke.call_args.kwargs["live_values"]
     assert {"password": "next"} in live_values
     assert {"password": "old"} not in live_values
+
+
+def test_deletion_drops_every_credential_in_one_change(slow):
+    active, expiring = slow.add("active"), slow.add("expiring")
+
+    assert engine.run_teardown(**engine.teardown_args(slow.rs)) is None
+
+    slow.provider.revoke.assert_called_once_with(
+        {}, active.provider_credential_id, live_values=[]
+    )
+    assert (active.status, expiring.status) == ("revoked", "revoked")
+    assert slow.events == ["revoked", "revoked"]
+
+
+def test_deletion_leaves_a_user_that_another_rotating_secret_took_over(slow):
+    credential = slow.add("active")
+    slow.target_in_use.return_value = True
+
+    engine.run_teardown(**engine.teardown_args(slow.rs))
+    slow.rs.deleted_at = timezone.now()
+    engine.revoke_credential(slow.add("expiring").id)
+
+    slow.provider.revoke.assert_not_called()
+    assert credential.status == "revoked"
+
+
+def test_deletion_waits_for_an_earlier_change(slow):
+    credential = slow.add("active")
+    slow.provider.revoke.side_effect = ProviderTransientError("busy", user_message="busy")
+    args = engine.teardown_args(slow.rs)
+    last = len(engine.TEARDOWN_BACKOFF_SECONDS) + 1
+
+    engine.teardown_rotating_secret(**args)
+    retry = slow.scheduler.enqueue_at.call_args
+    assert retry.args[1] == engine.teardown_rotating_secret
+    assert retry.kwargs == {"attempt": 2, **args}
+    assert credential.status == "active"
+
+    engine.teardown_rotating_secret(attempt=last, **args)
+    assert (credential.status, slow.events) == ("revoke_failed", ["revoke_failed"])
 
 
 def test_rotate_now_waits_its_turn_then_drops_every_other_credential_at_once(slow):
