@@ -337,3 +337,41 @@ class TestAwsIamAuth(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("authentication", json.loads(response.content))
+
+    @patch("api.views.identities.aws.iam.resolve_service_account")
+    @patch("django.utils.timezone.now")
+    @patch("requests.request")
+    @patch("api.views.identities.aws.iam.mint_service_account_token")
+    def test_identities_sharing_an_endpoint(
+        self, mock_mint, mock_requests, mock_now, mock_resolve
+    ):
+        """The identity trusting the ARN is used, within its own signature limit."""
+        id1, id2 = MagicMock(), MagicMock()
+        for identity in (id1, id2):
+            identity.config = {
+                "signatureTtlSeconds": 300,
+                "stsEndpoint": "https://sts.ap-south-1.amazonaws.com",
+            }
+            identity.default_ttl_seconds = 3600
+            identity.max_ttl_seconds = 86400
+        id1.get_trusted_list.return_value = ["arn:aws:iam::111111111111:user/*"]
+        id2.get_trusted_list.return_value = ["arn:aws:iam::123456789012:user/test-*"]
+
+        mock_sa = MagicMock()
+        mock_sa.server_wrapped_keyring = "keyring"
+        mock_sa.identities.filter.return_value = [id1, id2]
+        mock_resolve.return_value = mock_sa
+        mock_now.return_value = datetime(2025, 8, 27, 8, 7, 30, tzinfo=timezone.utc)
+        mock_requests.return_value = MagicMock(
+            status_code=200, text=self.valid_aws_response
+        )
+        mock_mint.return_value = {"token": "success"}
+
+        response = aws_iam_auth(self.make_request(self.valid_payload))
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(mock_mint.call_args.args[1], id2)
+
+        # The request is 11 seconds old: too old for id2 now, though not for id1
+        id2.config["signatureTtlSeconds"] = 10
+        response = aws_iam_auth(self.make_request(self.valid_payload))
+        self.assertEqual(response.status_code, 403)

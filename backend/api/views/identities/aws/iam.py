@@ -95,28 +95,29 @@ def aws_iam_auth(request):
             {"error": "No AWS IAM identity attached to this account"}, status=404
         )
 
-    identity = identities[0]
     req_host = get_normalized_host(url)
 
     if len(identities) > 1:
-        # Find the first candidate where the endpoint matches the request host
+        # Keep the candidates whose endpoint matches the request host
         # Defaults to identities[0] if no match is found
-        identity = next(
-            (
-                candidate
-                for candidate in identities
-                if get_normalized_host(candidate.config.get("stsEndpoint")) == req_host
-            ),
-            identities[0],
-        )
+        identities = [
+            candidate
+            for candidate in identities
+            if get_normalized_host(candidate.config.get("stsEndpoint")) == req_host
+        ] or identities[:1]
 
-    try:
-        max_skew = int(identity.config.get("signatureTtlSeconds", 60))
-    except Exception:
-        max_skew = 60
-    now = timezone.now()
-    if abs((now - dt).total_seconds()) > max_skew:
+    age = abs((timezone.now() - dt).total_seconds())
+
+    def is_fresh(candidate):
+        try:
+            return age <= int(candidate.config.get("signatureTtlSeconds", 60))
+        except Exception:
+            return age <= 60
+
+    identities = [candidate for candidate in identities if is_fresh(candidate)]
+    if not identities:
         return JsonResponse({"error": "Signature expired"}, status=401)
+    identity = identities[0]
 
     # Enforce that the signed request targets the identity's configured STS endpoint
     try:
@@ -187,6 +188,16 @@ def aws_iam_auth(request):
 
     if arn is None:
         return JsonResponse({"error": "Unable to parse AWS identity"}, status=500)
+
+    # Identities can share an STS endpoint, so prefer one that trusts this ARN
+    identity = next(
+        (
+            candidate
+            for candidate in identities
+            if any(fnmatch.fnmatch(arn, p) for p in candidate.get_trusted_list())
+        ),
+        identity,
+    )
 
     # Trust check
     trusted = identity.get_trusted_list()
