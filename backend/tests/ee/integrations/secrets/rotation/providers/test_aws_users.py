@@ -51,8 +51,8 @@ def iam():
         "AccessKey": {"UserName": "phase-mailer", "AccessKeyId": "AKIANEW", "SecretAccessKey": "s3cret"}
     }
     with patch.object(aws, "_client", return_value=iam), patch.object(
-        aws, "wait_until_usable", return_value=True
-    ), patch.object(aws, "account_of", return_value=ACCOUNT):
+        aws, "account_of", return_value=ACCOUNT
+    ):
         yield iam
 
 

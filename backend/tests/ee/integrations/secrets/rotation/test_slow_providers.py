@@ -1,5 +1,6 @@
 """Providers that take minutes to apply a change, such as ElastiCache."""
 
+from dataclasses import replace
 from datetime import timedelta
 from itertools import count
 from types import SimpleNamespace
@@ -205,6 +206,42 @@ def test_the_first_credential_is_served_while_it_is_applied(slow):
     slow.settled = True
     slow.rotate()
     assert (first.status, slow.served) == ("active", [first])
+
+
+@pytest.fixture
+def checked(slow):
+    """Like AWS IAM, where a new key takes a few seconds to work."""
+    slow.provider.applies_slowly = slow.provider.uses_live_values = False
+    slow.wait = MagicMock()
+    slow.provider.mint.side_effect = lambda *args, **kwargs: replace(
+        slow._mint(), wait_until_usable=slow.wait
+    )
+    return slow
+
+
+def test_a_scheduled_key_is_saved_before_it_works_and_served_on_the_next_run(checked):
+    old = checked.add("active")
+
+    checked.rotate()
+    new = checked.credentials[-1]
+    checked.wait.assert_not_called()
+    assert (new.status, old.status, checked.served) == ("pending", "active", [])
+
+    checked.rotate()
+    assert (new.status, old.status, checked.served) == ("active", "expiring", [new])
+    assert checked.provider.mint.call_count == 1
+
+
+def test_rotate_now_makes_room_and_serves_a_key_that_works(checked):
+    old, unserved = checked.add("active"), checked.add("pending")
+
+    engine.manual_rotate(checked.rs)
+
+    new = checked.credentials[-1]
+    checked.wait.assert_called_once_with()
+    assert (new.status, checked.served) == ("active", [new])
+    assert (old.status, unserved.status) == ("revoked", "revoked")
+    assert checked.events.index("revoked") < checked.events.index("mint_attempted")
 
 
 def test_credentials_edited_to_another_account_stop_a_rotation_first(slow):

@@ -424,7 +424,13 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
             user_message="Internal error encrypting the new credential.",
         ) from e
 
-    pending = provider_cls.applies_slowly and not manual
+    # Saved before it's known to work, as a killed run would lose it.
+    pending = not manual and (
+        provider_cls.applies_slowly
+        or (result.wait_until_usable is not None and _has_active(rotating_secret))
+    )
+    if result.wait_until_usable and not pending:
+        result.wait_until_usable()
     # Savepoint: outer perform_rotation catches ProviderError + returns,
     # which would commit a phantom ACTIVE cred whose key we've revoked.
     try:
@@ -520,6 +526,7 @@ def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[Pr
     live = list(
         rotating_secret.credentials.filter(
             status__in=[
+                RotatingSecretCredential.PENDING,
                 RotatingSecretCredential.ACTIVE,
                 RotatingSecretCredential.EXPIRING,
                 RotatingSecretCredential.REVOKING,
@@ -673,8 +680,9 @@ def perform_rotation(
                     .order_by("-created_at")
                     .first()
                 )
+                provider_cls = get_provider(rs.provider)
                 if cred:
-                    if not get_provider(rs.provider).finish_mint(
+                    if provider_cls.applies_slowly and not provider_cls.finish_mint(
                         get_credentials(rs.authentication_id), rs.config
                     ):
                         _wait_until_settled(rs)
@@ -686,7 +694,7 @@ def perform_rotation(
                         raise slot_error
                     # Freeing a slot is a change to wait for too.
                     freeing = (
-                        get_provider(rs.provider).applies_slowly
+                        provider_cls.applies_slowly
                         and rs.credentials.filter(
                             status=RotatingSecretCredential.REVOKING
                         ).exists()

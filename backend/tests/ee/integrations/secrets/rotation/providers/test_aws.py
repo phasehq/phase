@@ -88,12 +88,6 @@ def _create_access_key_response(**overrides):
     }
 
 
-@pytest.fixture(autouse=True)
-def new_keys_work_at_once():
-    with patch(f"{_AWS}.wait_until_usable", return_value=True) as wait:
-        yield wait
-
-
 @pytest.fixture
 def aws_clients():
     """Replace the session builder; each service gets its own client mock."""
@@ -318,7 +312,6 @@ def test_mint_creates_an_access_key_for_the_configured_user(aws_clients):
         "user_name": "deploy-bot",
         "user_created": False,
         "status": "Active",
-        "usable_when_published": True,
         "create_date": "2026-10-22T12:00:00+00:00",
     }
 

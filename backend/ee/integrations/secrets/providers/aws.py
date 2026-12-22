@@ -486,8 +486,8 @@ def delete_iam_user(iam, user_name: str) -> None:
     iam.delete_user(UserName=user_name)
 
 
-def wait_until_usable(access_key_id: str, secret_access_key: str, region: str | None, timeout: float) -> bool:
-    """Whether a new access key signs requests yet. IAM can take a few
+def wait_until_usable(access_key_id: str, secret_access_key: str, region: str | None, timeout: float) -> None:
+    """Returns once a new access key signs requests. IAM can take a few
     seconds to accept one."""
     sts = boto3.client(
         "sts",
@@ -500,10 +500,10 @@ def wait_until_usable(access_key_id: str, secret_access_key: str, region: str | 
     while True:
         try:
             sts.get_caller_identity()
-            return True
+            return
         except (ClientError, BotoCoreError):
             if time.monotonic() >= deadline:
-                return False
+                return
             time.sleep(2)
 
 
@@ -742,12 +742,6 @@ class AWSProvider(CredentialProvider):
         access_key_id = access_key["AccessKeyId"]
         key_user_name = access_key.get("UserName") or user_name
         create_date = access_key.get("CreateDate")
-        usable = wait_until_usable(
-            access_key_id,
-            access_key["SecretAccessKey"],
-            root_creds.get("region"),
-            cls.ready_timeout_seconds,
-        )
         return MintResult(
             provider_credential_id=_encode_provider_id(
                 account, key_user_name, access_key_id
@@ -762,13 +756,18 @@ class AWSProvider(CredentialProvider):
                 "user_name": key_user_name,
                 "user_created": bool(created and created["created"]),
                 "status": access_key.get("Status"),
-                "usable_when_published": usable,
                 "create_date": (
                     create_date.isoformat()
                     if hasattr(create_date, "isoformat")
                     else create_date
                 ),
             },
+            wait_until_usable=lambda: wait_until_usable(
+                access_key_id,
+                access_key["SecretAccessKey"],
+                root_creds.get("region"),
+                cls.ready_timeout_seconds,
+            ),
         )
 
     @classmethod

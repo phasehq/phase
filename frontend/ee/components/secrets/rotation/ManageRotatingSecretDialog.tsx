@@ -792,10 +792,10 @@ export const ManageRotatingSecretDialog = forwardRef<
               {applying && rotatingSecret.isActive && (
                 <p className="text-xs text-neutral-500">
                   {applying === 'removing'
-                    ? 'AWS is removing the old credential, which takes a few minutes.'
+                    ? 'AWS is removing the old credential, which can take a few minutes.'
                     : servedCredential
-                      ? 'AWS is applying the new credential, which takes a few minutes. Your secrets switch to it once it works. Until then, the current one keeps working.'
-                      : 'AWS is applying the credential, which takes a few minutes. It may not work until then.'}
+                      ? 'AWS is applying the new credential, which can take a few minutes. Your secrets switch to it once it works. Until then, the current one keeps working.'
+                      : 'AWS is applying the credential, which can take a few minutes. It may not work until then.'}
                 </p>
               )}
               {rotatingSecret.lastFailureReason && (

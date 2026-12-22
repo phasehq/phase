@@ -8,6 +8,7 @@ lease id).
 """
 
 import abc
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, ClassVar
@@ -95,6 +96,9 @@ class MintResult:
     provider_credential_id: str
     values: dict[str, str]
     metadata: dict[str, Any] = field(default_factory=dict)
+    # For a credential the provider takes a few seconds to accept. Returns
+    # once it does, or after a timeout.
+    wait_until_usable: Callable[[], None] | None = None
 
 
 class CredentialProvider(abc.ABC):
