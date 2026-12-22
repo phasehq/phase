@@ -1,0 +1,34 @@
+mutation CreateNewNetlifySync(
+  $envId: ID!
+  $path: String!
+  $credentialId: ID!
+  $siteId: String!
+  $context: String!
+  $branch: String
+  $secret: Boolean
+) {
+  createNetlifySync(
+    envId: $envId
+    path: $path
+    credentialId: $credentialId
+    siteId: $siteId
+    context: $context
+    branch: $branch
+    secret: $secret
+  ) {
+    sync {
+      id
+      environment {
+        id
+        name
+        envType
+      }
+      serviceInfo {
+        name
+      }
+      isActive
+      lastSync
+      createdAt
+    }
+  }
+}

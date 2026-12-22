@@ -337,3 +337,57 @@ class TestAwsIamAuth(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("authentication", json.loads(response.content))
+
+    @patch("api.views.identities.aws.iam.resolve_service_account")
+    @patch("django.utils.timezone.now")
+    @patch("requests.request")
+    @patch("api.views.identities.aws.iam.mint_service_account_token")
+    def test_identities_sharing_an_endpoint(
+        self, mock_mint, mock_requests, mock_now, mock_resolve
+    ):
+        """The identity trusting the ARN is used, on its own endpoint and limit."""
+        sts = "https://sts.ap-south-1.amazonaws.com"
+        caller = "arn:aws:iam::123456789012:user/test-*"
+        other = "arn:aws:iam::111111111111:user/*"
+
+        mock_now.return_value = datetime(2025, 8, 27, 8, 7, 30, tzinfo=timezone.utc)
+        mock_requests.return_value = MagicMock(
+            status_code=200, text=self.valid_aws_response
+        )
+        mock_mint.return_value = {"token": "success"}
+
+        # (trusted, signatureTtlSeconds, stsEndpoint) each; the request is 11s old
+        cases = [
+            ("second trusts", [([other], 60, sts), ([caller], 60, sts)], 200, 1),
+            ("first is stale", [([other], 10, sts), ([caller], 60, sts)], 200, 1),
+            ("trusting is stale", [([other], 60, sts), ([caller], 10, sts)], 401, None),
+            ("reversed", [([caller], 10, sts), ([other], 60, sts)], 401, None),
+            ("wildcard first", [(["*"], 60, sts), ([caller], 60, sts)], 200, 1),
+            (
+                "other scheme",
+                [([other], 60, sts.replace("https", "http")), ([caller], 60, sts)],
+                403,
+                None,
+            ),
+            ("other path", [([other], 60, sts + "/x"), ([caller], 60, sts)], 403, None),
+        ]
+        for label, configs, status, used in cases:
+            with self.subTest(label):
+                identities = []
+                for trusted, signature_ttl, endpoint in configs:
+                    identity = MagicMock(default_ttl_seconds=60, max_ttl_seconds=60)
+                    identity.config = {
+                        "signatureTtlSeconds": signature_ttl,
+                        "stsEndpoint": endpoint,
+                    }
+                    identity.get_trusted_list.return_value = trusted
+                    identities.append(identity)
+                mock_resolve.return_value.identities.filter.return_value = identities
+                mock_mint.reset_mock()
+
+                response = aws_iam_auth(self.make_request(self.valid_payload))
+                self.assertEqual(response.status_code, status)
+                if used is None:
+                    mock_mint.assert_not_called()
+                else:
+                    self.assertIs(mock_mint.call_args.args[1], identities[used])

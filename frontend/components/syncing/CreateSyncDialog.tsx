@@ -21,6 +21,7 @@ import { CreateAzureKeyVaultSync } from './Azure/CreateAzureKeyVaultSync'
 import { CreateGCPSecretManagerSync } from './GCP/CreateGCPSecretManagerSync'
 import { CreateSupabaseSync } from './Supabase/CreateSupabaseSync'
 import { CreateCoolifySync } from './Coolify/CreateCoolifySync'
+import { CreateNetlifySync } from './Netlify/CreateNetlifySync'
 
 export const CreateSyncDialog = (props: {
   appId: string
@@ -72,6 +73,8 @@ export const CreateSyncDialog = (props: {
         return <CreateSupabaseSync appId={props.appId} closeModal={closeModal} />
       case 'coolify':
         return <CreateCoolifySync appId={props.appId} closeModal={closeModal} />
+      case 'netlify':
+        return <CreateNetlifySync appId={props.appId} closeModal={closeModal} />
       case 'azure_key_vault':
         return <CreateAzureKeyVaultSync appId={props.appId} closeModal={closeModal} />
       case 'gcp_secret_manager':

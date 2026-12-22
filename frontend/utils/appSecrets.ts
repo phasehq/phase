@@ -895,6 +895,21 @@ export const selectionExport = (savedRows: (AppSecret | undefined)[], envId: str
   }
 }
 
+/** `send`, called once per tick with every id passed in that tick */
+export const batchPerTick = (send: (ids: string[]) => void) => {
+  let queued: string[] = []
+  return (ids: string[]) => {
+    if (ids.length === 0) return
+    if (queued.length === 0)
+      queueMicrotask(() => {
+        const batch = queued
+        queued = []
+        send(batch)
+      })
+    queued.push(...ids)
+  }
+}
+
 export const folderFullPath = (folder: { name: string; path: string }) =>
   `${folder.path === '/' ? '' : folder.path}/${folder.name}`
 

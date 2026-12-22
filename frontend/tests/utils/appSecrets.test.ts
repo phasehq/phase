@@ -3,6 +3,7 @@ import { AppSecret } from '@/app/[team]/apps/[app]/types'
 import {
   alignServerRows,
   appSecretRowIsEdited,
+  batchPerTick,
   buildAppSecretRows,
   carryRowKeys,
   deployReferenceErrors,
@@ -1129,6 +1130,34 @@ describe('selectionExport', () => {
     const { secrets, readIds } = selectionExport(rows, 'dev')
     expect(secrets.map((s) => s.key)).toEqual(['A', 'B'])
     expect(readIds).toEqual(['d2'])
+  })
+})
+
+describe('batchPerTick', () => {
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+  it('sends the ids of one tick together, in order', async () => {
+    const send = jest.fn()
+    const log = batchPerTick(send)
+    log(['a'])
+    log(['b', 'c'])
+    expect(send).not.toHaveBeenCalled()
+
+    await tick()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith(['a', 'b', 'c'])
+  })
+
+  it('sends each later tick on its own, and nothing for no ids', async () => {
+    const send = jest.fn()
+    const log = batchPerTick(send)
+    log(['a'])
+    await tick()
+    log([])
+    await tick()
+    log(['b'])
+    await tick()
+    expect(send.mock.calls).toEqual([[['a']], [['b']]])
   })
 })
 
