@@ -92,25 +92,56 @@ def validate_provider_config(provider_id: str, config: dict) -> None:
     provider_cls.validate_config(config)
 
 
-def target_in_use(organisation, authentication_id, provider_id: str, config: dict, *, exclude_id=None) -> bool:
-    """Whether another rotating secret rotates the same user with the same
-    root credentials. Both would fight over its keys or passwords."""
+def rotated_account(rotating_secret) -> str | None:
+    """The provider account its credentials were made in."""
+    credential = (
+        rotating_secret.credentials.filter(metadata__has_key="account_id")
+        .order_by("-created_at")
+        .first()
+    )
+    return credential.metadata["account_id"] if credential else None
+
+
+def check_account(rotating_secret, root_creds: dict) -> None:
+    """Refuse credentials for another account than the one its user is in. A
+    user with that name there is someone else's."""
+    expected = rotated_account(rotating_secret)
+    if not expected:
+        return
+    current = get_provider(rotating_secret.provider).account(root_creds)
+    if current != expected:
+        raise ProviderConfigError(
+            f"Rotates a user in account {expected}, root credentials are for {current}",
+            user_message=(
+                f"This rotating secret's user is in account {expected}, but the "
+                f"service credentials are for account {current}. Use credentials "
+                f"for account {expected}."
+            ),
+        )
+
+
+def target_in_use(organisation, root_creds: dict, provider_id: str, config: dict, *, exclude_id=None) -> bool:
+    """Whether another rotating secret rotates the same user. Both would
+    fight over its keys or passwords."""
     RotatingSecret = apps.get_model("api", "RotatingSecret")
-    target = get_provider(provider_id).target(config or {})
+    provider_cls = get_provider(provider_id)
+    target = provider_cls.target(config or {})
     if not target:
         return False
-    others = RotatingSecret.objects.filter(
+    namesakes = []
+    for other in RotatingSecret.objects.filter(
         environment__app__organisation=organisation,
-        authentication_id=authentication_id,
         deleted_at__isnull=True,
-    ).exclude(id=exclude_id)
-    for other in others:
+    ).exclude(id=exclude_id):
         try:
             if get_provider(other.provider).target(other.config or {}) == target:
-                return True
+                namesakes.append(other)
         except ProviderError:
             continue
-    return False
+    if not namesakes:
+        return False
+    account = provider_cls.account(root_creds)
+    return any(rotated_account(other) == account for other in namesakes)
 
 
 def untracked_credentials(

@@ -10,7 +10,10 @@ from django.utils import timezone
 
 from api.models import RotatingSecret, RotatingSecretCredential
 from ee.integrations.secrets.providers.base import MintResult
-from ee.integrations.secrets.providers.exceptions import ProviderTransientError
+from ee.integrations.secrets.providers.exceptions import (
+    ProviderConfigError,
+    ProviderTransientError,
+)
 from ee.integrations.secrets.rotation import engine
 
 
@@ -69,6 +72,7 @@ class _Slow:
         self.provider.is_settled.side_effect = lambda *args: self.settled
         self.provider.mint.side_effect = self._mint
         self.provider.revoke.side_effect = self._change
+        self.check_account = MagicMock()
 
     def _change(self, *args, **kwargs):
         self.settled = False
@@ -129,6 +133,7 @@ def slow(monkeypatch):
     monkeypatch.setattr(engine, "environment_is_locked", lambda id: False)
     monkeypatch.setattr(engine, "get_provider", lambda id: slow.provider)
     monkeypatch.setattr(engine, "get_credentials", lambda id: {})
+    monkeypatch.setattr(engine, "check_account", slow.check_account)
     monkeypatch.setattr(engine, "get_environment_keys", lambda id: ("public", "private"))
     monkeypatch.setattr(engine, "encrypt_values_for_env", lambda values, env: values)
     monkeypatch.setattr(engine, "decrypt_asymmetric", lambda value, *keys: value)
@@ -183,6 +188,16 @@ def test_the_first_credential_is_served_while_it_is_applied(slow):
     slow.settled = True
     slow.rotate()
     assert (first.status, slow.served) == ("active", [first])
+
+
+def test_credentials_edited_to_another_account_stop_a_rotation_first(slow):
+    slow.add("active")
+    slow.check_account.side_effect = ProviderConfigError("other account")
+
+    slow.rotate()
+
+    slow.provider.mint.assert_not_called()
+    assert (slow.rs.health, slow.rs.is_active) == (RotatingSecret.FAILED, False)
 
 
 def test_a_revoke_keeps_a_credential_that_is_being_applied(slow):

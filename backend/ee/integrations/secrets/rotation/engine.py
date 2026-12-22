@@ -27,7 +27,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.providers.sanitize import sanitize
 
 from .providers import get_provider
-from .utils import untracked_credentials
+from .utils import check_account, untracked_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -373,6 +373,7 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         else _live_kwargs(provider_cls, rotating_secret)
     )
     try:
+        check_account(rotating_secret, root_creds)
         result = provider_cls.mint(
             root_creds,
             rotating_secret.config,

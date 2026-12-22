@@ -393,8 +393,7 @@ def other_account(account: str, current: str) -> ProviderConfigError:
         f"Credential belongs to AWS account {account}, root credentials are for {current}",
         user_message=(
             f"This was made in AWS account {account}, but the service credentials are "
-            f"now for account {current}. Switch back to credentials for {account}, "
-            "or remove it in AWS."
+            f"now for account {current}. Switch back to credentials for {account}."
         ),
     )
 
@@ -859,7 +858,15 @@ class AWSProvider(CredentialProvider):
     @classmethod
     def target(cls, config: dict) -> str | None:
         name = config.get("new_user_name" if creating_user(config) else "user_name")
-        return f"iam-user:{name}" if name else None
+        # IAM doesn't tell names apart by case.
+        return f"iam-user:{name.lower()}" if name else None
+
+    @classmethod
+    def account(cls, root_creds: dict) -> str:
+        try:
+            return account_of(root_creds)
+        except (ClientError, BotoCoreError) as e:
+            raise _translate_error(e, "list") from e
 
 
 # Regions with an SES SMTP endpoint.

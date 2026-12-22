@@ -266,11 +266,13 @@ def resolve_rotation_existing_credentials(
             validate_provider_config(provider_id, config or {})
         except ProviderError as e:
             raise GraphQLError(e.user_message)
-        # Creating it reports this.
-        if target_in_use(org, authentication.id, provider_id, config):
-            return []
 
     try:
+        # Creating it reports this.
+        if not rotating_secret_id and target_in_use(
+            org, get_credentials(authentication_id), provider_id, config
+        ):
+            return []
         existing = untracked_credentials(
             org, authentication_id, provider_id, config, caller_id=rotating_secret_id or ""
         )

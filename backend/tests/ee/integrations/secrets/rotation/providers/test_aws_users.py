@@ -25,6 +25,7 @@ from ee.integrations.secrets.rotation.utils import validate_provider_config
 
 ROOT = {"access_key_id": "AKIAROOT", "secret_access_key": "root", "region": "us-east-1"}
 ACCOUNT = "123456789012"
+OTHER_ACCOUNT = "210987654321"
 EXISTING = {"user_mode": "existing", "user_name": "phase-mailer"}
 CREATE = {
     "user_mode": "create",
@@ -393,20 +394,34 @@ def test_teardown_is_retried_while_aws_is_busy():
 
 
 @pytest.mark.parametrize(
-    ("provider", "config", "in_use"),
+    ("provider", "config", "account", "in_use"),
     [
-        ("aws", {"user_mode": "existing", "user_name": "ci"}, True),
-        ("aws_ses_smtp", {"user_mode": "create", "new_user_name": "ci"}, True),
-        ("aws", {"user_mode": "existing", "user_name": "deploy"}, False),
-        ("openai", {"project_id": "p"}, False),
+        ("aws", {"user_mode": "existing", "user_name": "ci"}, ACCOUNT, True),
+        ("aws_ses_smtp", {"user_mode": "create", "new_user_name": "CI"}, ACCOUNT, True),
+        ("aws", {"user_mode": "existing", "user_name": "ci"}, OTHER_ACCOUNT, False),
+        ("aws", {"user_mode": "existing", "user_name": "deploy"}, ACCOUNT, False),
+        ("openai", {"project_id": "p"}, ACCOUNT, False),
     ],
 )
-def test_two_rotating_secrets_cant_share_a_user(provider, config, in_use):
+def test_two_rotating_secrets_cant_share_a_user(provider, config, account, in_use):
     other = SimpleNamespace(provider="aws", config={"user_mode": "existing", "user_name": "ci"})
     model = MagicMock()
     model.objects.filter.return_value.exclude.return_value = [other]
-    with patch.object(utils.apps, "get_model", return_value=model):
-        assert utils.target_in_use("org", "cred-1", provider, config) is in_use
+    with patch.object(utils.apps, "get_model", return_value=model), patch.object(
+        utils, "rotated_account", return_value=ACCOUNT
+    ), patch.object(aws, "account_of", return_value=account):
+        assert utils.target_in_use("org", ROOT, provider, config) is in_use
+
+
+@pytest.mark.parametrize("provider", ["aws", "aws_elasticache"])
+def test_credentials_for_another_account_are_refused(provider):
+    module = aws if provider == "aws" else aws_elasticache
+    with patch.object(utils, "rotated_account", return_value=ACCOUNT), patch.object(
+        module, "account_of", return_value=OTHER_ACCOUNT
+    ):
+        with pytest.raises(ProviderConfigError) as exc:
+            utils.check_account(MagicMock(provider=provider), ROOT)
+    assert f"Use credentials for account {ACCOUNT}" in exc.value.user_message
 
 
 @pytest.mark.parametrize(("status", "settled"), [("modifying", False), ("active", True)])

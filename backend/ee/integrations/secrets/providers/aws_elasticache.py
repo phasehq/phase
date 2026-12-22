@@ -564,3 +564,10 @@ class AWSElastiCacheProvider(CredentialProvider):
     def target(cls, config: dict) -> str | None:
         user_id = config.get("new_user_id" if _creating(config) else "user_id")
         return f"elasticache-user:{config.get('region')}:{user_id}" if user_id else None
+
+    @classmethod
+    def account(cls, root_creds: dict) -> str:
+        try:
+            return account_of(root_creds)
+        except (ClientError, BotoCoreError) as e:
+            raise _translate(e, "list", "") from e

@@ -25,6 +25,7 @@ from api.utils.audit_logging import get_actor_info_from_graphql, log_audit_event
 from api.utils.crypto import decrypt_asymmetric, get_server_keypair
 from api.utils.rest import get_resolver_request_meta
 from api.utils.secrets import create_environment_folder_structure, normalize_path_string
+from api.utils.syncing.auth import get_credentials
 from backend.graphene.queries.syncing import get_readable_credential
 from backend.quotas import can_use_rotating_secrets
 from ee.integrations.secrets.rotation.engine import (
@@ -45,6 +46,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.rotation.providers import ROTATION_PROVIDERS, get_provider
 from ee.integrations.secrets.rotation.utils import (
     assert_sse_enabled,
+    check_account,
     target_in_use,
     validate_key_map,
     validate_provider_config,
@@ -193,10 +195,15 @@ class CreateRotatingSecretMutation(graphene.Mutation):
             raise GraphQLError(
                 "Selected credentials are for a different provider"
             )
-        if target_in_use(org, authentication.id, provider, config):
+        try:
+            in_use = target_in_use(
+                org, get_credentials(authentication.id), provider, config
+            )
+        except ProviderError as e:
+            raise GraphQLError(_message(e))
+        if in_use:
             raise GraphQLError(
-                "Another rotating secret already rotates this user with these "
-                "credentials. Pick another user."
+                "Another rotating secret already rotates this user. Pick another user."
             )
         if take_over:
             # Deleting a user's keys takes the access that listing them does.
@@ -376,11 +383,10 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
                 raise GraphQLError(
                     "Selected credentials are for a different provider"
                 )
-            if target_in_use(org, new_auth.id, rs.provider, rs.config, exclude_id=rs.id):
-                raise GraphQLError(
-                    "Another rotating secret already rotates this user with these "
-                    "credentials."
-                )
+            try:
+                check_account(rs, get_credentials(new_auth.id))
+            except ProviderError as e:
+                raise GraphQLError(_message(e))
             rs.authentication = new_auth
             changed["authentication_id"] = str(new_auth.id)
 

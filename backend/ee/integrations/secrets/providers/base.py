@@ -201,7 +201,13 @@ class CredentialProvider(abc.ABC):
     @classmethod
     def target(cls, config: dict) -> str | None:
         """What this config rotates at the provider, when two rotating
-        secrets can't share it."""
+        secrets can't share it. Unique within an account."""
+        return None
+
+    @classmethod
+    def account(cls, root_creds: dict) -> str | None:
+        """The provider account these credentials are for. A provider that has
+        one also puts it in every credential's metadata, as account_id."""
         return None
 
     @classmethod

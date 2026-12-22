@@ -803,7 +803,9 @@ def _patch_mutations(monkeypatch, credential_provider):
         id="cred-new", provider=credential_provider
     )
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
+    monkeypatch.setattr(mutations, "get_credentials", MagicMock(return_value={}))
     monkeypatch.setattr(mutations, "target_in_use", MagicMock(return_value=False))
+    monkeypatch.setattr(mutations, "check_account", MagicMock())
 
 
 # Both use an interval below the minimum, so accepted credentials stop at that check.
