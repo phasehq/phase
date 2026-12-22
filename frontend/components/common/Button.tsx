@@ -92,7 +92,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       {!isLoading && Icon && iconPosition === 'right' && (
         <Icon className={clsx(sizeStyles[size].icon, 'shrink-0')} />
       )}
-      {isLoading && <Spinner size="xs" />}
+      {isLoading && <Spinner size="xs" inheritColor />}
     </button>
   )
 })

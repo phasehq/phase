@@ -92,7 +92,7 @@ export function SplitButton(buttonProps: ButtonProps) {
         <span className="contents">{!isLoading && arrow === 'left' && arrowIcon}</span>
         {children}
         {!isLoading && arrow === 'right' && arrowIcon}
-        {isLoading && <Spinner size="xs" />}
+        {isLoading && <Spinner size="xs" inheritColor />}
       </button>
       <Menu as="div" className="flex relative">
         {({ open }) => (
