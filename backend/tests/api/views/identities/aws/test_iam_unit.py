@@ -345,33 +345,49 @@ class TestAwsIamAuth(unittest.TestCase):
     def test_identities_sharing_an_endpoint(
         self, mock_mint, mock_requests, mock_now, mock_resolve
     ):
-        """The identity trusting the ARN is used, within its own signature limit."""
-        id1, id2 = MagicMock(), MagicMock()
-        for identity in (id1, id2):
-            identity.config = {
-                "signatureTtlSeconds": 300,
-                "stsEndpoint": "https://sts.ap-south-1.amazonaws.com",
-            }
-            identity.default_ttl_seconds = 3600
-            identity.max_ttl_seconds = 86400
-        id1.get_trusted_list.return_value = ["arn:aws:iam::111111111111:user/*"]
-        id2.get_trusted_list.return_value = ["arn:aws:iam::123456789012:user/test-*"]
+        """The identity trusting the ARN is used, on its own endpoint and limit."""
+        sts = "https://sts.ap-south-1.amazonaws.com"
+        caller = "arn:aws:iam::123456789012:user/test-*"
+        other = "arn:aws:iam::111111111111:user/*"
 
-        mock_sa = MagicMock()
-        mock_sa.server_wrapped_keyring = "keyring"
-        mock_sa.identities.filter.return_value = [id1, id2]
-        mock_resolve.return_value = mock_sa
         mock_now.return_value = datetime(2025, 8, 27, 8, 7, 30, tzinfo=timezone.utc)
         mock_requests.return_value = MagicMock(
             status_code=200, text=self.valid_aws_response
         )
         mock_mint.return_value = {"token": "success"}
 
-        response = aws_iam_auth(self.make_request(self.valid_payload))
-        self.assertEqual(response.status_code, 200)
-        self.assertIs(mock_mint.call_args.args[1], id2)
+        # (trusted, signatureTtlSeconds, stsEndpoint) each; the request is 11s old
+        cases = [
+            ("second trusts", [([other], 60, sts), ([caller], 60, sts)], 200, 1),
+            ("first is stale", [([other], 10, sts), ([caller], 60, sts)], 200, 1),
+            ("trusting is stale", [([other], 60, sts), ([caller], 10, sts)], 401, None),
+            ("reversed", [([caller], 10, sts), ([other], 60, sts)], 401, None),
+            ("wildcard first", [(["*"], 60, sts), ([caller], 60, sts)], 200, 1),
+            (
+                "other scheme",
+                [([other], 60, sts.replace("https", "http")), ([caller], 60, sts)],
+                403,
+                None,
+            ),
+            ("other path", [([other], 60, sts + "/x"), ([caller], 60, sts)], 403, None),
+        ]
+        for label, configs, status, used in cases:
+            with self.subTest(label):
+                identities = []
+                for trusted, signature_ttl, endpoint in configs:
+                    identity = MagicMock(default_ttl_seconds=60, max_ttl_seconds=60)
+                    identity.config = {
+                        "signatureTtlSeconds": signature_ttl,
+                        "stsEndpoint": endpoint,
+                    }
+                    identity.get_trusted_list.return_value = trusted
+                    identities.append(identity)
+                mock_resolve.return_value.identities.filter.return_value = identities
+                mock_mint.reset_mock()
 
-        # The request is 11 seconds old: too old for id2 now, though not for id1
-        id2.config["signatureTtlSeconds"] = 10
-        response = aws_iam_auth(self.make_request(self.valid_payload))
-        self.assertEqual(response.status_code, 403)
+                response = aws_iam_auth(self.make_request(self.valid_payload))
+                self.assertEqual(response.status_code, status)
+                if used is None:
+                    mock_mint.assert_not_called()
+                else:
+                    self.assertIs(mock_mint.call_args.args[1], identities[used])

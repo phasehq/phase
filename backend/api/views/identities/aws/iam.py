@@ -95,29 +95,39 @@ def aws_iam_auth(request):
             {"error": "No AWS IAM identity attached to this account"}, status=404
         )
 
+    identity = identities[0]
     req_host = get_normalized_host(url)
 
     if len(identities) > 1:
-        # Keep the candidates whose endpoint matches the request host
+        # Find the first candidate where the endpoint matches the request host
         # Defaults to identities[0] if no match is found
-        identities = [
-            candidate
-            for candidate in identities
-            if get_normalized_host(candidate.config.get("stsEndpoint")) == req_host
-        ] or identities[:1]
+        identity = next(
+            (
+                candidate
+                for candidate in identities
+                if get_normalized_host(candidate.config.get("stsEndpoint")) == req_host
+            ),
+            identities[0],
+        )
 
+    # Others with the same endpoint may be the one trusting the ARN AWS returns
+    candidates = [
+        candidate
+        for candidate in identities
+        if candidate.config.get("stsEndpoint") == identity.config.get("stsEndpoint")
+    ]
     age = abs((timezone.now() - dt).total_seconds())
 
-    def is_fresh(candidate):
+    def is_stale(candidate):
         try:
-            return age <= int(candidate.config.get("signatureTtlSeconds", 60))
+            return age > int(candidate.config.get("signatureTtlSeconds", 60))
         except Exception:
-            return age <= 60
+            return age > 60
 
-    identities = [candidate for candidate in identities if is_fresh(candidate)]
-    if not identities:
+    candidates.sort(key=is_stale)
+    identity = candidates[0]
+    if is_stale(identity):
         return JsonResponse({"error": "Signature expired"}, status=401)
-    identity = identities[0]
 
     # Enforce that the signed request targets the identity's configured STS endpoint
     try:
@@ -189,15 +199,21 @@ def aws_iam_auth(request):
     if arn is None:
         return JsonResponse({"error": "Unable to parse AWS identity"}, status=500)
 
-    # Identities can share an STS endpoint, so prefer one that trusts this ARN
-    identity = next(
-        (
-            candidate
-            for candidate in identities
-            if any(fnmatch.fnmatch(arn, p) for p in candidate.get_trusted_list())
-        ),
-        identity,
-    )
+    def arn_matches_patterns(value: str, patterns: list[str]) -> bool:
+        for pattern in patterns:
+            if not pattern or pattern == "*":
+                continue
+            if fnmatch.fnmatch(value, pattern):
+                return True
+        return False
+
+    for candidate in candidates:
+        trusted = candidate.get_trusted_list()
+        if "*" not in trusted and arn_matches_patterns(arn, trusted):
+            identity = candidate
+            break
+    if is_stale(identity):
+        return JsonResponse({"error": "Signature expired"}, status=401)
 
     # Trust check
     trusted = identity.get_trusted_list()
@@ -206,14 +222,6 @@ def aws_iam_auth(request):
             {"error": "Invalid trusted principal pattern '*' is not allowed"},
             status=400,
         )
-
-    def arn_matches_patterns(value: str, patterns: list[str]) -> bool:
-        for pattern in patterns:
-            if not pattern or pattern == "*":
-                continue
-            if fnmatch.fnmatch(value, pattern):
-                return True
-        return False
 
     if not arn_matches_patterns(arn, trusted):
         return JsonResponse({"error": "Untrusted principal"}, status=403)
