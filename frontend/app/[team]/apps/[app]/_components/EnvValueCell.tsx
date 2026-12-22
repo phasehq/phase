@@ -306,12 +306,11 @@ const EnvValueCellBase = ({
 
   const handleValueChange = useCallback(
     (next: string) => {
-      if (isSealedAndSaved) return
       setAddedUntouched(false)
       updateValue(rowId, env.id, next)
       if (next.includes('\n')) setExpanded(true)
     },
-    [updateValue, rowId, env.id, isSealedAndSaved]
+    [updateValue, rowId, env.id]
   )
 
   const autocomplete = useSecretReferenceAutocomplete({
@@ -503,7 +502,7 @@ const EnvValueCellBase = ({
               tintFade(stagedForDelete || isNew || valueModified),
               textColor
             )}
-            value={isSealedAndSaved ? '' : value}
+            value={value}
             onChange={(next) => {
               handleValueChange(next)
               autocomplete.handleChange()
@@ -527,11 +526,11 @@ const EnvValueCellBase = ({
               // A new value that starts prefilled (a reference's `${`) is typed on from its end
               if (isNew && value) textareaRef.current?.setSelectionRange(value.length, value.length)
             }}
-            isRevealed={isRevealed}
+            isRevealed={isRevealed && !isSealedAndSaved}
             expanded={expanded}
             readOnly={isRotating}
-            disabled={stagedForDelete || isSealedAndSaved || (!userCanUpdate && !isRotating)}
-            placeholder={isSealedAndSaved ? 'Sealed secret' : undefined}
+            disabled={stagedForDelete || (!userCanUpdate && (isSealedAndSaved || !isRotating))}
+            placeholder={isSealedAndSaved ? 'Sealed' : undefined}
             highlightContent={highlightContent}
           />
           <ReferenceAutocompleteDropdown
