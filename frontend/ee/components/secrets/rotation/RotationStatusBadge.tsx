@@ -69,10 +69,10 @@ export const RotationStatusBadge = ({
   // failure signal, not "paused".
   const normalisedHealth = (health ?? '').toString().toLowerCase()
   const key: keyof typeof STYLES =
-    normalisedHealth === 'failed'
-      ? 'failed'
-      : isApplying && isActive !== false
-        ? 'applying'
+    isApplying && isActive !== false
+      ? 'applying'
+      : normalisedHealth === 'failed'
+        ? 'failed'
         : normalisedHealth === 'degraded'
           ? 'degraded'
           : isActive === false

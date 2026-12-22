@@ -44,10 +44,10 @@ export const DynamicSecretActions = memo(function DynamicSecretActions({
 })
 
 const rotationStatus = (rs: RotatingSecretType, now: number) => {
+  if (rs.isActive && applyingChange(rs)) return { label: 'Rotating in AWS', tone: 'text-blue-500' }
   if (rs.health === ApiRotatingSecretHealthChoices.Failed)
     return { label: 'Rotation failed', tone: 'text-red-500' }
   if (!rs.isActive) return { label: 'Rotation paused', tone: 'text-neutral-500' }
-  if (applyingChange(rs)) return { label: 'Rotating in AWS', tone: 'text-blue-500' }
   if (!rs.nextRotationAt) return null
   const remainingMs = new Date(rs.nextRotationAt).getTime() - now
   const remaining = humanReadableDurationLong(Math.floor(remainingMs / 1000))
