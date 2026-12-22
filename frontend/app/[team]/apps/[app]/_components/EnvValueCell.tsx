@@ -174,8 +174,6 @@ const EnvValueCellBase = ({
   // Rotation owns the value; a brand-new value is always editable by whoever added it
   const userCanUpdate = !isRotating && (canUpdateSecrets || isNew)
   const userCanDelete = !isRotating && (canDeleteSecrets || isNew)
-  // A saved sealed value never reaches the browser, but whoever may update it can type a new one over it
-  const sealedLocked = isSealedAndSaved && !userCanUpdate
   // Tags and comment aren't the engine's: a rotating value takes them like any other
   const userCanAnnotate = canUpdateSecrets || isNew
 
@@ -202,15 +200,9 @@ const EnvValueCellBase = ({
   }
 
   const toggleReveal = () => {
-    // The new value typed over a sealed one: showing it reads nothing saved
-    if (isSealedAndSaved) return setIsRevealed((current) => !current)
+    if (isSealedAndSaved) return
     isRevealed ? setIsRevealed(false) : revealValue()
   }
-
-  // Once a new sealed value is cleared or deployed, the next one starts masked
-  useEffect(() => {
-    if (isSealedAndSaved && value === '') setIsRevealed(false)
-  }, [isSealedAndSaved, value])
 
   // Booleans are always revealed (the switch shows the value)
   useEffect(() => {
@@ -404,8 +396,7 @@ const EnvValueCellBase = ({
   }
 
   const showTypeToggle = !stagedForDelete && userCanUpdate && !isSealedAndSaved
-  // A sealed value shows only what was typed over it, so there is something to reveal only then
-  const canReveal = !isBoolean && (!isSealedAndSaved || value !== '')
+  const canReveal = !isBoolean && !isSealedAndSaved
   const canCopy = !isSealedAndSaved
   const hasHistory = Boolean(serverSecret) && !stagedForDelete
   const hasOverride = Boolean(serverSecret) && !stagedForDelete && !isSealedAndSaved
@@ -421,9 +412,14 @@ const EnvValueCellBase = ({
       logMaskedCopy()
     })
 
-  const revealLabel = `${isRevealed ? 'Mask' : 'Reveal'} ${isSealedAndSaved ? 'new value' : 'value'}`
   const revealButton = (
-    <Button variant="menu" size="sm" tabIndex={-1} onClick={toggleReveal} title={revealLabel}>
+    <Button
+      variant="menu"
+      size="sm"
+      tabIndex={-1}
+      onClick={toggleReveal}
+      title={isRevealed ? 'Mask value' : 'Reveal value'}
+    >
       <span className="flex h-5 items-center">{isRevealed ? <FaEyeSlash /> : <FaEye />}</span>
     </Button>
   )
@@ -530,17 +526,11 @@ const EnvValueCellBase = ({
               // A new value that starts prefilled (a reference's `${`) is typed on from its end
               if (isNew && value) textareaRef.current?.setSelectionRange(value.length, value.length)
             }}
-            isRevealed={isRevealed}
+            isRevealed={isRevealed && !isSealedAndSaved}
             expanded={expanded}
             readOnly={isRotating}
-            disabled={stagedForDelete || sealedLocked || (!userCanUpdate && !isRotating)}
-            placeholder={
-              isSealedAndSaved
-                ? sealedLocked
-                  ? 'Sealed secret'
-                  : 'Sealed · enter a new value to overwrite'
-                : undefined
-            }
+            disabled={stagedForDelete || (!userCanUpdate && (isSealedAndSaved || !isRotating))}
+            placeholder={isSealedAndSaved ? 'Sealed' : undefined}
             highlightContent={highlightContent}
           />
           <ReferenceAutocompleteDropdown
@@ -608,7 +598,7 @@ const EnvValueCellBase = ({
           {canReveal && !menu.place?.railShown && (
             <CellMenuItem
               icon={isRevealed ? FaEyeSlash : FaEye}
-              label={revealLabel}
+              label={isRevealed ? 'Mask value' : 'Reveal value'}
               onClick={toggleReveal}
             />
           )}

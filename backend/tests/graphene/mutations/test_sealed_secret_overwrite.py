@@ -1,8 +1,7 @@
 """Overwriting a saved sealed secret through the GraphQL edit mutation.
 
-The console never receives a saved sealed value, so every edit it sends for a
-sealed secret carries a placeholder (an encrypted empty string). Only an edit
-that sets `overwrite_sealed_value` may replace the stored value.
+The console never receives a saved sealed value, so unless a new one is typed
+over it, an edit carries an encrypted empty string. That must never be stored.
 """
 
 from types import SimpleNamespace
@@ -11,25 +10,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 from graphql import GraphQLError
 
+from api.utils.crypto import encrypt_asymmetric, is_blank_ciphertext, random_key_pair
+
 _M = "backend.graphene.mutations.environment"
 
-
-def _info():
-    info = MagicMock()
-    info.context.user.userId = "user-1"
-    return info
+_ENV_KEY = random_key_pair()[0].hex()
+NEW_VALUE = encrypt_asymmetric("rotated", _ENV_KEY)
+BLANK = encrypt_asymmetric("", _ENV_KEY)
 
 
-def _secret(type="sealed", rotating_secret_id=None):
-    env = SimpleNamespace(
-        id="env-1", app=SimpleNamespace(organisation="org"), save=MagicMock()
-    )
+def _sealed_secret(rotating_secret_id=None):
     return SimpleNamespace(
         id="secret-1",
-        environment=env,
+        environment=MagicMock(id="env-1"),
         path="/",
-        folder=None,
-        type=type,
+        type="sealed",
         rotating_secret_id=rotating_secret_id,
         version=1,
         value="ph:v1:saved",
@@ -39,32 +34,24 @@ def _secret(type="sealed", rotating_secret_id=None):
     )
 
 
-def _data(**fields):
-    data = dict(
+def _edit(secret, value, type="sealed"):
+    """Runs the edit on one secret; returns the audit log mock."""
+    from backend.graphene.mutations.environment import BulkEditSecretMutation
+
+    data = SimpleNamespace(
         id="secret-1",
         path="/",
         key="ph:v1:key",
         key_digest="digest",
-        value="ph:v1:sent",
-        comment="",
+        value=value,
+        comment="ph:v1:note",
         tags=[],
-        type="sealed",
-        overwrite_sealed_value=None,
+        type=type,
     )
-    data.update(fields)
-    return SimpleNamespace(**data)
-
-
-def _edit(secret, data):
-    """Runs the edit on one secret; returns the audit log mock."""
-    from backend.graphene.mutations.environment import BulkEditSecretMutation
-
     with patch(f"{_M}.Secret") as MockSecret, patch(
         f"{_M}.user_has_permission", return_value=True
     ), patch(f"{_M}.user_can_access_environment", return_value=True), patch(
         f"{_M}.SecretTag"
-    ), patch(
-        f"{_M}.create_environment_folder_structure"
     ), patch(
         f"{_M}._sync_rotating_key_map"
     ), patch(
@@ -75,60 +62,48 @@ def _edit(secret, data):
         f"{_M}.log_secret_events_bulk"
     ) as log_events:
         MockSecret.objects.get.return_value = secret
-        BulkEditSecretMutation.mutate(None, _info(), [data])
+        BulkEditSecretMutation.mutate(None, MagicMock(), [data])
     return log_events
 
 
-@pytest.mark.parametrize("flag", [None, False])
-def test_an_edit_without_the_flag_keeps_the_sealed_value(flag):
-    secret = _secret()
+def test_a_new_value_replaces_the_sealed_one_in_one_write():
+    secret = _sealed_secret()
 
-    _edit(secret, _data(overwrite_sealed_value=flag, comment="ph:v1:note"))
+    log_events = _edit(secret, NEW_VALUE)
 
-    assert secret.value == "ph:v1:saved"
-    # The rest of the edit still lands
-    assert secret.comment == "ph:v1:note"
-    assert secret.version == 2
-
-
-def test_an_overwrite_replaces_the_sealed_value_in_one_write():
-    secret = _secret()
-
-    log_events = _edit(secret, _data(overwrite_sealed_value=True))
-
-    assert secret.value == "ph:v1:sent"
-    assert secret.type == "sealed"
-    assert secret.version == 2
+    assert (secret.value, secret.type, secret.version) == (NEW_VALUE, "sealed", 2)
     secret.save.assert_called_once_with(trigger_sync=False)
     # One environment save: its syncs run once, not for a delete and a create
     secret.environment.save.assert_called_once()
     assert log_events.call_args.args[0] == [secret]
 
 
-def test_an_overwrite_cannot_unseal():
-    secret = _secret()
+def test_an_edit_with_no_new_value_keeps_the_sealed_one():
+    secret = _sealed_secret()
+
+    _edit(secret, BLANK)
+
+    # The rest of the edit still lands
+    assert (secret.value, secret.comment) == ("ph:v1:saved", "ph:v1:note")
+
+
+def test_a_new_value_cannot_unseal():
+    secret = _sealed_secret()
 
     with pytest.raises(GraphQLError, match="cannot be unsealed"):
-        _edit(secret, _data(overwrite_sealed_value=True, type="secret"))
+        _edit(secret, NEW_VALUE, type="secret")
 
-    assert secret.value == "ph:v1:saved"
     secret.save.assert_not_called()
 
 
 def test_a_rotating_sealed_value_stays_with_its_rotation():
-    secret = _secret(rotating_secret_id="rotation-1")
+    secret = _sealed_secret(rotating_secret_id="rotation-1")
 
-    _edit(secret, _data(overwrite_sealed_value=True))
+    _edit(secret, NEW_VALUE)
 
     assert secret.value == "ph:v1:saved"
 
 
-@pytest.mark.parametrize("flag", [None, True])
-def test_a_secret_sealed_by_this_edit_takes_the_value_sent(flag):
-    # Not sealed yet, so the client still holds its value
-    secret = _secret(type="secret")
-
-    _edit(secret, _data(overwrite_sealed_value=flag))
-
-    assert secret.value == "ph:v1:sent"
-    assert secret.type == "sealed"
+@pytest.mark.parametrize("plaintext, blank", [("", True), (" ", False), ("a", False)])
+def test_only_an_empty_string_makes_a_blank_ciphertext(plaintext, blank):
+    assert is_blank_ciphertext(encrypt_asymmetric(plaintext, _ENV_KEY)) is blank

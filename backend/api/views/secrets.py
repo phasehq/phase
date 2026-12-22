@@ -497,7 +497,6 @@ class E2EESecretsView(APIView):
                             {"error": "A key was supplied without a digest"}, status=400
                         )
 
-                # REST callers read sealed values in full, so a value sent here replaces a sealed one too
                 if "value" not in secret:
                     secret["value"] = secret_obj.value
 
@@ -1138,7 +1137,6 @@ class PublicSecretsView(APIView):
                     secret["key"] = secret_obj.key
                     secret["keyDigest"] = secret_obj.key_digest
 
-                # REST callers read sealed values in full, so a value sent here replaces a sealed one too
                 if "value" in secret:
                     secret["value"] = encrypt_asymmetric(secret["value"], env_pubkey)
                 else:

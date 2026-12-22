@@ -368,7 +368,6 @@ from .graphene.types import (
     RoleType,
     SecretEventType,
     attach_keys_when_read,
-    mark_sealed_value_changes,
     SecretFolderType,
     SecretPathCountType,
     SecretTagType,
@@ -1187,7 +1186,6 @@ class Query(graphene.ObjectType):
             .order_by("-timestamp")
         )
         attach_keys_when_read(events)
-        mark_sealed_value_changes(events)
 
         return events
 

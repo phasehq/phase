@@ -144,7 +144,6 @@ import {
   mergeAppSecretsUpdate,
   mergeImportedRows,
   moveAppSecretRows,
-  overwritesSealedValue,
   parentPath,
   readBackDeploy,
   repeatedKeyToFix,
@@ -1942,13 +1941,7 @@ export const AppSecrets = ({
         }
 
         if (isNewSecret) secretsToCreate.push(secretInput)
-        else
-          secretsToUpdate.push({
-            ...secretInput,
-            id,
-            // Sent only when set, so a server that predates it still takes every other edit
-            ...(overwritesSealedValue(serverSecret, value) ? { overwriteSealedValue: true } : {}),
-          })
+        else secretsToUpdate.push({ ...secretInput, id })
       })
     )
 
@@ -2049,7 +2042,7 @@ export const AppSecrets = ({
       return false
     }
 
-    // A saved sealed value can't be seen, so an empty one would deploy unnoticed
+    // A saved sealed value can't be seen, so an empty one would go unnoticed
     const savedById = new Map(flattenAppSecrets(serverAppSecrets).map((saved) => [saved.id, saved]))
     const blankSealed = flattenAppSecrets(clientAppSecrets).filter(
       (secret) =>

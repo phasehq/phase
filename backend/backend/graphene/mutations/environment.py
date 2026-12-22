@@ -15,6 +15,7 @@ from api.utils.access.permissions import (
 )
 from api.utils.access.roles import OWNER_ROLE_KEY
 from api.utils.audit_logging import log_secret_event, log_secret_events_bulk, log_audit_event, get_actor_info_from_graphql, get_member_display_name
+from api.utils.crypto import is_blank_ciphertext
 from api.utils.secret_read_log import log_secret_read
 from api.utils.resource_deletion import (
     NAME_PENDING_DELETION,
@@ -130,13 +131,6 @@ class SecretInput(graphene.InputObjectType):
     tags = graphene.List(graphene.String)
     comment = graphene.String()
     type = graphene.String(required=False)
-    overwrite_sealed_value = graphene.Boolean(
-        required=False,
-        description=(
-            "Replace a saved sealed secret's value with `value`. "
-            "Without it, `value` is ignored for sealed secrets."
-        ),
-    )
 
 
 class PersonalSecretInput(graphene.InputObjectType):
@@ -1439,8 +1433,8 @@ class BulkEditSecretMutation(graphene.Mutation):
                     "comment": secret_data.comment,
                 }
 
-                # Clients never see a saved sealed value, so only an explicit overwrite replaces it
-                if secret.type == "sealed" and not secret_data.overwrite_sealed_value:
+                # The console can't see a saved sealed value, so it sends a blank unless a new one was typed
+                if secret.type == "sealed" and is_blank_ciphertext(secret_data.value):
                     secret_obj_data["value"] = secret.value
 
                 # Rotating-owned rows: engine owns value/path; key can be renamed

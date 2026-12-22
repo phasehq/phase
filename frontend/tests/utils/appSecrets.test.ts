@@ -16,7 +16,6 @@ import {
   mergeAppSecretsUpdate,
   mergeImportedRows,
   moveAppSecretRows,
-  overwritesSealedValue,
   readBackDeploy,
   referenceKeysOf,
   repeatedKeyToFix,
@@ -539,24 +538,6 @@ describe("a key's tags and comments, one set per env", () => {
     const differ = row('K', { dev: noted('1', 'Rotate monthly'), prod: noted('2', '') })
     expect(sharedComment(differ)).toBe('')
     expect(sharedComment(row('K', {}))).toBe('')
-  })
-})
-
-describe('overwritesSealedValue', () => {
-  const sealed = secret('s1', 'TOKEN', '', { type: ApiSecretTypeChoices.Sealed })
-
-  it('replaces a saved sealed value with one typed over it', () => {
-    expect(overwritesSealedValue(sealed, 'rotated')).toBe(true)
-  })
-
-  it('keeps the saved sealed value when nothing was typed over it', () => {
-    // Edits to its key, comment, tags or folder still send the empty value held in its place
-    expect(overwritesSealedValue(sealed, '')).toBe(false)
-  })
-
-  it('leaves values that are not sealed yet to a normal update', () => {
-    expect(overwritesSealedValue(secret('s1', 'TOKEN', 'old'), 'new')).toBe(false)
-    expect(overwritesSealedValue(undefined, 'new')).toBe(false)
   })
 })
 

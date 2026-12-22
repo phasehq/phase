@@ -23,7 +23,6 @@ const sealedWrite = (fields: Partial<SecretEventType> = {}) =>
     tags: [],
     comment: '',
     eventType: ApiSecretEventEventTypeChoices.U,
-    sealedValueChanged: false,
     ...fields,
   }) as SecretEventType
 
@@ -56,15 +55,20 @@ describe('SecretPropertyDiffs', () => {
     )
 
   it('lists an overwritten sealed value without showing it', async () => {
-    await renderChange(sealedWrite({ id: 'e1', sealedValueChanged: true }))
+    await renderChange(sealedWrite({ id: 'e1' }))
 
     expect(container.textContent).toBe('VALUE:Changed (sealed)')
   })
 
-  it('lists no value change for an edit that kept the sealed value', async () => {
-    await renderChange(sealedWrite({ id: 'e1', comment: 'rotated monthly' }))
+  it.each([
+    ['KEY:', { key: 'TOKEN_V2' }],
+    ['COMMENT:', { comment: 'rotated monthly' }],
+    ['PATH:', { path: '/workers' }],
+    ['TAGS:', { tags: [{ id: 't1', name: 'infra', color: '#fff' }] as SecretEventType['tags'] }],
+  ])('lists only the %s of an edit that changed it', async (label, fields) => {
+    await renderChange(sealedWrite({ id: 'e1', ...fields }))
 
-    expect(container.textContent).toContain('COMMENT:')
+    expect(container.textContent).toContain(label)
     expect(container.textContent).not.toContain('VALUE:')
   })
 })
