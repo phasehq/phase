@@ -62,6 +62,7 @@ CREDENTIAL_QUERY_CASES = [
     ("resolve_coolify_applications", {}, "coolify", ["list_coolify_applications"]),
     ("resolve_render_services", {}, "render", ["list_render_services"]),
     ("resolve_render_envgroups", {}, "render", ["list_render_environment_groups"]),
+    ("resolve_netlify_sites", {}, "netlify", ["list_netlify_sites"]),
     (
         "resolve_vercel_projects",
         {},

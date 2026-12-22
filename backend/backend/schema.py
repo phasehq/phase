@@ -104,14 +104,17 @@ from backend.graphene.mutations.service_accounts import (
     UpdateServiceAccountMutation,
 )
 from api.utils.syncing.vercel.main import VercelTeamProjectsType
+from api.utils.syncing.netlify.main import NetlifyTeamType
 from .graphene.queries.syncing import (
     resolve_vercel_projects,
+    resolve_netlify_sites,
 )
 from .graphene.mutations.syncing import (
     CreateAzureKeyVaultSync,
     CreateGCPSecretManagerSync,
     CreateRenderSync,
     CreateVercelSync,
+    CreateNetlifySync,
     GenerateGCPWorkloadIdentityKey,
     GenerateAWSExternalId,
     ValidateGCPWorkloadIdentity,
@@ -660,6 +663,7 @@ class Query(graphene.ObjectType):
     )
 
     vercel_projects = graphene.List(VercelTeamProjectsType, credential_id=graphene.ID())
+    netlify_sites = graphene.List(NetlifyTeamType, credential_id=graphene.ID())
 
     render_services = graphene.List(RenderServiceType, credential_id=graphene.ID())
     render_envgroups = graphene.List(RenderEnvGroupType, credential_id=graphene.ID())
@@ -818,6 +822,7 @@ class Query(graphene.ObjectType):
     resolve_coolify_applications = resolve_coolify_applications
 
     resolve_vercel_projects = resolve_vercel_projects
+    resolve_netlify_sites = resolve_netlify_sites
 
     resolve_render_services = resolve_render_services
     resolve_render_envgroups = resolve_render_envgroups
@@ -1716,6 +1721,7 @@ class Mutation(graphene.ObjectType):
 
     # Vercel
     create_vercel_sync = CreateVercelSync.Field()
+    create_netlify_sync = CreateNetlifySync.Field()
 
     # Render
     create_render_sync = CreateRenderSync.Field()
