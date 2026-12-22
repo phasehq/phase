@@ -584,6 +584,7 @@ export const ManageRotatingSecretDialog = forwardRef<
   ).length
 
   const applying = applyingChange(rotatingSecret)
+  const isBusy = Boolean(applying && providerMeta?.appliesSlowly)
   const credentials = (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
   const servedCredential = credentials.find(
     (c) => c.status === ApiRotatingSecretCredentialStatusChoices.Active
@@ -923,11 +924,11 @@ export const ManageRotatingSecretDialog = forwardRef<
                             classString="shrink-0"
                             onClick={openRotateConfirm}
                             isLoading={rotating}
-                            disabled={!rotatingSecret.isActive || Boolean(applying)}
+                            disabled={!rotatingSecret.isActive || isBusy}
                             title={
                               !rotatingSecret.isActive
                                 ? 'Resume rotation first'
-                                : applying
+                                : isBusy
                                   ? 'AWS is still applying the last change'
                                 : 'Mint a new credential and immediately revoke all live credentials'
                             }

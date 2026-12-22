@@ -1477,6 +1477,7 @@ type RotationProviderType {
   templateImport: RotationTemplateImportType
   credentialProvider: String!
   minRotationIntervalSeconds: Int!
+  appliesSlowly: Boolean!
 }
 
 type RotationTemplateImportType {
