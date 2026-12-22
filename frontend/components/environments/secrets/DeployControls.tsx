@@ -545,9 +545,9 @@ const SettledFace = ({ run, syncs }: { run: DeployRun; syncs: EnvironmentSyncTyp
   if (run.phase === 'syncing')
     return (
       <>
-        <Spinner size="xs" color="amber" />
         <span>{'Syncing '}</span>
         {progress}
+        <Spinner size="xs" />
       </>
     )
   if (run.phase === 'failed') {
@@ -1005,13 +1005,10 @@ export const DeployControls = ({
       disabled={deploying || !dirty}
       className={clsx(FACE_PRIMARY, !deploying && !dirty && 'opacity-60')}
     >
-      {deploying ? (
-        <Spinner size="xs" color="emerald" />
-      ) : (
-        <FaCloudUploadAlt className="shrink-0 text-sm text-emerald-400" />
-      )}
-      {/* In its own element: the spinner can't go in before text that page translation has replaced */}
+      {!deploying && <FaCloudUploadAlt className="shrink-0 text-sm text-emerald-400" />}
+      {/* In its own element: the icon can't go in before text that page translation has replaced */}
       <span>{unread ? 'Loading' : deploying ? 'Deploying' : 'Deploy'}</span>
+      {deploying && <Spinner size="xs" />}
     </button>
   ) : syncs.length === 0 && run.runs.length === 0 ? (
     <span className={FACE}>
