@@ -111,11 +111,31 @@ def resolve_rotating_secrets(
         ]
 
 
+def _require_create(user, environment_id, organisation) -> None:
+    """The checks for creating a rotating secret in the environment."""
+    env = (
+        Environment.objects.select_related("app")
+        .filter(id=environment_id, app__organisation=organisation)
+        .first()
+    )
+    if (
+        env is None
+        or not user_has_permission(
+            user, "create", "RotatingSecrets", organisation, True, app=env.app
+        )
+        or not user_can_access_environment(user.userId, env.id)
+    ):
+        raise GraphQLError(
+            "You don't have permission to create rotating secrets in this environment"
+        )
+
+
 def resolve_rotation_provider_import_template(
     root,
     info,
     provider_id: str,
     authentication_id: str,
+    environment_id: str,
     template_ref: str,
 ):
     """Fetch a provider template's config as JSON for the rotating-secret create flow."""
@@ -132,9 +152,7 @@ def resolve_rotation_provider_import_template(
         provider_cls.name,
     )
 
-    org = authentication.organisation
-    if not user_has_permission(user, "create", "RotatingSecrets", org, True):
-        raise GraphQLError("You don't have permission to import rotation templates")
+    _require_create(user, environment_id, authentication.organisation)
 
     importer = getattr(provider_cls, "import_config_from_template", None)
     if importer is None:
@@ -160,6 +178,7 @@ def resolve_rotation_provider_resources(
     info,
     provider_id: str,
     authentication_id: str,
+    environment_id: str,
     resource_type: str,
     config=None,
 ):
@@ -183,12 +202,7 @@ def resolve_rotation_provider_resources(
         provider_cls.name,
     )
 
-    org = authentication.organisation
-    if not user_has_permission(user, "create", "RotatingSecrets", org, True):
-        raise GraphQLError(
-            f"You don't have permission to list {provider_cls.name} resources "
-            "with these credentials"
-        )
+    _require_create(user, environment_id, authentication.organisation)
 
     # Only pass the config fields the picker declares it depends on.
     dependencies = {dep for f in fields for dep in f.depends_on}
@@ -221,6 +235,7 @@ def resolve_rotation_existing_credentials(
     authentication_id: str | None = None,
     config=None,
     rotating_secret_id: str | None = None,
+    environment_id: str | None = None,
 ):
     """What Phase doesn't track on the user a rotating secret rotates, or
     would rotate with this config. It takes room Phase needs."""
@@ -233,6 +248,7 @@ def resolve_rotation_existing_credentials(
         )
         if (
             rs is None
+            or environment_id not in (None, rs.environment_id)
             or not user_has_permission(
                 user,
                 "update",
@@ -260,8 +276,7 @@ def resolve_rotation_existing_credentials(
             provider_cls.name,
         )
         org = authentication.organisation
-        if not user_has_permission(user, "create", "RotatingSecrets", org, True):
-            raise GraphQLError("You don't have permission to create rotating secrets")
+        _require_create(user, environment_id, org)
         try:
             validate_provider_config(provider_id, config or {})
         except ProviderError as e:

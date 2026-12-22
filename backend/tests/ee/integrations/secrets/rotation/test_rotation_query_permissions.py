@@ -33,18 +33,34 @@ def _patch(
     provider,
     granted=(READ_CREDENTIALS, CREATE_ROTATING_SECRETS),
     exists=True,
+    environments=("env-1",),
 ):
     org = SimpleNamespace(id="org-1")
     credential = SimpleNamespace(id="cred-1", organisation=org, provider=provider)
+    environment = SimpleNamespace(id="env-1", app=SimpleNamespace(id="app-1"))
 
     mock_creds_model = MagicMock()
     lookup = mock_creds_model.objects.filter.return_value.select_related.return_value
     lookup.first.return_value = credential if exists else None
     monkeypatch.setattr(syncing_queries, "ProviderCredentials", mock_creds_model)
 
+    env_model = MagicMock()
+    env_model.objects.select_related.return_value.filter.side_effect = (
+        lambda id, app__organisation: MagicMock(
+            first=lambda: environment if (id, app__organisation) == ("env-1", org) else None
+        )
+    )
+    monkeypatch.setattr(queries, "Environment", env_model)
+    monkeypatch.setattr(
+        queries, "user_can_access_environment", lambda user_id, id: id in environments
+    )
+
     def has_permission(user, action, resource, org, is_app_resource=False, app=None):
+        # Rotating secrets are checked with the app, so a team role counts.
+        # Credentials belong to the organisation.
+        wanted = environment.app if resource == "RotatingSecrets" else None
         grant = (action, resource, is_app_resource)
-        return org is credential.organisation and app is None and grant in granted
+        return org is credential.organisation and app is wanted and grant in granted
 
     mock_permission = MagicMock(side_effect=has_permission)
     monkeypatch.setattr(syncing_queries, "user_has_permission", mock_permission)
@@ -98,24 +114,26 @@ def _patch(
 
 
 def _list_resources(
-    info=None, provider_id="openai", resource_type="project", config=None
+    info=None, provider_id="openai", resource_type="project", config=None, env="env-1"
 ):
     return queries.resolve_rotation_provider_resources(
         None,
         info or _make_info(),
         provider_id=provider_id,
         authentication_id="cred-1",
+        environment_id=env,
         resource_type=resource_type,
         config=config,
     )
 
 
-def _import_template(info=None, provider_id="litellm"):
+def _import_template(info=None, provider_id="litellm", env="env-1"):
     return queries.resolve_rotation_provider_import_template(
         None,
         info or _make_info(),
         provider_id=provider_id,
         authentication_id="cred-1",
+        environment_id=env,
         template_ref="team-1",
     )
 
@@ -225,19 +243,24 @@ def test_rejects_rotating_secrets_read_only(
     _assert_credential_unused(mocks)
 
 
+@pytest.mark.parametrize(CASE_PARAMS, RESOLVER_CASES, ids=CASE_IDS)
+@pytest.mark.parametrize(("env", "environments"), [("env-1", ()), ("env-2", ("env-2",))])
+def test_requires_access_to_an_environment_of_the_organisation(
+    monkeypatch, resolve, provider, other_provider, service_name, env, environments
+):
+    mocks = _patch(monkeypatch, provider=provider, environments=environments)
+
+    with pytest.raises(GraphQLError, match="permission to"):
+        resolve(env=env)
+
+    _assert_credential_unused(mocks)
+
+
 def test_list_resources_lists_with_permissions(monkeypatch):
     mocks = _patch(monkeypatch, provider="openai")
-    info = _make_info()
 
-    resources = _list_resources(info)
+    resources = _list_resources()
 
-    mocks.permission.assert_any_call(
-        info.context.user,
-        "create",
-        "RotatingSecrets",
-        mocks.credential.organisation,
-        True,
-    )
     mocks.list_resources.assert_called_once_with(
         {"api_key": "decrypted"}, "project", {}
     )
@@ -289,17 +312,9 @@ def test_list_resources_rejects_unregistered_provider(monkeypatch):
 
 def test_import_template_imports_with_permissions(monkeypatch):
     mocks = _patch(monkeypatch, provider="litellm")
-    info = _make_info()
 
-    assert _import_template(info) == {"models": []}
+    assert _import_template() == {"models": []}
 
-    mocks.permission.assert_any_call(
-        info.context.user,
-        "create",
-        "RotatingSecrets",
-        mocks.credential.organisation,
-        True,
-    )
     mocks.importer.assert_called_once_with({"api_key": "decrypted"}, "team-1")
 
 
@@ -313,18 +328,21 @@ def test_import_template_rejects_unregistered_provider(monkeypatch):
     _assert_credential_unused(mocks)
 
 
-def test_existing_credentials_of_a_rotating_secret_need_update(monkeypatch):
+# With another environment, the middleware would check that one's organisation.
+@pytest.mark.parametrize(("may_update", "env"), [(False, None), (True, "env-2")])
+def test_existing_credentials_of_a_rotating_secret_need_update(monkeypatch, may_update, env):
     model = MagicMock()
     model.objects.select_related.return_value.filter.return_value.first.return_value = (
-        MagicMock()
+        MagicMock(environment_id="env-1")
     )
     monkeypatch.setattr(queries, "RotatingSecret", model)
-    monkeypatch.setattr(queries, "user_has_permission", MagicMock(return_value=False))
+    monkeypatch.setattr(queries, "user_has_permission", MagicMock(return_value=may_update))
+    monkeypatch.setattr(queries, "user_can_access_environment", MagicMock(return_value=True))
     untracked = MagicMock()
     monkeypatch.setattr(queries, "untracked_credentials", untracked)
 
     with pytest.raises(GraphQLError, match="permission to manage"):
         queries.resolve_rotation_existing_credentials(
-            None, _make_info(), rotating_secret_id="rs-1"
+            None, _make_info(), rotating_secret_id="rs-1", environment_id=env
         )
     untracked.assert_not_called()

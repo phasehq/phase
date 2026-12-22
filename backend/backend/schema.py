@@ -756,12 +756,14 @@ class Query(graphene.ObjectType):
         rotation_provider_import_template = GenericScalar(
             provider_id=graphene.String(required=True),
             authentication_id=graphene.ID(required=True),
+            environment_id=graphene.ID(required=True),
             template_ref=graphene.String(required=True),
         )
         rotation_provider_resources = graphene.List(
             RotationProviderResourceType,
             provider_id=graphene.String(required=True),
             authentication_id=graphene.ID(required=True),
+            environment_id=graphene.ID(required=True),
             resource_type=graphene.String(required=True),
             config=GenericScalar(required=False),
         )
@@ -771,6 +773,7 @@ class Query(graphene.ObjectType):
             authentication_id=graphene.ID(required=False),
             config=GenericScalar(required=False),
             rotating_secret_id=graphene.ID(required=False),
+            environment_id=graphene.ID(required=False),
         )
         rotation_clone_spec = graphene.Field(
             RotationCloneSpecType,

@@ -308,6 +308,7 @@ export const RotationChoicePicker = ({
 
 export const RotationResourcePicker = ({
   providerId,
+  environmentId,
   credentialId,
   field,
   value,
@@ -317,6 +318,7 @@ export const RotationResourcePicker = ({
   onPick,
 }: {
   providerId: string
+  environmentId: string
   credentialId?: string | null
   field: RotationConfigField
   value: unknown
@@ -354,6 +356,7 @@ export const RotationResourcePicker = ({
     variables: {
       providerId,
       authenticationId: credentialId ?? '',
+      environmentId,
       resourceType: field.resource_type ?? '',
       config: scopedConfig,
     },

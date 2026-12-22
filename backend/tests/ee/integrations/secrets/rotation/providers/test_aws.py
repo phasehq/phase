@@ -705,6 +705,8 @@ def _patch_queries(monkeypatch, credential_provider):
     allow = MagicMock(return_value=True)
     monkeypatch.setattr(syncing_queries, "user_has_permission", allow)
     monkeypatch.setattr(queries, "user_has_permission", allow)
+    monkeypatch.setattr(queries, "user_can_access_environment", allow)
+    monkeypatch.setattr(queries, "Environment", MagicMock())
 
     get_credentials = MagicMock(return_value=dict(ASSUME_ROLE_CREDS))
     monkeypatch.setattr(queries, "get_credentials", get_credentials)
@@ -717,6 +719,7 @@ def _list_iam_users():
         _make_info(),
         provider_id="aws",
         authentication_id="cred-1",
+        environment_id="env-1",
         resource_type="iam_user",
         config={"user_name": "deploy-bot"},
     )
@@ -766,6 +769,7 @@ def test_import_template_resolver_accepts_assume_role_credentials(monkeypatch):
             _make_info(),
             provider_id="aws",
             authentication_id="cred-1",
+            environment_id="env-1",
             template_ref="deploy-bot",
         )
 

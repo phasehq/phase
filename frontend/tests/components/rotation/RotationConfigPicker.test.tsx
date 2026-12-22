@@ -47,6 +47,7 @@ const renderPicker = (props: Partial<React.ComponentProps<typeof RotationResourc
     root.render(
       <RotationResourcePicker
         providerId="openai"
+        environmentId="env-1"
         credentialId="cred-1"
         field={projectField}
         value=""
@@ -78,6 +79,7 @@ it('queries the field resource type with only its dependencies', () => {
   expect(variables).toEqual({
     providerId: 'openai',
     authenticationId: 'cred-1',
+    environmentId: 'env-1',
     resourceType: 'project',
     config: { region: 'us' },
   })
@@ -164,6 +166,7 @@ it('clears the value when a dependency changes, but not on first render', () => 
       root.render(
         <RotationResourcePicker
           providerId="openai"
+          environmentId="env-1"
           credentialId="cred-1"
           field={projectField}
           value="proj_b"

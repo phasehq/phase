@@ -217,6 +217,7 @@ export const CreateRotatingSecretDialog = forwardRef<
         variables: {
           providerId: provider.id,
           authenticationId: credential.id,
+          environmentId: environment.id,
           templateRef: templateRef.trim(),
         },
         fetchPolicy: 'cache-first',
@@ -389,6 +390,7 @@ export const CreateRotatingSecretDialog = forwardRef<
         <RotationResourcePicker
           key={field.id}
           providerId={provider.id}
+          environmentId={environment.id}
           credentialId={credential?.id}
           field={field}
           value={config[field.id]}
@@ -523,6 +525,7 @@ export const CreateRotatingSecretDialog = forwardRef<
       variables: {
         providerId: provider.id,
         authenticationId: credential.id,
+        environmentId: environment.id,
         config: submittedConfig(),
       },
     })

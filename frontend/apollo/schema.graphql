@@ -87,9 +87,9 @@ type Query {
   dynamicSecretCloneSpec(sourceDynamicSecretId: ID!): DynamicSecretCloneSpecType
   rotationProviders: [RotationProviderType]
   rotatingSecrets(secretId: ID, appId: ID, envId: ID, path: String, orgId: ID): [RotatingSecretType]
-  rotationProviderImportTemplate(providerId: String!, authenticationId: ID!, templateRef: String!): GenericScalar
-  rotationProviderResources(providerId: String!, authenticationId: ID!, resourceType: String!, config: GenericScalar): [RotationProviderResourceType]
-  rotationExistingCredentials(providerId: String, authenticationId: ID, config: GenericScalar, rotatingSecretId: ID): [RotationExistingCredentialType!]
+  rotationProviderImportTemplate(providerId: String!, authenticationId: ID!, environmentId: ID!, templateRef: String!): GenericScalar
+  rotationProviderResources(providerId: String!, authenticationId: ID!, environmentId: ID!, resourceType: String!, config: GenericScalar): [RotationProviderResourceType]
+  rotationExistingCredentials(providerId: String, authenticationId: ID, config: GenericScalar, rotatingSecretId: ID, environmentId: ID): [RotationExistingCredentialType!]
   rotationCloneSpec(sourceRotatingSecretId: ID!): RotationCloneSpecType
   logStreams(organisationId: ID!): [LogStreamType]
   logStreamDeliveries(streamId: ID!, limit: Int, offset: Int, status: String): LogStreamDeliveryHistoryType
