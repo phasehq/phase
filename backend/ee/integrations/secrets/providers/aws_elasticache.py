@@ -94,7 +94,8 @@ def _creating(config: dict) -> bool:
 
 
 def _user_id(config: dict) -> str:
-    return config["new_user_id"] if _creating(config) else config["user_id"]
+    """As AWS stores it, in lower case."""
+    return (config.get("new_user_id" if _creating(config) else "user_id") or "").lower()
 
 
 def _passwords(live_values: list[dict] | None, limit: int) -> list[str]:
@@ -223,7 +224,10 @@ class AWSElastiCacheProvider(CredentialProvider):
             label="User ID",
             required=True,
             visible_when=_CREATE,
-            help_text="Starts with a letter: letters, digits and hyphens, up to 40.",
+            help_text=(
+                "Starts with a letter: letters, digits and hyphens, up to 40. AWS "
+                "stores it in lower case."
+            ),
         ),
         ConfigSchemaField(
             id="new_user_name",
@@ -294,7 +298,7 @@ class AWSElastiCacheProvider(CredentialProvider):
                     "and hyphens, up to 40."
                 ),
             )
-        if user_id == _BUILT_IN_USER:
+        if user_id.lower() == _BUILT_IN_USER:
             raise ProviderConfigError(
                 "The built-in default user can't be changed",
                 user_message=(
@@ -522,7 +526,7 @@ class AWSElastiCacheProvider(CredentialProvider):
         if not _creating(config):
             return None
         region = config.get("region")
-        user_id = config.get("new_user_id") or ""
+        user_id = _user_id(config)
         try:
             ec = client(root_creds, "elasticache", region)
             user = _active_user(ec, user_id, cls.busy_timeout_seconds)
@@ -566,7 +570,7 @@ class AWSElastiCacheProvider(CredentialProvider):
 
     @classmethod
     def target(cls, config: dict) -> str | None:
-        user_id = config.get("new_user_id" if _creating(config) else "user_id")
+        user_id = _user_id(config)
         return f"elasticache-user:{config.get('region')}:{user_id}" if user_id else None
 
     @classmethod

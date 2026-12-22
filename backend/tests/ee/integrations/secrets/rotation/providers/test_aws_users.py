@@ -303,9 +303,13 @@ def test_a_new_user_gets_its_groups_engine_and_joins_it(ec):
     created = {**USER, "UserId": "phase-app", "UserName": "phase-app", "UserGroupIds": []}
     ec.describe_users.side_effect = [_error("UserNotFound"), {"Users": [created]}]
 
-    AWSElastiCacheProvider.mint(ROOT, EC_CREATE, caller_id="rs-1", live_values=[])
+    AWSElastiCacheProvider.mint(
+        ROOT, {**EC_CREATE, "new_user_id": "Phase-App"}, caller_id="rs-1", live_values=[]
+    )
 
     create = ec.create_user.call_args.kwargs
+    # AWS stores IDs in lower case.
+    assert create["UserId"] == "phase-app"
     assert create["Tags"] == [{"Key": "phase-rotating-secret", "Value": "rs-1"}]
     assert create["Engine"] == "redis"
     ec.modify_user_group.assert_called_once_with(UserGroupId="app-group", UserIdsToAdd=["phase-app"])
