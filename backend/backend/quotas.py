@@ -15,7 +15,7 @@ PLAN_CONFIG = {
         "max_users": 5 if CLOUD_HOSTED else None,
         "max_apps": 3 if CLOUD_HOSTED else None,
         "max_envs_per_app": 3,
-        "max_agents": 3,
+        "max_agents": 3 if CLOUD_HOSTED else None,
         "max_workflows_per_agent": 3,
     },
     "PR": {
@@ -162,11 +162,13 @@ def can_add_environments(organisation, count):
 def can_add_agent(organisation, count=1):
     """Check if a new Agent can be added to the organisation.
 
-    Free allows a fixed number of Agents. On Pro and Enterprise each Agent takes
-    a seat, so it must fit in the seats of a license, where one sets a limit.
+    Free allows a fixed number of Agents on Phase Cloud, and any number
+    self-hosted. On Pro and Enterprise each Agent takes a seat, so it must fit
+    in the seats of a license, where one sets a limit.
     """
 
     Agent = apps.get_model("api", "Agent")
+    Organisation = apps.get_model("api", "Organisation")
 
     max_agents = PLAN_CONFIG[organisation.plan]["max_agents"]
     if max_agents is not None:
@@ -177,6 +179,8 @@ def can_add_agent(organisation, count=1):
             + count
             <= max_agents
         )
+    if organisation.plan == Organisation.FREE_PLAN:
+        return True
 
     from ee.billing.utils import get_org_seat_limit
 

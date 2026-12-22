@@ -1,7 +1,7 @@
 """Plan limits on Agents and on Workflows per Agent.
 
-Free allows 3 Agents, on Phase Cloud and self-hosted. On Pro and Enterprise each Agent takes a
-seat (see test_agent_seats.py). Workflows per Agent: Free 3, Pro 10, Enterprise unlimited.
+Free allows 3 Agents on Phase Cloud, and any number self-hosted. On Pro and Enterprise each Agent
+takes a seat (see test_agent_seats.py). Workflows per Agent: Free 3, Pro 10, Enterprise unlimited.
 """
 
 import importlib.util
@@ -31,6 +31,16 @@ from backend.schema import schema
 from ee.licensing.utils import organisation_has_valid_license
 
 from .agent_keys import new_agent_variables, server_held_keys
+
+
+@pytest.fixture
+def free_cloud_limits(monkeypatch):
+    monkeypatch.setitem(quotas.PLAN_CONFIG["FR"], "max_agents", 3)
+
+
+@pytest.fixture
+def free_self_hosted_limits(monkeypatch):
+    monkeypatch.setitem(quotas.PLAN_CONFIG["FR"], "max_agents", None)
 
 
 def _organisation(plan=Organisation.FREE_PLAN, name="Agent limits org"):
@@ -63,6 +73,23 @@ def _agent(organisation, member, name="Agent"):
     return agent
 
 
+def _license(organisation, expires_in, **fields):
+    now = timezone.now()
+    ActivatedPhaseLicense.objects.create(
+        id=uuid4().hex,
+        customer_name="Agent limits customer",
+        organisation=organisation,
+        metadata={},
+        environment="test",
+        license_type="test",
+        signature_date=now.date(),
+        issuing_authority="test",
+        issued_at=now,
+        expires_at=now + expires_in,
+        **fields,
+    )
+
+
 def _execute(query, member, variables):
     request = RequestFactory().post("/graphql/")
     request.user = member.user
@@ -73,7 +100,7 @@ def _execute(query, member, variables):
     "app_host, expected",
     [
         ("cloud", {"FR": (3, 3), "PR": (None, 10), "EN": (None, None)}),
-        ("self", {"FR": (3, 3), "PR": (None, 10), "EN": (None, None)}),
+        ("self", {"FR": (None, 3), "PR": (None, 10), "EN": (None, None)}),
     ],
 )
 def test_plan_config_limits_by_hosting_mode(app_host, expected):
@@ -94,9 +121,7 @@ def test_plan_config_limits_by_hosting_mode(app_host, expected):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("cloud_hosted", [True, False])
-def test_free_organisation_is_limited_to_three_agents(monkeypatch, cloud_hosted):
-    monkeypatch.setattr(quotas, "CLOUD_HOSTED", cloud_hosted)
+def test_free_cloud_organisation_is_limited_to_three_agents(free_cloud_limits):
     organisation = _organisation()
     owner = _owner(organisation)
     agents = [_agent(organisation, owner, f"Agent {i}") for i in range(3)]
@@ -118,24 +143,12 @@ def test_free_organisation_is_limited_to_three_agents(monkeypatch, cloud_hosted)
 
 
 @pytest.mark.django_db
-def test_a_valid_licence_does_not_lift_the_free_agent_limit():
+def test_a_valid_licence_does_not_lift_the_free_cloud_agent_limit(free_cloud_limits):
     organisation = _organisation()
     owner = _owner(organisation)
     for i in range(3):
         _agent(organisation, owner, f"Agent {i}")
-    now = timezone.now()
-    ActivatedPhaseLicense.objects.create(
-        id=uuid4().hex,
-        customer_name="Agent limits customer",
-        organisation=organisation,
-        metadata={},
-        environment="test",
-        license_type="test",
-        signature_date=now.date(),
-        issuing_authority="test",
-        issued_at=now,
-        expires_at=now + timedelta(days=30),
-    )
+    _license(organisation, expires_in=timedelta(days=30))
     assert organisation_has_valid_license(organisation)
 
     assert quotas.can_add_agent(organisation) is False
@@ -146,7 +159,7 @@ def test_a_valid_licence_does_not_lift_the_free_agent_limit():
 
 
 @pytest.mark.django_db
-def test_agent_limit_is_per_organisation():
+def test_agent_limit_is_per_organisation(free_cloud_limits):
     organisation = _organisation()
     owner = _owner(organisation)
     for i in range(3):
@@ -154,6 +167,17 @@ def test_agent_limit_is_per_organisation():
     other = _organisation(name="Other org")
 
     _agent(other, _owner(other, "other-owner"), "Elsewhere")
+
+
+@pytest.mark.django_db
+def test_free_self_hosted_has_no_agent_limit(free_self_hosted_limits):
+    organisation = _organisation()
+    owner = _owner(organisation)
+    # Left behind when an expired license drops the organisation to Free.
+    _license(organisation, expires_in=-timedelta(days=1), seats=1)
+
+    for i in range(5):
+        _agent(organisation, owner, f"Agent {i}")
 
 
 @pytest.mark.django_db
@@ -213,7 +237,7 @@ def test_enterprise_has_no_workflow_limit():
 
 
 @pytest.mark.django_db
-def test_graphql_mutations_report_the_plan_limit():
+def test_graphql_mutations_report_the_plan_limit(free_cloud_limits):
     organisation = _organisation()
     owner = _owner(organisation)
     agent = _agent(organisation, owner)
@@ -258,7 +282,7 @@ def test_graphql_mutations_report_the_plan_limit():
 
 
 @pytest.mark.django_db
-def test_plan_query_reports_agent_limits_and_counts():
+def test_plan_query_reports_agent_limits_and_counts(free_cloud_limits):
     organisation = _organisation()
     owner = _owner(organisation)
     agent = _agent(organisation, owner)
