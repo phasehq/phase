@@ -1596,22 +1596,39 @@ class ProviderCredentialsType(DjangoObjectType):
         )
 
     def resolve_provider(self, info):
-        return Providers.get_provider_config(self.provider)
+        try:
+            return Providers.get_provider_config(self.provider)
+        except ValueError:
+            # Saved before unknown names were refused, or by a newer version.
+            # Still listed, so that it can be found and deleted.
+            return {
+                "id": self.provider,
+                "name": f"{self.provider} (not supported)",
+                "expected_credentials": [],
+                "optional_credentials": [],
+            }
 
     def resolve_credentials(self, info):
-        """Only non-sensitive values, for providers that list them."""
+        """Only non-sensitive values, for providers that list them. Null if
+        they can't be read: one such credential must not fail the whole list."""
         if not user_has_permission(
             info.context.user, "read", "IntegrationCredentials", self.organisation
         ):
             return None
-        provider = Providers.get_provider_config(self.provider)
-        # Providers that don't list their non-sensitive fields yet still
-        # return every value.
-        if "non_sensitive_credentials" not in provider:
-            return get_credentials(self.id)
-        return decrypt_credential_values(
-            self.credentials, provider["non_sensitive_credentials"]
-        )
+        try:
+            provider = Providers.get_provider_config(self.provider)
+            # Providers that don't list their non-sensitive fields yet still
+            # return every value.
+            if "non_sensitive_credentials" not in provider:
+                return get_credentials(self.id)
+            return decrypt_credential_values(
+                self.credentials, provider["non_sensitive_credentials"]
+            )
+        except Exception:
+            # An unknown provider, or values not sealed with this server's key.
+            # Anything can be stored, so reading it can fail in any way. Not
+            # logged: the credentials page polls.
+            return None
 
 
 class UserTokenType(DjangoObjectType):
