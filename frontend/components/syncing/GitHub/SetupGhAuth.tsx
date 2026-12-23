@@ -223,8 +223,14 @@ export const SetupGhAuth = () => {
       )}
 
       <div className="flex justify-end">
-        <Button disabled={disabled} type="submit" isLoading={isPending} variant="primary">
-          <FaExternalLinkAlt /> Authenticate with GitHub
+        <Button
+          disabled={disabled}
+          type="submit"
+          icon={FaExternalLinkAlt}
+          isLoading={isPending}
+          variant="primary"
+        >
+          Authenticate with GitHub
         </Button>
       </div>
     </form>

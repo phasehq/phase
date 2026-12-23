@@ -89,10 +89,12 @@ export function SplitButton(buttonProps: ButtonProps) {
         disabled={buttonProps.disabled || isLoading}
       >
         {/* In a wrapper: nothing can go in before a label that page translation has replaced */}
-        <span className="contents">{!isLoading && arrow === 'left' && arrowIcon}</span>
+        <span className="contents">
+          {!isLoading && arrow === 'left' && arrowIcon}
+          {isLoading && <Spinner size="xs" inheritColor />}
+        </span>
         {children}
         {!isLoading && arrow === 'right' && arrowIcon}
-        {isLoading && <Spinner size="xs" />}
       </button>
       <Menu as="div" className="flex relative">
         {({ open }) => (

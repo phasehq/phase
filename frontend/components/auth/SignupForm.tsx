@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'react-toastify'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useSession } from '@/contexts/userContext'
-import { FaCheckCircle } from 'react-icons/fa'
+import { FaCheckCircle, FaUserPlus } from 'react-icons/fa'
 import Link from 'next/link'
 import axios from 'axios'
 import { UrlUtils } from '@/utils/auth'
@@ -223,6 +223,7 @@ export default function SignupForm() {
                 <Button
                   type="submit"
                   variant="primary"
+                  icon={FaUserPlus}
                   isLoading={loading}
                   disabled={loading || registerHumanCheck.awaitingVisitor}
                 >
