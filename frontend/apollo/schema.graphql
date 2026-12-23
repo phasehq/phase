@@ -2160,9 +2160,8 @@ type AgentConnectionPresetType {
   definition: GenericScalar!
 }
 
-"""Organisation-wide Agent settings, with the bounds a change must keep."""
+"""Organisation-wide Agent settings, with the platform's duration bounds."""
 type AgentSettingsType {
-  maxRequestDurationSeconds: Int!
   defaultRequestDurationSeconds: Int!
   minDurationSeconds: Int!
   maxDurationSeconds: Int!

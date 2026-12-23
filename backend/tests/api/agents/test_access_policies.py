@@ -810,20 +810,20 @@ def test_the_reviewer_may_narrow_the_allow_and_change_its_duration(space):
     assert result.request.applied_action["access"]["requestedDurationSeconds"] == 3600
 
 
-def test_a_temporary_allow_always_expires_within_the_organisation_maximum(space):
+def test_a_temporary_allow_always_expires_within_the_maximum(space):
     _set_policy(space, ASK_DELETES)
     agent_request = filed(ask(space.client, action=_allow_action(space)))
 
     with pytest.raises(GraphQLError, match="always has an expiry"):
         approve(space, agent_request, until_revoked=True)
-    with pytest.raises(GraphQLError, match="between 1 and 86400"):
-        approve(space, agent_request, duration_seconds=86401)
-    with pytest.raises(GraphQLError, match="between 1 and 86400"):
+    with pytest.raises(GraphQLError, match="between 1 and 2592000"):
+        approve(space, agent_request, duration_seconds=2592001)
+    with pytest.raises(GraphQLError, match="between 1 and 2592000"):
         approve(space, agent_request, duration_seconds=0)
 
     agent_request.refresh_from_db()
     assert agent_request.status == AgentRequest.PENDING
-    assert approve(space, agent_request, duration_seconds=86400).runtime_action == "retry"
+    assert approve(space, agent_request, duration_seconds=2592000).runtime_action == "retry"
 
 
 def test_an_allow_a_block_rule_covers_is_refused(space):
@@ -996,19 +996,18 @@ def test_a_grant_holds_a_bounded_number_of_live_allows(space):
         approve(space, agent_request)
 
 
-def test_the_organisation_maximum_limits_what_an_allow_may_ask_for(space):
+def test_the_maximum_limits_what_an_allow_may_ask_for(space):
     _set_policy(space, ASK_DELETES)
     AgentOrganisationSettings.objects.create(
         organisation=space.organisation,
-        max_request_duration_seconds=900,
         default_request_duration_seconds=600,
     )
 
     error = refused(
-        ask(space.client, durationSeconds=901, action=_allow_action(space)),
+        ask(space.client, durationSeconds=2592001, action=_allow_action(space)),
         "invalid_duration",
     )
-    assert "900" in error["message"]
+    assert "2592000" in error["message"]
     assert filed(ask(space.client, action=_allow_action(space))).duration_seconds == 600
 
 

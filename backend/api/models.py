@@ -3019,11 +3019,11 @@ class AgentOrganisationSettings(models.Model):
         primary_key=True,
         related_name="agent_settings",
     )
-    # The longest access an Agent may ask for, and what a request that names
-    # no duration asks for. A member approving a request may grant any length.
+    # Not read yet: the platform maximum, MAX_DURATION_SECONDS, applies to all.
     max_request_duration_seconds = models.PositiveIntegerField(
         default=DEFAULT_MAX_REQUEST_DURATION_SECONDS
     )
+    # What a request that names no duration asks for.
     default_request_duration_seconds = models.PositiveIntegerField(
         default=DEFAULT_REQUEST_DURATION_SECONDS
     )

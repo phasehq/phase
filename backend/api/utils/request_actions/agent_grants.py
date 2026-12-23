@@ -345,9 +345,9 @@ class AllowCall(ActionHandler):
 
     def apply(self, request, action, member, inputs):
         _require(member, "read")
-        # A temporary allow always expires, within what an Agent may ask for.
+        # A temporary allow always expires.
         seconds, expires_at, inputs = _granted_access(
-            request, inputs, allow_until_revoked=False, organisation_maximum=True
+            request, inputs, allow_until_revoked=False
         )
         _inputs(inputs)
         connection = _locked_target(request)

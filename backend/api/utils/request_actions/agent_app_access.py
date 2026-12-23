@@ -18,6 +18,7 @@ from api.models import (
     AgentWorkflowGrant,
 )
 from api.utils.agent_access import (
+    MAX_DURATION_SECONDS,
     MIN_DURATION_SECONDS,
     access_record,
     grant_connection_access,
@@ -344,17 +345,14 @@ class AppAccess(ActionHandler):
             value = AgentOrganisationSettings.for_organisation(
                 request.organisation_id
             ).default_request_duration_seconds
-        maximum = AgentOrganisationSettings.for_organisation(
-            request.organisation_id
-        ).max_request_duration_seconds
         if (
             isinstance(value, bool)
             or not isinstance(value, int)
-            or not MIN_DURATION_SECONDS <= value <= maximum
+            or not MIN_DURATION_SECONDS <= value <= MAX_DURATION_SECONDS
         ):
             raise ActionError(
                 f"inputs.writeDurationSeconds must be between "
-                f"{MIN_DURATION_SECONDS} and {maximum}.",
+                f"{MIN_DURATION_SECONDS} and {MAX_DURATION_SECONDS}.",
                 code="invalid_duration",
             )
         return value

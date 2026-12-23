@@ -1027,11 +1027,10 @@ class AgentServiceTemplateType(graphene.ObjectType):
 
 
 class AgentSettingsType(graphene.ObjectType):
-    """Organisation-wide Agent settings, with the bounds a change must keep."""
+    """Organisation-wide Agent settings, with the platform's duration bounds."""
 
-    max_request_duration_seconds = graphene.Int(required=True)
     default_request_duration_seconds = graphene.Int(required=True)
-    # What both settings must stay within.
+    # The shortest access an Agent may ask for, and the longest with an end.
     min_duration_seconds = graphene.Int(required=True)
     max_duration_seconds = graphene.Int(required=True)
     updated_at = graphene.DateTime()

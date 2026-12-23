@@ -23,15 +23,15 @@ from api.utils.agent_connection_values import (
 from api.utils.agent_runtime import move_config_generation
 
 
-# The bounds of an organisation's request-duration settings, and of what an
-# Agent may ask for.
+# The shortest access an Agent may ask for, and the longest access that has an
+# end, asked for or granted. Longer access is given until revoked.
 MIN_DURATION_SECONDS = 300
 MAX_DURATION_SECONDS = 2592000
 # How long after a grant ended its Workflow may still ask to renew it, and how
 # long the runtime keeps telling the Agent that it expired.
 RENEWAL_WINDOW = timedelta(days=30)
-# The longest a member may grant when approving.
-_MAX_GRANTED_SECONDS = 10 * 365 * 86400
+# Allowed past the maximum on an end a member picks, for a clock that runs ahead.
+_EXPIRY_GRACE = timedelta(minutes=5)
 
 
 class DurationError(ValueError):
@@ -346,26 +346,38 @@ def requested_duration(organisation, value):
     """The duration a request asks for: the organisation's default when it
     names none, and never outside what an Agent may ask for."""
 
-    settings = AgentOrganisationSettings.for_organisation(organisation)
     if value is None:
-        return settings.default_request_duration_seconds
+        return AgentOrganisationSettings.for_organisation(
+            organisation
+        ).default_request_duration_seconds
     seconds = _seconds(value, "durationSeconds")
     if seconds < MIN_DURATION_SECONDS:
         raise DurationError(
             f"durationSeconds must be at least {MIN_DURATION_SECONDS}."
         )
-    maximum = settings.max_request_duration_seconds
-    if seconds > maximum:
+    if seconds > MAX_DURATION_SECONDS:
         raise DurationError(
-            f"durationSeconds must be at most {maximum}, the maximum this "
-            "organisation lets an Agent ask for."
+            f"durationSeconds must be at most {MAX_DURATION_SECONDS} "
+            f"({MAX_DURATION_SECONDS // 86400} days)."
         )
     return seconds
 
 
-def granted_duration(
-    request, inputs, *, allow_until_revoked=True, organisation_maximum=False
-):
+def check_grant_expiry(expires_at, now=None):
+    """Refuse an end a member picked that is further away than access with an
+    end may last. None, until revoked, always passes."""
+
+    if expires_at is None:
+        return
+    limit = timedelta(seconds=MAX_DURATION_SECONDS) + _EXPIRY_GRACE
+    if expires_at - (now or timezone.now()) > limit:
+        raise DurationError(
+            f"Access with an end lasts at most {MAX_DURATION_SECONDS // 86400} "
+            "days. Choose until revoked for longer."
+        )
+
+
+def granted_duration(request, inputs, *, allow_until_revoked=True):
     """Return ``(seconds, expires_at)`` for what a member approves; both None means until revoked.
 
     Without ``durationSeconds`` or ``untilRevoked`` in ``inputs``, the requested duration is used.
@@ -388,15 +400,10 @@ def granted_duration(
             request.organisation_id
         ).default_request_duration_seconds
     seconds = _seconds(seconds, "durationSeconds")
-    maximum = (
-        AgentOrganisationSettings.for_organisation(
-            request.organisation_id
-        ).max_request_duration_seconds
-        if organisation_maximum
-        else _MAX_GRANTED_SECONDS
-    )
-    if not 1 <= seconds <= maximum:
-        raise DurationError(f"durationSeconds must be between 1 and {maximum}.")
+    if not 1 <= seconds <= MAX_DURATION_SECONDS:
+        raise DurationError(
+            f"durationSeconds must be between 1 and {MAX_DURATION_SECONDS}."
+        )
     return seconds, timezone.now() + timedelta(seconds=seconds)
 
 
