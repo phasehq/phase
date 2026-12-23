@@ -678,11 +678,11 @@ class PasswordLoginDeferralTest(unittest.TestCase):
     @patch("api.views.auth_password.login")
     @patch("api.views.auth_password.get_user_model")
     @patch("api.views.auth_password._password_auth_enabled", return_value=True)
-    def test_deferred_password_login_clears_stale_sso_binding(
+    def test_deferred_password_login_keeps_the_current_sso_session(
         self, mock_enabled, mock_get_user, mock_login, mock_totp
     ):
-        """A previous org-SSO login's org binding must not survive through
-        the MFA deferral into the post-verify password session."""
+        """An earlier org-SSO login stays as it is until the second factor is
+        verified. login() then clears it (see test_sign_in_session.py)."""
         from api.views.auth_password import password_login
 
         User = MagicMock()
@@ -700,15 +700,15 @@ class PasswordLoginDeferralTest(unittest.TestCase):
             format="json",
         )
         _add_session_to_request(request)
-        # Stale binding from an earlier org-SSO login in this browser
-        request.session["auth_sso_org_id"] = "org-stale"
-        request.session["auth_sso_provider_id"] = "cfg-stale"
+        # From an earlier org-SSO login in this browser
+        request.session["auth_sso_org_id"] = "org-1"
+        request.session["auth_sso_provider_id"] = "cfg-1"
 
         response = password_login(request)
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn("auth_sso_org_id", request.session)
-        self.assertNotIn("auth_sso_provider_id", request.session)
+        self.assertEqual(request.session["auth_sso_org_id"], "org-1")
+        self.assertEqual(request.session["auth_sso_provider_id"], "cfg-1")
 
 
 _FAKE_GOOGLE_CONFIG = {
