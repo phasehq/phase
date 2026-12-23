@@ -29,6 +29,15 @@ interface SpinnerProps {
   inheritColor?: boolean
 }
 
+/** A cursor in the space of the icon it stands in for, so swapping the two moves nothing */
+export function IconSpinner({ className }: { className: string }) {
+  return (
+    <span className={clsx('inline-flex shrink-0 items-center justify-center', className)}>
+      <Spinner size="xs" inheritColor />
+    </span>
+  )
+}
+
 export default function Spinner({ size, color, inheritColor }: SpinnerProps) {
   const BASE_STYLE =
     'inline-block animate-spin rounded-full border-4 border-solid border-r-transparent align-[-0.125em] motion-reduce:animate-[spin_1.5s_linear_infinite]'

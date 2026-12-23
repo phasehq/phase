@@ -41,6 +41,29 @@ describe('Button', () => {
     expect(button().textContent).toBe('Loading...Save')
   })
 
+  it('shows the spinner where a trailing icon was', async () => {
+    await render({ icon: FaCheck, iconPosition: 'right', isLoading: true })
+    expect(button().textContent).toBe('SaveLoading...')
+  })
+
+  it.each(['sm', 'md', 'lg'] as const)('gives the spinner the size of a %s icon', async (size) => {
+    const sizeOf = (el: Element) => el.getAttribute('class')!.match(/size-\S+/)![0]
+
+    await render({ icon: FaCheck, size })
+    const iconSize = sizeOf(button().querySelector('svg')!)
+
+    await render({ icon: FaCheck, size, isLoading: true })
+    expect(sizeOf(button().querySelector('[role="status"]')!.parentElement!)).toBe(iconSize)
+  })
+
+  it('keeps the space of its label under the spinner when it has no icon', async () => {
+    await render({ isLoading: true })
+    expect(button().querySelector('.invisible')!.textContent).toBe('Save')
+
+    await render({})
+    expect(button().querySelector('.invisible')).toBeNull()
+  })
+
   // Translation replaces the label's text node, which nothing can then be inserted before
   it.each<[string, ButtonProps]>([
     ['no icon', {}],

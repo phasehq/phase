@@ -34,7 +34,7 @@ import {
 import { FaCircle, FaCodeCompare } from 'react-icons/fa6'
 import { Button } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
-import Spinner from '@/components/common/Spinner'
+import Spinner, { IconSpinner } from '@/components/common/Spinner'
 import { HealthDot, SyncRow, syncHref } from '@/components/syncing/EnvSyncsMenu'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { envColor } from '@/utils/environment'
@@ -1006,7 +1006,7 @@ export const DeployControls = ({
       className={clsx(FACE_PRIMARY, !deploying && !dirty && 'opacity-60')}
     >
       {deploying ? (
-        <Spinner size="xs" inheritColor />
+        <IconSpinner className="size-3.5" />
       ) : (
         <FaCloudUploadAlt className="shrink-0 text-sm text-emerald-400" />
       )}
