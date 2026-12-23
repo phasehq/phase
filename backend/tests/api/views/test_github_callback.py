@@ -58,6 +58,14 @@ def _frontend_url():
     return FRONTEND_URL
 
 
+@pytest.fixture(autouse=True)
+def org_refuses_session():
+    """The organisation's SSO and network rules allow the session, unless a
+    test says otherwise."""
+    with patch("api.views.auth.org_refuses_session", return_value=False) as refuses:
+        yield refuses
+
+
 def _patch_apps(org_model):
     """Patch the `apps` registry so get_model returns our stub."""
     mock_apps = MagicMock()
@@ -144,6 +152,26 @@ class TestGithubIntegrationAuthorize:
 
         assert response.status_code == 302
         assert "permission_denied" in response.url
+        assert "gh_int_state" not in request.session
+
+    def test_denied_by_the_orgs_sso_or_network_rules(
+        self, monkeypatch, org_refuses_session
+    ):
+        monkeypatch.setenv("GITHUB_INTEGRATION_CLIENT_ID", "cid-123")
+        from api.views import auth as auth_views
+
+        org = _org()
+        org_refuses_session.return_value = True
+        request = self._post(orgId=str(org.id), returnUrl="/apps")
+        request.user = _user()
+
+        with _patch_apps(_org_model(org)), patch.object(
+            auth_views, "user_has_permission", return_value=True
+        ):
+            response = auth_views.github_integration_authorize(request)
+
+        org_refuses_session.assert_called_once_with(request, org.id)
+        assert response.url == f"{_frontend_url()}/apps?error=access_restricted"
         assert "gh_int_state" not in request.session
 
     def test_unknown_org_is_rejected(self, monkeypatch):
@@ -524,6 +552,28 @@ class TestGithubIntegrationCallback:
             response = auth_views.github_integration_callback(request)
 
         assert "permission_denied" in response.url
+        mock_post.assert_not_called()
+        mock_store.assert_not_called()
+
+    def test_the_orgs_sso_or_network_rules_block_exchange(self, org_refuses_session):
+        from api.views import auth as auth_views
+
+        org = _org()
+        org_refuses_session.return_value = True
+        request = self._callback(
+            {"code": "real-code", "state": "good-state"},
+            session=self._session_for(org.id),
+        )
+        request.user = _user()
+
+        with _patch_apps(_org_model(org)), patch.object(
+            auth_views, "user_has_permission", return_value=True
+        ), patch.object(auth_views.requests, "post") as mock_post, patch.object(
+            auth_views, "store_oauth_token"
+        ) as mock_store:
+            response = auth_views.github_integration_callback(request)
+
+        assert "access_restricted" in response.url
         mock_post.assert_not_called()
         mock_store.assert_not_called()
 

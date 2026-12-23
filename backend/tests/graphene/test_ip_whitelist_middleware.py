@@ -15,6 +15,7 @@ from backend.graphene.middleware import (
     IPRestrictedError,
     IPWhitelistMiddleware,
     OrgSSOEnforcementMiddleware,
+    org_refuses_session,
 )
 from backend.schema import schema as phase_schema
 
@@ -204,3 +205,15 @@ def test_each_organisation_is_looked_up_once_per_request(lookups):
         _resolve("allowed", "no-policies", request=request)
 
     assert lookups.orgs.get.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "org_id, sso_org, refused",
+    [("allowed", None, False), ("allowed", "org", True), ("blocked", None, True)],
+    ids=["neither", "requires SSO", "refuses the address"],
+)
+def test_org_refuses_session(lookups, org_id, sso_org, refused):
+    with patch.object(
+        OrgSSOEnforcementMiddleware, "sso_required_by", return_value=sso_org
+    ):
+        assert org_refuses_session(_request(), org_id) is refused

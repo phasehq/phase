@@ -13,6 +13,7 @@ from api.utils.syncing.auth import store_oauth_token
 from api.utils.access.permissions import user_has_permission
 from api.utils import human_check
 
+from backend.graphene.middleware import org_refuses_session
 from backend.utils.secrets import get_secret
 from api.serializers import (
     ServiceAccountTokenSerializer,
@@ -174,6 +175,9 @@ def github_integration_authorize(request):
     ):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
 
+    if org_refuses_session(request, org.id):
+        return redirect(f"{FRONTEND_URL}{return_url}?error=access_restricted")
+
     # Cloud pins github.com; self-hosted GHE uses the operator's configured host.
     is_cloud = settings.APP_HOST == "cloud"
     is_enterprise = (
@@ -254,6 +258,9 @@ def github_integration_callback(request):
         request.user, "create", "IntegrationCredentials", org
     ):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
+
+    if org_refuses_session(request, org.id):
+        return redirect(f"{FRONTEND_URL}{return_url}?error=access_restricted")
 
     if request.GET.get("error"):
         # User denied the OAuth consent
