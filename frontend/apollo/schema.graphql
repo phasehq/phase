@@ -2085,6 +2085,8 @@ type BulkInviteOrganisationMembersMutation {
 
 input InviteInput {
   email: String!
+
+  """Must be empty. Add people to apps after they join."""
   apps: [String]
   roleId: ID!
 }
