@@ -194,7 +194,7 @@ describe('searching a list that can also make a new user', () => {
   }
   const onPick = jest.fn()
 
-  const search = async (text: string) => {
+  const search = async (text: string, result = {}) => {
     mockUseQuery.mockReturnValue({
       data: {
         rotationProviderResources: ['my-app', 'app', 'mailer'].map((name) => ({
@@ -205,6 +205,7 @@ describe('searching a list that can also make a new user', () => {
       },
       loading: false,
       error: undefined,
+      ...result,
     })
     renderPicker({ field: userField, value: 'existing', config: {}, onPick })
     await act(async () => container.querySelector('button')!.click())
@@ -233,6 +234,28 @@ describe('searching a list that can also make a new user', () => {
 
     await enter()
     expect(onPick).toHaveBeenCalledWith({ user_mode: 'existing', user_name: 'app' })
+  })
+
+  it('takes a typed ID in the same field when the list fails to load', async () => {
+    const refetch = jest.fn().mockResolvedValue({})
+    const enter = await search('billing', {
+      data: undefined,
+      error: new Error('AWS is busy.'),
+      refetch,
+    })
+
+    expect(container.textContent).toContain("Couldn't load the list. AWS is busy.")
+    expect(container.textContent).toContain('New IAM user “billing”')
+    expect(container.querySelectorAll('input')).toHaveLength(1)
+
+    await enter()
+    expect(onPick).toHaveBeenCalledWith({ user_mode: 'existing', user_name: 'billing' })
+    expect(container.querySelectorAll('input')).toHaveLength(0)
+
+    const retry = Array.from(container.querySelectorAll('button')).at(-1)!
+    await act(async () => retry.click())
+    expect(retry.textContent).toBe('Try again')
+    expect(refetch).toHaveBeenCalled()
   })
 
   it('makes a new user out of a name that nothing matches', async () => {

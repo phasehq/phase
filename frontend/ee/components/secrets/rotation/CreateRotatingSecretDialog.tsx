@@ -778,7 +778,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                         </Tab.Panel>
 
                         {/* Manual config */}
-                        <Tab.Panel className="space-y-3">
+                        <Tab.Panel className="space-y-5">
                           {configFields.length === 0 && (
                             <div className="text-2xs text-neutral-500">
                               This provider has no additional configuration.
@@ -791,7 +791,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                       </Tab.Panels>
                     </Tab.Group>
                   ) : (
-                    <div className="space-y-3">
+                    <div className="space-y-5">
                       {configFields.length === 0 && (
                         <div className="text-2xs text-neutral-500">
                           This provider has no additional configuration.

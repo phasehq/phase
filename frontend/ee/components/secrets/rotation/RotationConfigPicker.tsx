@@ -1,6 +1,7 @@
 'use client'
 
 import { RotationProviderResourceType } from '@/apollo/graphql'
+import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { GetRotationProviderResources } from '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql'
 import { isConfigValueMissing, RotationConfigField } from '@/utils/rotation'
@@ -35,15 +36,15 @@ const asList = (value: unknown): string[] =>
       : []
 
 const FieldLabel = ({ field, helpLink }: { field: RotationConfigField; helpLink?: ReactNode }) => (
-  <>
-    <div className="text-xs text-neutral-500 flex items-center gap-2">
-      {field.label}
-      {field.required && <span className="text-red-500">*</span>}
-      {helpLink}
-    </div>
-    {field.help_text && <div className="text-2xs text-neutral-500">{field.help_text}</div>}
-  </>
+  <div className="mb-2 flex items-center gap-1 text-xs text-neutral-500">
+    {field.label}
+    {field.required && <span className="text-red-500">*</span>}
+    {helpLink}
+  </div>
 )
+
+const FieldHelp = ({ field }: { field: RotationConfigField }) =>
+  field.help_text ? <div className="text-2xs text-neutral-500">{field.help_text}</div> : null
 
 // Past this many, the rest are reached by searching.
 const MAX_SHOWN = 100
@@ -56,6 +57,7 @@ const OptionsList = ({
   selectedIds,
   showIds,
   loading,
+  typedIds,
   onPick,
 }: {
   field: RotationConfigField
@@ -64,6 +66,8 @@ const OptionsList = ({
   selectedIds: string[]
   showIds: boolean
   loading: boolean
+  /** The options couldn't be loaded, so what is typed is the option */
+  typedIds: boolean
   onPick: (id: string, typed: string) => void
 }) => {
   const listId = useId()
@@ -78,9 +82,10 @@ const OptionsList = ({
     if (texts.some((text) => text.startsWith(search))) return 1
     return texts.some((text) => text.includes(search)) ? 2 : 3
   }
+  const listed = typedIds && typed ? [{ id: typed, name: typed, description: 'Use this existing ID' }] : options
   const matches = search
-    ? options.filter((o) => rank(o) < 3).sort((a, b) => rank(a) - rank(b))
-    : options
+    ? listed.filter((o) => rank(o) < 3).sort((a, b) => rank(a) - rank(b))
+    : listed
   // A name that is taken can't be used for a new one.
   const extras = options.some((o) => o.id.toLowerCase() === search) ? [] : extraOptions
   const rows = [...extras, ...matches.slice(0, MAX_SHOWN)]
@@ -115,7 +120,9 @@ const OptionsList = ({
           aria-controls={listId}
           aria-activedescendant={rows.length ? rowId(active) : undefined}
           aria-autocomplete="list"
-          placeholder={extraOptions.length ? 'Search or type a new name' : 'Search'}
+          placeholder={
+            typedIds ? 'Type an ID' : extraOptions.length ? 'Search or type a new name' : 'Search'
+          }
           autoComplete="off"
           spellCheck={false}
           value={query}
@@ -177,7 +184,7 @@ const OptionsList = ({
             </Fragment>
           )
         })}
-        {(loading || matches.length === 0) && (
+        {(loading || matches.length === 0) && !typedIds && (
           <div className="px-2 py-1.5 text-xs text-neutral-500">
             {loading ? 'Loading…' : search ? `No results for “${typed}”` : 'No options found'}
           </div>
@@ -201,6 +208,7 @@ const OptionsPicker = ({
   showIds = true,
   extraOptions = [],
   loading = false,
+  typedIds = false,
 }: {
   field: RotationConfigField
   options: PickerOption[]
@@ -210,6 +218,7 @@ const OptionsPicker = ({
   showIds?: boolean
   extraOptions?: PickerOption[]
   loading?: boolean
+  typedIds?: boolean
 }) => {
   const multiple = field.field_type === 'list'
   const selectedIds = multiple ? asList(value) : typeof value === 'string' && value ? [value] : []
@@ -261,6 +270,7 @@ const OptionsPicker = ({
               selectedIds={selectedIds}
               showIds={showIds}
               loading={loading}
+              typedIds={typedIds}
               onPick={(id, typed) => {
                 if (multiple)
                   return onChange(
@@ -303,6 +313,7 @@ export const RotationChoicePicker = ({
       placeholder={`Select ${field.label}`}
       showIds={false}
     />
+    <FieldHelp field={field} />
   </div>
 )
 
@@ -352,7 +363,7 @@ export const RotationResourcePicker = ({
     else onChangeRef.current(field.field_type === 'list' ? [] : '')
   }, [scopedConfigKey, field.field_type, picks])
 
-  const { data, loading, error } = useQuery(GetRotationProviderResources, {
+  const { data, loading, error, refetch } = useQuery(GetRotationProviderResources, {
     variables: {
       providerId,
       authenticationId: credentialId ?? '',
@@ -365,6 +376,7 @@ export const RotationResourcePicker = ({
       !field.resource_type ||
       (field.depends_on ?? []).some((id) => isConfigValueMissing(scopedConfig[id])),
     fetchPolicy: 'network-only',
+    notifyOnNetworkStatusChange: true,
     context: { suppressGlobalErrorToast: true },
   })
 
@@ -419,34 +431,13 @@ export const RotationResourcePicker = ({
         <div className="text-2xs text-neutral-500">
           Pick service credentials in the previous step to load options.
         </div>
-      ) : error ? (
-        <div className="space-y-1">
-          <div className="text-2xs text-red-500">
-            Couldn&apos;t load options: {error.message}. Enter{' '}
-            {multiple ? 'comma-separated IDs' : 'the ID'} manually.
-          </div>
-          {picks && (
-            <OptionsPicker
-              field={field}
-              options={[]}
-              extraOptions={extraOptions}
-              value={pickedValue}
-              onChange={pick}
-              placeholder="Enter the ID below"
-            />
-          )}
-          <Input
-            className="font-mono ph-no-capture"
-            value={
-              typeof pickedValue === 'string' && !pickedValue.startsWith(MODE_PREFIX)
-                ? pickedValue
-                : multiple
-                  ? asList(pickedValue).join(', ')
-                  : ''
-            }
-            setValue={(v) => pick(v)}
-          />
-        </div>
+      ) : error && !picks ? (
+        <Input
+          className="font-mono ph-no-capture"
+          placeholder={multiple ? 'Comma-separated IDs' : 'ID'}
+          value={multiple ? asList(value).join(', ') : typeof value === 'string' ? value : ''}
+          setValue={(v) => onChange(v)}
+        />
       ) : (
         <OptionsPicker
           field={field}
@@ -455,11 +446,27 @@ export const RotationResourcePicker = ({
           value={pickedValue}
           onChange={pick}
           loading={loading}
+          typedIds={Boolean(error)}
           placeholder={
-            loading ? 'Loading…' : options.length ? `Select ${field.label}` : 'No options found'
+            loading
+              ? 'Loading…'
+              : error
+                ? 'Type an ID'
+                : options.length
+                  ? `Select ${field.label}`
+                  : 'No options found'
           }
         />
       )}
+      {error && !loading && (
+        <div className="flex items-start justify-between gap-4 text-2xs">
+          <div className="text-red-500">Couldn&apos;t load the list. {error.message}</div>
+          <Button type="button" variant="text" size="sm" onClick={() => refetch().catch(() => {})}>
+            Try again
+          </Button>
+        </div>
+      )}
+      <FieldHelp field={field} />
     </div>
   )
 }

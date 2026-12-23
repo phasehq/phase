@@ -119,7 +119,7 @@ const CREDENTIAL_STATUS_STYLES: Partial<
     color: 'text-blue-500',
     bg: 'bg-blue-400/10',
     ring: 'ring-blue-400/30',
-    label: 'Applying',
+    label: 'Rotating in AWS',
   },
 }
 
