@@ -13,6 +13,7 @@ from api.models import RotatingSecret, RotatingSecretCredential
 from ee.integrations.secrets.providers.base import MintResult
 from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
+    ProviderNotFound,
     ProviderTransientError,
 )
 from ee.integrations.secrets.rotation import engine
@@ -324,6 +325,44 @@ def test_rotate_now_waits_its_turn_then_drops_every_other_credential_at_once(slo
     slow.revoke(old)
     assert old.status == "revoked"
     slow.provider.revoke.assert_not_called()
+
+
+def test_rotate_now_waits_for_a_new_user_to_join_its_group(slow):
+    slow.add("pending")
+    slow.provider.finish_mint.return_value = False
+    with pytest.raises(ProviderTransientError, match="still applying"):
+        engine.manual_rotate(slow.rs)
+    slow.provider.mint.assert_not_called()
+
+    # Deleted by hand meanwhile: rotating makes it again.
+    slow.provider.finish_mint.side_effect = ProviderNotFound("gone")
+    engine.manual_rotate(slow.rs)
+    slow.provider.mint.assert_called_once()
+
+
+def test_rotate_now_finishes_a_user_it_had_to_make_again(slow):
+    old = slow.add("active")
+    slow.provider.mint.side_effect = lambda *args, **kwargs: replace(slow._mint(), finished=False)
+
+    engine.manual_rotate(slow.rs)
+    new = slow.credentials[-1]
+    assert (new.status, old.status, slow.served) == ("pending", "revoking", [new])
+
+    slow.settled = True
+    slow.rotate()
+    slow.provider.finish_mint.assert_called_once()
+    slow.provider.mint.assert_called_once()
+    assert (new.status, slow.served) == ("active", [new])
+
+
+def test_deleting_the_service_credentials_stops_a_rotation_that_is_being_applied(slow):
+    slow.add("pending")
+    slow.rs.authentication_id = None
+
+    slow.rotate()
+
+    assert (slow.rs.health, slow.rs.is_active) == (RotatingSecret.FAILED, False)
+    assert "Service credentials are missing" in slow.rs.last_failure_reason
 
 
 def test_a_change_that_never_ends_is_reported(slow):

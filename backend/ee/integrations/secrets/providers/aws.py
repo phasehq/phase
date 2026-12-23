@@ -144,8 +144,9 @@ def _translate_error(
         if code in _TRANSIENT_ERROR_CODES or (status or 0) >= 500:
             return ProviderTransientError(
                 message,
-                user_message=_with_detail(
-                    f"AWS is busy or unavailable ({code}). Will retry", aws_message
+                user_message=(
+                    f"AWS is busy or unavailable ({_with_detail(code, aws_message).rstrip('.')}). "
+                    "Will retry."
                 ),
                 raw=raw,
             )

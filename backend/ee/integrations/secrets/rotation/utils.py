@@ -77,6 +77,11 @@ def validate_key_map(
     ]
 
 
+def request_message(error: ProviderError) -> str:
+    # Written for the schedule, which retries. A request doesn't.
+    return error.user_message.replace("Will retry", "Try again in a few minutes")
+
+
 def validate_provider_config(provider_id: str, config: dict) -> None:
     provider_cls = get_provider(provider_id)
     effective = {

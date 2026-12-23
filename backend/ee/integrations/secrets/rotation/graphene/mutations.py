@@ -47,6 +47,7 @@ from ee.integrations.secrets.rotation.providers import ROTATION_PROVIDERS, get_p
 from ee.integrations.secrets.rotation.utils import (
     assert_sse_enabled,
     check_account,
+    request_message,
     target_in_use,
     validate_key_map,
     validate_provider_config,
@@ -86,11 +87,6 @@ def _check_interval(provider_id: str, seconds: int) -> None:
     minimum = int(get_provider(provider_id).min_rotation_interval.total_seconds())
     if seconds < minimum:
         raise GraphQLError(f"Rotation interval must be at least {minimum} seconds")
-
-
-def _message(error: ProviderError) -> str:
-    # Written for the schedule, which retries. A request doesn't.
-    return error.user_message.replace("Will retry", "Try again in a few minutes")
 
 
 def _audit_actor(info, organisation):
@@ -200,7 +196,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 org, get_credentials(authentication.id), provider, config
             )
         except ProviderError as e:
-            raise GraphQLError(_message(e))
+            raise GraphQLError(request_message(e))
         if in_use:
             raise GraphQLError(
                 "Another rotating secret already rotates this user. Pick another user."
@@ -284,7 +280,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
                 perform_initial_rotation(rs, actor_kwargs=actor_kwargs)
         except ProviderError as e:
             raise GraphQLError(
-                f"Failed to mint initial credential: {_message(e)}"
+                f"Failed to mint initial credential: {request_message(e)}"
                 + (" The key you chose is already deleted." if key_deleted else "")
             )
 
@@ -386,7 +382,7 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
             try:
                 check_account(rs, get_credentials(new_auth.id))
             except ProviderError as e:
-                raise GraphQLError(_message(e))
+                raise GraphQLError(request_message(e))
             rs.authentication = new_auth
             changed["authentication_id"] = str(new_auth.id)
 
@@ -520,7 +516,7 @@ class ManualRotateRotatingSecretMutation(graphene.Mutation):
             engine_manual_rotate(rs, actor_kwargs=actor_kwargs)
         except ProviderError as e:
             # str(e) leaks raw provider response excerpts.
-            raise GraphQLError(e.user_message)
+            raise GraphQLError(request_message(e))
         rs.refresh_from_db()
         log_audit_event(
             organisation=org,
@@ -623,7 +619,7 @@ class TakeOverRotatingSecretCredentialsMutation(graphene.Mutation):
                 actor_kwargs=_actor_kwargs(info, organisation=org),
             )
         except ProviderError as e:
-            raise GraphQLError(e.user_message)
+            raise GraphQLError(request_message(e))
         rotate_soon(rs)
         log_audit_event(
             organisation=org,

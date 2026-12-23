@@ -180,6 +180,20 @@ def _held(provider_cls, rotating_secret):
         yield
 
 
+def _service_credentials(rotating_secret) -> dict:
+    # ProviderCredentials FK is SET_NULL on delete — surface a typed error
+    # so the failure path records the event and pauses the schedule.
+    if not rotating_secret.authentication_id:
+        raise ProviderConfigError(
+            "Rotating secret has no root credentials",
+            user_message=(
+                "Service credentials are missing. Reattach a provider credential "
+                "in the rotating-secret config and resume rotation."
+            ),
+        )
+    return get_credentials(rotating_secret.authentication_id)
+
+
 def _is_settled(rotating_secret) -> bool:
     provider_cls = get_provider(rotating_secret.provider)
     if not provider_cls.applies_slowly or not rotating_secret.authentication_id:
@@ -187,6 +201,26 @@ def _is_settled(rotating_secret) -> bool:
     return provider_cls.is_settled(
         get_credentials(rotating_secret.authentication_id), rotating_secret.config
     )
+
+
+def _is_minting(rotating_secret) -> bool:
+    """Whether the provider still has steps of the last mint to take."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    provider_cls = get_provider(rotating_secret.provider)
+    if (
+        not provider_cls.applies_slowly
+        or not rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING
+        ).exists()
+    ):
+        return False
+    try:
+        return not provider_cls.finish_mint(
+            _service_credentials(rotating_secret), rotating_secret.config
+        )
+    except ProviderNotFound:
+        # Someone deleted what it was minting on, so a new mint starts over.
+        return False
 
 
 def _wait_until_settled(rotating_secret) -> None:
@@ -342,17 +376,7 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
 
     provider_cls = get_provider(rotating_secret.provider)
-    # ProviderCredentials FK is SET_NULL on delete — surface a typed error
-    # so the failure path records the event and pauses the schedule.
-    if not rotating_secret.authentication_id:
-        raise ProviderConfigError(
-            "Rotating secret has no root credentials",
-            user_message=(
-                "Service credentials are missing. Reattach a provider credential "
-                "in the rotating-secret config and resume rotation."
-            ),
-        )
-    root_creds = get_credentials(rotating_secret.authentication_id)
+    root_creds = _service_credentials(rotating_secret)
 
     attempt_number = rotating_secret.consecutive_failure_count + 1
     record_event(
@@ -425,9 +449,12 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         ) from e
 
     # Saved before it's known to work, as a killed run would lose it.
-    pending = not manual and (
-        provider_cls.applies_slowly
-        or (result.wait_until_usable is not None and _has_active(rotating_secret))
+    pending = not result.finished or (
+        not manual
+        and (
+            provider_cls.applies_slowly
+            or (result.wait_until_usable is not None and _has_active(rotating_secret))
+        )
     )
     if result.wait_until_usable and not pending:
         result.wait_until_usable()
@@ -446,7 +473,7 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
                 encrypted_values=encrypted,
                 metadata=sanitize(result.metadata),
             )
-            if not pending or not _has_active(rotating_secret):
+            if manual or not pending or not _has_active(rotating_secret):
                 _materialise_secret_rows(rotating_secret, cred)
     except Exception as e:
         logger.exception(
@@ -606,7 +633,9 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
         except Exception:
             # The rotating secret is rolled back, so nothing else would remove
             # a user this attempt created.
-            run_teardown(**teardown_args(rotating_secret))
+            args = teardown_args(rotating_secret)
+            if run_teardown(**args):
+                teardown_rotating_secret.delay(**args)
             raise
         if cred.status == RotatingSecretCredential.PENDING:
             _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL)
@@ -683,7 +712,7 @@ def perform_rotation(
                 provider_cls = get_provider(rs.provider)
                 if cred:
                     if provider_cls.applies_slowly and not provider_cls.finish_mint(
-                        get_credentials(rs.authentication_id), rs.config
+                        _service_credentials(rs), rs.config
                     ):
                         _wait_until_settled(rs)
                         return
@@ -1086,7 +1115,7 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
     ]
 
     provider_cls = get_provider(rotating_secret.provider)
-    if not _is_settled(rotating_secret):
+    if not _is_settled(rotating_secret) or _is_minting(rotating_secret):
         message = f"{provider_cls.name} is still applying the last change. Try again in a few minutes."
         raise ProviderTransientError(message, user_message=message)
 

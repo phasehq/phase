@@ -19,6 +19,7 @@ from ee.integrations.secrets.providers.exceptions import (
 )
 from ee.integrations.secrets.rotation.providers import all_providers, get_provider
 from ee.integrations.secrets.rotation.utils import (
+    request_message,
     target_in_use,
     untracked_credentials,
     validate_provider_config,
@@ -164,7 +165,7 @@ def resolve_rotation_provider_import_template(
     try:
         config = importer(root_creds, template_ref)
     except ProviderError as e:
-        raise GraphQLError(e.user_message)
+        raise GraphQLError(request_message(e))
 
     if config is None:
         raise GraphQLError(
@@ -218,7 +219,7 @@ def resolve_rotation_provider_resources(
             root_creds, resource_type, scoped_config
         )
     except ProviderError as e:
-        raise GraphQLError(e.user_message)
+        raise GraphQLError(request_message(e))
 
     return [
         RotationProviderResourceType(
@@ -295,7 +296,7 @@ def resolve_rotation_existing_credentials(
         # The role may not list keys, and rotating works without it.
         return []
     except ProviderError as e:
-        raise GraphQLError(e.user_message)
+        raise GraphQLError(request_message(e))
     return [RotationExistingCredentialType(**asdict(c)) for c in existing]
 
 

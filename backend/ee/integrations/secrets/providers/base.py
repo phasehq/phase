@@ -99,6 +99,8 @@ class MintResult:
     # For a credential the provider takes a few seconds to accept. Returns
     # once it does, or after a timeout.
     wait_until_usable: Callable[[], None] | None = None
+    # False while steps are left for finish_mint.
+    finished: bool = True
 
 
 class CredentialProvider(abc.ABC):

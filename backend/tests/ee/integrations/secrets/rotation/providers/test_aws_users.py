@@ -18,6 +18,7 @@ from ee.integrations.secrets.providers.aws_elasticache import AWSElastiCacheProv
 from ee.integrations.secrets.providers.base import ExistingCredential
 from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
+    ProviderNotFound,
     ProviderTransientError,
 )
 from ee.integrations.secrets.rotation import engine, utils
@@ -257,6 +258,17 @@ def test_revoking_leaves_only_the_passwords_still_in_use(ec, live, kept):
         assert len(passwords) == 1 and len(passwords[0]) == 40
 
 
+def test_a_user_switched_to_iam_keeps_signing_in_with_it(ec):
+    ec.describe_users.return_value = {"Users": [{**USER, "Authentication": {"Type": "iam"}}]}
+
+    with pytest.raises(ProviderNotFound):
+        AWSElastiCacheProvider.revoke(
+            ROOT, f"{ACCOUNT}:eu-central-1:app-user:abcd", live_values=[]
+        )
+
+    ec.modify_user.assert_not_called()
+
+
 def test_a_revoke_in_another_account_changes_nothing(ec):
     with pytest.raises(ProviderConfigError):
         AWSElastiCacheProvider.revoke(
@@ -313,6 +325,33 @@ def test_a_new_user_gets_its_groups_engine_and_joins_it(ec):
     assert create["Tags"] == [{"Key": "phase-rotating-secret", "Value": "rs-1"}]
     assert create["Engine"] == "redis"
     ec.modify_user_group.assert_called_once_with(UserGroupId="app-group", UserIdsToAdd=["phase-app"])
+
+
+def test_a_username_the_group_already_has_is_refused_before_a_user_is_created(ec):
+    ec.describe_users.side_effect = _error("UserNotFound")
+    ec.describe_user_groups.return_value = {"UserGroups": [{"UserIds": ["other-id"]}]}
+    ec.get_paginator.return_value.paginate.return_value = [
+        {"Users": [{"UserId": "other-id", "UserName": "phase-app"}]}
+    ]
+
+    with pytest.raises(ProviderConfigError) as exc:
+        AWSElastiCacheProvider.mint(ROOT, EC_CREATE, caller_id="rs-1", live_values=[])
+
+    assert "already has a user named 'phase-app'" in exc.value.user_message
+    ec.create_user.assert_not_called()
+
+
+def test_a_deleted_group_is_noticed_before_a_password_is_dropped(ec):
+    ec.list_tags_for_resource.return_value = {
+        "TagList": [{"Key": "phase-rotating-secret", "Value": "rs-1"}]
+    }
+    ec.describe_user_groups.side_effect = _error("UserGroupNotFound")
+
+    with pytest.raises(ProviderConfigError) as exc:
+        AWSElastiCacheProvider.mint(ROOT, EC_CREATE, caller_id="rs-1", live_values=[])
+
+    assert "user group 'app-group' wasn't found" in exc.value.user_message
+    ec.modify_user.assert_not_called()
 
 
 # ---- Engine and mutations -------------------------------------------------------
@@ -373,12 +412,18 @@ def test_a_failed_first_mint_removes_what_it_created():
     ), patch.object(
         engine, "_mint_once", side_effect=ProviderTransientError("busy", user_message="busy")
     ), patch.object(engine, "decrypt_credentials", return_value=ROOT), patch.object(
-        AWSProvider, "teardown", return_value={"deleted": True}
-    ) as teardown:
+        AWSProvider,
+        "teardown",
+        side_effect=[{"deleted": True}, ProviderTransientError("busy", user_message="busy")],
+    ) as teardown, patch.object(engine.teardown_rotating_secret, "delay") as retry:
         with pytest.raises(ProviderTransientError):
             engine.perform_initial_rotation(rotating_secret, actor_kwargs={})
+        teardown.assert_called_once_with(ROOT, CREATE, caller_id="rs-1")
+        retry.assert_not_called()
 
-    teardown.assert_called_once_with(ROOT, CREATE, caller_id="rs-1")
+        with pytest.raises(ProviderTransientError):
+            engine.perform_initial_rotation(rotating_secret, actor_kwargs={})
+        assert retry.call_args.kwargs["caller_id"] == "rs-1"
 
 
 @pytest.mark.parametrize(

@@ -117,6 +117,10 @@ def _owner(ec, user: dict) -> str | None:
     return next((t.get("Value") for t in tags if t.get("Key") == OWNER_TAG), None)
 
 
+def _signs_in_with_iam(user: dict) -> bool:
+    return (user.get("Authentication") or {}).get("Type") == "iam"
+
+
 def _still_applying(user_id: str) -> ProviderBusyError:
     return ProviderBusyError(
         f"ElastiCache user {user_id} is still applying a change",
@@ -139,10 +143,49 @@ def _active_user(ec, user_id: str, timeout: float) -> dict | None:
         time.sleep(_POLL_SECONDS)
 
 
+def _user_not_found(user_id: str, region: str) -> ProviderNotFound:
+    return ProviderNotFound(
+        f"ElastiCache user {user_id} not found in {region}",
+        user_message=f"ElastiCache user '{user_id}' wasn't found in {region}.",
+    )
+
+
+def _user_group(ec, group_id: str) -> dict:
+    groups = []
+    try:
+        groups = ec.describe_user_groups(UserGroupId=group_id).get("UserGroups")
+    except ClientError as e:
+        if error_code(e) != "UserGroupNotFound":
+            raise
+    if not groups:
+        raise ProviderConfigError(
+            f"ElastiCache user group {group_id} not found",
+            user_message=f"ElastiCache user group '{group_id}' wasn't found.",
+        )
+    return groups[0]
+
+
+def _check_username(ec, group: dict, user_name: str) -> None:
+    """A group takes a username once. It can't say so while it's busy."""
+    ids = group.get("UserIds")
+    if not ids:
+        return
+    pages = ec.get_paginator("describe_users").paginate(
+        Filters=[{"Name": "user-id", "Values": ids}]
+    )
+    if any(user.get("UserName") == user_name for page in pages for user in page["Users"]):
+        raise ProviderConfigError(
+            f"The user group already has a user named {user_name}",
+            user_message=(
+                f"The user group already has a user named '{user_name}'. Enter "
+                "another username."
+            ),
+        )
+
+
 def _join_group(ec, group_id: str, user_id: str) -> bool:
     """Put the user in the group. True once it's in: a busy group takes it later."""
-    group = (ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or [{}])[0]
-    if user_id in (group.get("UserIds") or []):
+    if user_id in (_user_group(ec, group_id).get("UserIds") or []):
         return True
     try:
         ec.modify_user_group(UserGroupId=group_id, UserIdsToAdd=[user_id])
@@ -425,13 +468,14 @@ class AWSElastiCacheProvider(CredentialProvider):
         created = False
         try:
             ec = client(root_creds, "elasticache", region)
+            group = _user_group(ec, group_id) if group_id else {}
             user = _active_user(ec, user_id, cls.busy_timeout_seconds)
             if user is None and group_id:
-                groups = ec.describe_user_groups(UserGroupId=group_id).get("UserGroups") or []
+                _check_username(ec, group, config["new_user_name"])
                 ec.create_user(
                     UserId=user_id,
                     UserName=config["new_user_name"],
-                    Engine=(groups[0] if groups else {}).get("Engine") or "valkey",
+                    Engine=group.get("Engine") or "valkey",
                     AccessString=config["access_string"],
                     AuthenticationMode={"Type": "password", "Passwords": [password]},
                     Tags=[{"Key": OWNER_TAG, "Value": caller_id}],
@@ -456,7 +500,7 @@ class AWSElastiCacheProvider(CredentialProvider):
                             "another ID."
                         ),
                     )
-                if (user.get("Authentication") or {}).get("Type") == "iam":
+                if _signs_in_with_iam(user):
                     raise ProviderConfigError(
                         f"ElastiCache user {user_id} uses IAM authentication",
                         user_message=(
@@ -468,8 +512,7 @@ class AWSElastiCacheProvider(CredentialProvider):
                     UserId=user_id,
                     AuthenticationMode={"Type": "password", "Passwords": passwords},
                 )
-            if group_id:
-                _join_group(ec, group_id, user_id)
+            finished = not group_id or _join_group(ec, group_id, user_id)
             arn = user.get("ARN") or ""
             account = arn.split(":")[4] if arn.count(":") >= 5 else account_of(root_creds)
         except (ClientError, BotoCoreError) as e:
@@ -486,6 +529,7 @@ class AWSElastiCacheProvider(CredentialProvider):
                 "user_created": created,
                 "previous_kept": len(passwords) - 1,
             },
+            finished=finished,
         )
 
     @classmethod
@@ -505,10 +549,16 @@ class AWSElastiCacheProvider(CredentialProvider):
             if current != account:
                 raise other_account(account, current)
             ec = client(root_creds, "elasticache", region)
-            if _active_user(ec, user_id, cls.busy_timeout_seconds) is None:
+            user = _active_user(ec, user_id, cls.busy_timeout_seconds)
+            if user is None:
+                raise _user_not_found(user_id, region)
+            if _signs_in_with_iam(user):
                 raise ProviderNotFound(
-                    f"ElastiCache user {user_id} not found in {region}",
-                    user_message=f"ElastiCache user '{user_id}' wasn't found in {region}.",
+                    f"ElastiCache user {user_id} has no passwords",
+                    user_message=(
+                        f"ElastiCache user '{user_id}' signs in with IAM now, so "
+                        "it has no passwords to remove."
+                    ),
                 )
             ec.modify_user(
                 UserId=user_id,
@@ -566,6 +616,8 @@ class AWSElastiCacheProvider(CredentialProvider):
             ec = client(root_creds, "elasticache", config["region"])
             return _join_group(ec, config["user_group_id"], user_id)
         except (ClientError, BotoCoreError) as e:
+            if error_code(e) == "UserNotFound":
+                raise _user_not_found(user_id, config["region"]) from e
             raise _translate(e, "mint", user_id) from e
 
     @classmethod
