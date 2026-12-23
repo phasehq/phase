@@ -69,23 +69,6 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   ref
 ) {
   const Icon = icon
-  const spinnerColor = () => {
-    switch (variant) {
-      case 'primary':
-        return 'emerald'
-      case 'danger':
-        return 'red'
-      case 'warning':
-        return 'amber'
-      case 'secondary':
-      case 'outline':
-      case 'ghost':
-      case 'menu':
-        return 'neutral'
-      default:
-        return 'emerald'
-    }
-  }
 
   const computedClassName = clsx(
     'inline-flex justify-center items-center max-w-full overflow-hidden font-medium transition-all ease-in-out whitespace-nowrap',
@@ -104,12 +87,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         {!isLoading && Icon && iconPosition === 'left' && (
           <Icon className={clsx(sizeStyles[size].icon, 'shrink-0')} />
         )}
-        {isLoading && <Spinner size="sm" color={spinnerColor()} />}
       </span>
       {children}
       {!isLoading && Icon && iconPosition === 'right' && (
         <Icon className={clsx(sizeStyles[size].icon, 'shrink-0')} />
       )}
+      {isLoading && <Spinner size="xs" />}
     </button>
   )
 })

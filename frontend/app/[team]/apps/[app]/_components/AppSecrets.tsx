@@ -2042,7 +2042,7 @@ export const AppSecrets = ({
       return false
     }
 
-    // A sealed value is written once: one saved empty would stay empty until the secret is deleted
+    // A saved sealed value can't be seen, so an empty one would go unnoticed
     const savedById = new Map(flattenAppSecrets(serverAppSecrets).map((saved) => [saved.id, saved]))
     const blankSealed = flattenAppSecrets(clientAppSecrets).filter(
       (secret) =>
@@ -2060,7 +2060,7 @@ export const AppSecrets = ({
       const others = blankSealed.length - sameKey.length
       const more = others > 0 ? ` (and ${others} more)` : ''
       toast.error(
-        `A sealed secret can't be saved without a value, as it can't be changed later: ${first.key} in ${where}${more}. Add a value there, or delete it.`
+        `A sealed secret can't be saved without a value: ${first.key} in ${where}${more}. Add a value there, or delete it.`
       )
       return false
     }

@@ -529,10 +529,6 @@ class E2EESecretsView(APIView):
                     "comment": secret["comment"],
                 }
 
-                # For sealed secrets, preserve existing encrypted value
-                if secret_obj.type == "sealed":
-                    secret_data["value"] = secret_obj.value
-
                 # Set type if provided
                 if "type" in secret:
                     secret_data["type"] = secret["type"]
@@ -1159,10 +1155,6 @@ class PublicSecretsView(APIView):
                     "version": secret_obj.version + 1,
                     "comment": secret["comment"],
                 }
-
-                # For sealed secrets, preserve existing encrypted value
-                if secret_obj.type == "sealed":
-                    secret_data["value"] = secret_obj.value
 
                 # Set type if provided
                 if "type" in secret:
