@@ -218,9 +218,10 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
           disabled={!credentialsUpdated || validating || saving}
           variant="primary"
           onClick={handleSaveUpdatedCredentials}
+          icon={FaCheck}
           isLoading={validating || saving}
         >
-          <FaCheck /> {validating ? 'Validating…' : 'Save'}
+          {validating ? 'Validating…' : 'Save'}
         </Button>
       </div>
     </div>

@@ -337,8 +337,13 @@ export const ShareSecretDialog = ({
                       </div>
 
                       <div className="flex justify-end">
-                        <Button type="submit" variant="primary" isLoading={loading}>
-                          <FaShareAlt /> Generate link
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          icon={FaShareAlt}
+                          isLoading={loading}
+                        >
+                          Generate link
                         </Button>
                       </div>
                     </form>

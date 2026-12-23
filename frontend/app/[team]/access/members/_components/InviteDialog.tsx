@@ -499,8 +499,12 @@ export const InviteDialog = (props: { organisationId: string }) => {
                   <Button variant="secondary" type="button" onClick={closeModal}>
                     Cancel
                   </Button>
-                  <Button variant="primary" type="submit" isLoading={mutationLoading}>
-                    <FaEnvelope />
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    icon={FaEnvelope}
+                    isLoading={mutationLoading}
+                  >
                     <span>{`Invite${invites.length > 1 ? ` ${invites.length} users` : ''}`}</span>
                   </Button>
                 </div>
