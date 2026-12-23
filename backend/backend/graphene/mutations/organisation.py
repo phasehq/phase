@@ -36,7 +36,6 @@ import graphene
 from django.db import transaction
 from graphql import GraphQLError
 from api.models import (
-    App,
     Organisation,
     CustomUser,
     OrganisationMember,
@@ -335,7 +334,10 @@ class ChangeAccountPasswordMutation(graphene.Mutation):
 
 class InviteInput(graphene.InputObjectType):
     email = graphene.String(required=True)
-    apps = graphene.List(graphene.String)
+    apps = graphene.List(
+        graphene.String,
+        description="Must be empty. Add people to apps after they join.",
+    )
     role_id = graphene.ID(required=True)
 
 
@@ -356,6 +358,13 @@ class BulkInviteOrganisationMembersMutation(graphene.Mutation):
 
         if not user_is_org_member(info.context.user, org_id):
             raise GraphQLError("You don’t have permission to perform this action")
+
+        # Access to an app comes with its keys, and only a member has keys of
+        # their own to wrap them with. The REST API refuses this as well.
+        if any(invite.apps for invite in invites):
+            raise GraphQLError(
+                "An invite can't include apps. Add people to apps after they join."
+            )
 
         invited_by = OrganisationMember.objects.get(
             user=info.context.user, organisation_id=org_id, deleted_at=None
@@ -385,7 +394,6 @@ class BulkInviteOrganisationMembersMutation(graphene.Mutation):
 
         for invite in invites:
             email = invite.email.lower().strip()
-            apps = invite.apps or []
             role_id = invite.role_id
 
             if email in pending_emails:
@@ -416,11 +424,9 @@ class BulkInviteOrganisationMembersMutation(graphene.Mutation):
                 raise GraphQLError(assignment_error)
 
             pending_emails.add(email)
-            pending_invites.append((email, apps, role_id, role))
+            pending_invites.append((email, role_id, role))
 
-        for email, apps, role_id, role in pending_invites:
-            app_scope = App.objects.filter(id__in=apps)
-
+        for email, role_id, role in pending_invites:
             new_invite = OrganisationMemberInvite.objects.create(
                 organisation=org,
                 role_id=role_id,
@@ -428,7 +434,6 @@ class BulkInviteOrganisationMembersMutation(graphene.Mutation):
                 invitee_email=email,
                 expires_at=expiry,
             )
-            new_invite.apps.set(app_scope)
 
             try:
                 send_invite_email_job(new_invite)
@@ -568,8 +573,6 @@ class CreateOrganisationMemberMutation(graphene.Mutation):
                 wrapped_keyring=wrapped_keyring,
                 wrapped_recovery=wrapped_recovery,
             )
-
-            org_member.apps.set(invite.apps.all())  # broken
 
             invite.valid = False
             invite.save()

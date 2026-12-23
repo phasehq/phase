@@ -1469,6 +1469,7 @@ export type InspectPasskeyRegistrationMutation = {
 };
 
 export type InviteInput = {
+  /** Must be empty. Add people to apps after they join. */
   apps?: InputMaybe<Array<InputMaybe<Scalars['String']['input']>>>;
   email: Scalars['String']['input'];
   roleId: Scalars['ID']['input'];
