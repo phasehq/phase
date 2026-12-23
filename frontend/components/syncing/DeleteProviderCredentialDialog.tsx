@@ -94,9 +94,9 @@ export const DeleteProviderCredentialDialog = (props: {
                     {credential.syncCount! > 0 && (
                       <p className="text-neutral-500">
                         Doing so will disrupt{' '}
-                        <span>{plural(credential.syncCount ?? 0, 'integration')}</span> (syncs or
-                        log streams). You will need to assign new credentials for them to continue
-                        working.
+                        <span>{plural(credential.syncCount ?? 0, 'integration')}</span> (syncs, log
+                        streams, rotating or dynamic secrets). You will need to assign new
+                        credentials for them to continue working.
                       </p>
                     )}
                     <div className="flex items-center gap-4">
