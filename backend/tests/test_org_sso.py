@@ -1720,6 +1720,13 @@ class OrgSSOEnforcementEveryOrgTest(unittest.TestCase):
             dynamic_secret_id="dynamic-sso",
         )
 
+    def test_an_unknown_organisation_does_not_hide_another(self):
+        self.assertRefused(
+            "updateAwsDynamicSecret",
+            organisation_id="org-0-unknown",  # sorts first
+            dynamic_secret_id="dynamic-sso",
+        )
+
     def test_scim_token(self):
         from api import models
 

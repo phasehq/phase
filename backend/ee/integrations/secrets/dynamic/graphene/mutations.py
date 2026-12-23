@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 
 class DeleteDynamicSecretMutation(graphene.Mutation):
+    org_argument_models = {"secret_id": "DynamicSecret"}
+
     class Arguments:
         secret_id = graphene.ID(required=True)
 
@@ -63,6 +65,8 @@ class DeleteDynamicSecretMutation(graphene.Mutation):
 
 
 class LeaseDynamicSecret(graphene.Mutation):
+    org_argument_models = {"secret_id": "DynamicSecret"}
+
     class Arguments:
         secret_id = graphene.ID(required=True)
         name = graphene.String(required=False)

@@ -115,7 +115,7 @@ class TestLockChecksEveryOrgARequestNames:
     def test_every_id_in_a_list_is_checked(self):
         with patch(f"{MIDDLEWARE}._model_for_mutation", return_value="Secret"), patch(
             f"{MIDDLEWARE}.resolve_org_ids_via_model",
-            return_value={"org-open", "org-locked"},
+            return_value={"org-a-open", "org-locked"},
         ) as resolve:
             with pytest.raises(OrgPendingDeletionError) as error:
                 self._resolve(ids=["secret-open", "secret-locked"])
@@ -135,7 +135,7 @@ class TestLockChecksEveryOrgARequestNames:
     def test_every_item_of_an_input_list_is_checked(self):
         with patch(
             f"{MIDDLEWARE}.resolve_org_ids_via_model",
-            return_value={"org-open", "org-locked"},
+            return_value={"org-a-open", "org-locked"},
         ) as resolve:
             with pytest.raises(OrgPendingDeletionError):
                 self._resolve(

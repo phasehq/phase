@@ -479,6 +479,8 @@ class ManualRotateRotatingSecretMutation(graphene.Mutation):
 
 
 class RevokeRotatingSecretCredentialMutation(graphene.Mutation):
+    org_argument_models = {"credential_id": "RotatingSecretCredential"}
+
     class Arguments:
         credential_id = graphene.ID(required=True)
 
