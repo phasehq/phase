@@ -100,6 +100,8 @@ export type MeshEdge = {
   key: string
   fromKey: string
   toKey: string
+  workflowId: string
+  connectionId: string
   kind: 'grant'
   grantCount: number
   /** When the Workflow's access to the Connection ends; null when it does not. */
@@ -266,6 +268,8 @@ export function buildMeshModel({
         key: `grant:${workflow.id}:${connectionId}`,
         fromKey: meshNodeKey.workflow(workflow.id),
         toKey: meshNodeKey.connection(connectionId),
+        workflowId: workflow.id,
+        connectionId,
         kind: 'grant',
         grantCount: grants.length,
         expiresAt: meshAccessEnd(grants),

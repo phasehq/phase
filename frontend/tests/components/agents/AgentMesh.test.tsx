@@ -36,7 +36,29 @@ jest.mock('@/components/agents/AgentDialogs', () => ({
     </button>
   ),
 }))
+jest.mock('@/components/agents/AgentGrantExtras', () => ({
+  CanvasGrantDialog: ({
+    agentId,
+    workflow,
+    connection,
+    canReadCredentials,
+    workflowsHref,
+    onDone,
+  }: any) => (
+    <div
+      data-canvas-grant={`${agentId}/${workflow.id}/${connection.id}`}
+      data-names={`${workflow.name} > ${connection.name}`}
+      data-credentials={String(canReadCredentials)}
+      data-href={workflowsHref}
+    >
+      <button type="button" onClick={onDone}>
+        stub-grant-changed
+      </button>
+    </div>
+  ),
+}))
 const mockPush = jest.fn()
+const onGraphChange = jest.fn()
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('@/components/agents/AgentConnectionDialogs', () => ({
   CreateConnectionDialog: () => <button type="button">stub-create-connection</button>,
@@ -100,6 +122,18 @@ const model = buildMeshModel({
   ],
 })
 
+// jsdom's selector engine does not know :focus-visible: a test says whose focus it is.
+let keyboardFocus = false
+const matches = Element.prototype.matches
+beforeAll(() => {
+  Element.prototype.matches = function (selector: string) {
+    return selector === ':focus-visible' ? keyboardFocus : matches.call(this, selector)
+  }
+})
+afterAll(() => {
+  Element.prototype.matches = matches
+})
+
 describe('AgentMesh', () => {
   let container: HTMLDivElement
   let root: Root
@@ -127,7 +161,7 @@ describe('AgentMesh', () => {
           model={meshModel}
           services={[{ serviceType: 'aws', displayName: 'AWS', provider: 'aws' }]}
           permissions={{ ...permissions, ...overrides }}
-          onGraphChange={() => {}}
+          onGraphChange={onGraphChange}
         />
       )
     })
@@ -280,7 +314,10 @@ describe('AgentMesh', () => {
 
     const card = container.querySelector('[data-mesh-node="agent:agent-1"]')!
     const rows = Array.from(card.querySelectorAll('[data-mesh-node^="workflow:"]'))
-    expect(rows.map((row) => row.textContent)).toEqual(['DefaultNo grants', 'Releases1 grant'])
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'DefaultNo Connections',
+      'Releases1 Connection',
+    ])
     // One token dialog per card, opening on the default Workflow.
     expect(card.textContent?.match(/stub-mint-token/g)).toHaveLength(1)
     expect(card.textContent).toContain('stub-mint-token:default:CODEX')
@@ -327,6 +364,12 @@ describe('AgentMesh', () => {
         ],
       })
     const clocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-mesh-expiry]'))
+    // The one note of a connector, shown while the pointer is on its line or its clock.
+    const hint = () => container.querySelector('[data-mesh-edge-hint]')?.textContent ?? null
+    const point = async (target: Element, type: 'mouseover' | 'mouseout' = 'mouseover') =>
+      act(async () => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true }))
+      })
 
     beforeEach(() => jest.spyOn(Date, 'now').mockReturnValue(NOW))
     afterEach(() => jest.restoreAllMocks())
@@ -337,7 +380,13 @@ describe('AgentMesh', () => {
       expect(container.querySelectorAll('[data-mesh-edges] > g > path')).toHaveLength(2)
       expect(clocks()).toHaveLength(1)
       expect(clocks()[0].querySelector('svg')).not.toBeNull()
-      expect(clocks()[0].textContent).toBe('Expires in 3 hours')
+      // The clock is the icon alone: what it says is the connector's note.
+      expect(clocks()[0].textContent).toBe('')
+      expect(hint()).toBeNull()
+      await point(clocks()[0])
+      expect(hint()).toBe('Expires in 3 hours')
+      await point(clocks()[0], 'mouseout')
+      expect(hint()).toBeNull()
     })
 
     test.each([
@@ -346,8 +395,9 @@ describe('AgentMesh', () => {
       ['2026-12-09T11:55:00Z', 'Expired 5 minutes ago'],
     ])('a grant ending at %s reads "%s"', async (expiresAt, text) => {
       await renderMesh({}, expiring(expiresAt))
+      await point(clocks()[0])
 
-      expect(clocks()[0].textContent).toBe(text)
+      expect(hint()).toBe(text)
     })
 
     test('a grant with no end has no clock', async () => {
@@ -359,18 +409,15 @@ describe('AgentMesh', () => {
     test('the hover reads the time again, and a new end shows without a new line', async () => {
       await renderMesh({}, expiring('2026-12-09T15:00:00Z'))
       ;(Date.now as jest.Mock).mockReturnValue(NOW + 2 * 60 * 60 * 1000)
-      await act(async () => {
-        clocks()[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-      })
-      expect(clocks()[0].textContent).toBe('Expires in 1 hour')
+      await point(clocks()[0])
+      expect(hint()).toBe('Expires in 1 hour')
 
       // jsdom measures every card at the same place, so the line itself does not change.
       ;(Date.now as jest.Mock).mockReturnValue(NOW)
-      await act(async () => {
-        clocks()[0].dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
-      })
+      await point(clocks()[0], 'mouseout')
       await renderMesh({}, expiring('2026-12-10T12:00:00Z'))
-      expect(clocks()[0].textContent).toBe('Expires tomorrow')
+      await point(clocks()[0])
+      expect(hint()).toBe('Expires in 1 day')
     })
 
     test('dims with its connector while another Agent is in focus', async () => {
@@ -382,6 +429,165 @@ describe('AgentMesh', () => {
           .dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
       })
       expect(clocks()[0].className).toContain('opacity-10')
+    })
+
+    describe('for a member who may manage grants', () => {
+      const manage = { canManageGrants: true, canReadCredentials: true }
+      // Each connector has a target for the pointer and a button for the keyboard.
+      const controls = () =>
+        Array.from(
+          container.querySelectorAll<SVGPathElement>(
+            '[data-mesh-edge-controls] [data-mesh-edge-pointer]'
+          )
+        )
+      const buttons = () =>
+        Array.from(
+          container.querySelectorAll<SVGPathElement>('[data-mesh-edge-controls] [role="button"]')
+        )
+      const opened = () => container.querySelector<HTMLElement>('[data-canvas-grant]')
+      const lines = () =>
+        Array.from(container.querySelectorAll<SVGPathElement>('[data-mesh-edges] > g > path'))
+
+      test('every connector is a control that names what it joins', async () => {
+        await renderMesh(manage, expiring('2026-12-09T15:00:00Z'))
+
+        expect(buttons().map((button) => button.getAttribute('aria-label'))).toEqual([
+          "Manage Deploy's access to AWS",
+          "Manage Audit's access to Logs",
+        ])
+        for (const button of buttons()) {
+          expect(button.getAttribute('tabindex')).toBe('0')
+          expect(button.style.pointerEvents).toBe('none')
+        }
+        expect(controls()).toHaveLength(2)
+        for (const control of controls()) {
+          // Only the stroke takes the pointer: the cards under the layer stay reachable.
+          expect(control.style.pointerEvents).toBe('stroke')
+          // Not focusable: a dialog that closes has no clicked line to hand the focus back to.
+          expect(control.hasAttribute('tabindex')).toBe(false)
+        }
+        expect(opened()).toBeNull()
+      })
+
+      test('a click opens the grant of that Workflow and Connection', async () => {
+        await renderMesh(manage, expiring('2026-12-09T15:00:00Z'))
+        await act(async () => {
+          controls()[1].dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        })
+
+        expect(opened()!.dataset.canvasGrant).toBe('agent-2/audit/logs')
+        expect(opened()!.dataset.names).toBe('Audit > Logs')
+        expect(opened()!.dataset.credentials).toBe('true')
+        expect(opened()!.dataset.href).toBe('/phase/agents/agent-2/workflows')
+
+        // A change in the dialog redraws the canvas.
+        await act(async () => opened()!.querySelector('button')!.click())
+        expect(onGraphChange).toHaveBeenCalled()
+      })
+
+      test('Enter and Space open it from the keyboard', async () => {
+        await renderMesh(manage, expiring(null))
+        for (const key of ['Enter', ' ']) {
+          await act(async () => {
+            buttons()[0].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+          })
+          expect(opened()!.dataset.canvasGrant).toBe('agent-1/deploy/aws')
+        }
+      })
+
+      test('pointing at a connector thickens its line and says what a click does', async () => {
+        await renderMesh(manage, expiring(null))
+        expect(hint()).toBeNull()
+
+        await point(controls()[0])
+        expect(hint()).toBe('Click to manage')
+        expect(lines().map((line) => line.getAttribute('stroke-width'))).toEqual(['3', '1.5'])
+
+        await point(controls()[0], 'mouseout')
+        expect(hint()).toBeNull()
+        expect(lines().map((line) => line.getAttribute('stroke-width'))).toEqual(['1.5', '1.5'])
+      })
+
+      test('the line and its clock say the same thing and light the same line', async () => {
+        await renderMesh(manage, expiring('2026-12-09T15:00:00Z'))
+
+        for (const target of [controls()[0], clocks()[0]]) {
+          await point(target)
+          expect(hint()).toBe('Expires in 3 hours · Click to manage')
+          expect(container.querySelectorAll('[data-mesh-edge-hint]')).toHaveLength(1)
+          expect(lines().map((line) => line.getAttribute('stroke-width'))).toEqual(['3', '1.5'])
+          await point(target, 'mouseout')
+          expect(hint()).toBeNull()
+        }
+        // A connector with no end says only what a click does.
+        await point(controls()[1])
+        expect(hint()).toBe('Click to manage')
+      })
+
+      test('a click leaves the line unlit', async () => {
+        await renderMesh(manage, expiring(null))
+        await point(controls()[0])
+        expect(hint()).not.toBeNull()
+
+        await act(async () => {
+          controls()[0].dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        })
+        expect(opened()).not.toBeNull()
+        expect(hint()).toBeNull()
+        expect(lines().map((line) => line.getAttribute('stroke-width'))).toEqual(['1.5', '1.5'])
+
+        // The pointer may still be on the line when the dialog closes: a move lights it again.
+        await act(async () => {
+          controls()[0].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+        })
+        expect(hint()).not.toBeNull()
+      })
+
+      test('only focus from the keyboard lights a line', async () => {
+        await renderMesh(manage, expiring(null))
+        const focus = async (type: 'focusin' | 'focusout') =>
+          act(async () => {
+            buttons()[0].dispatchEvent(new FocusEvent(type, { bubbles: true }))
+          })
+
+        // Focus that a dialog closed with the mouse hands back: there, but not shown.
+        keyboardFocus = false
+        await focus('focusin')
+        expect(hint()).toBeNull()
+        await focus('focusout')
+
+        keyboardFocus = true
+        await focus('focusin')
+        expect(hint()).toBe('Press Enter to manage')
+        expect(lines().map((line) => line.getAttribute('stroke-width'))).toEqual(['3', '1.5'])
+        await focus('focusout')
+        expect(hint()).toBeNull()
+      })
+
+      test('a click on the clock opens the grant, as a click on its line does', async () => {
+        await renderMesh(manage, expiring('2026-12-09T15:00:00Z'))
+        await point(clocks()[0])
+
+        await act(async () => clocks()[0].click())
+        expect(opened()!.dataset.canvasGrant).toBe('agent-1/deploy/aws')
+        expect(hint()).toBeNull()
+      })
+    })
+
+    test('for a member who may not manage grants, the clock only says when access ends', async () => {
+      await renderMesh({}, expiring('2026-12-09T15:00:00Z'))
+
+      expect(container.querySelector('[data-mesh-edge-controls]')).toBeNull()
+      await point(clocks()[0])
+      expect(hint()).toBe('Expires in 3 hours')
+      // Nothing to click, so the line does not thicken.
+      expect(
+        Array.from(container.querySelectorAll('[data-mesh-edges] > g > path')).map((line) =>
+          line.getAttribute('stroke-width')
+        )
+      ).toEqual(['1.5', '1.5'])
+      await act(async () => clocks()[0].click())
+      expect(container.querySelector('[data-canvas-grant]')).toBeNull()
     })
   })
 
