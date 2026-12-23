@@ -1631,6 +1631,19 @@ export type ManualRotateRotatingSecretMutation = {
   rotatingSecret?: Maybe<RotatingSecretType>;
 };
 
+/**
+ * Who a member is, without their apps, tokens or policies. For queries
+ * that don't name an organisation, and for invites.
+ */
+export type MemberSummaryType = {
+  __typename?: 'MemberSummaryType';
+  avatarUrl?: Maybe<Scalars['String']['output']>;
+  email?: Maybe<Scalars['String']['output']>;
+  fullName?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  self?: Maybe<Scalars['Boolean']['output']>;
+};
+
 export enum MemberType {
   Service = 'SERVICE',
   User = 'USER'
@@ -3062,8 +3075,8 @@ export type OrganisationMemberInviteType = {
   createdAt?: Maybe<Scalars['DateTime']['output']>;
   expiresAt: Scalars['DateTime']['output'];
   id: Scalars['String']['output'];
-  invitedBy?: Maybe<OrganisationMemberType>;
-  invitedByServiceAccount?: Maybe<ServiceAccountType>;
+  invitedBy?: Maybe<MemberSummaryType>;
+  invitedByServiceAccount?: Maybe<ServiceAccountSummaryType>;
   inviteeEmail: Scalars['String']['output'];
   organisation: OrganisationType;
   role?: Maybe<RoleType>;
@@ -3104,14 +3117,14 @@ export type OrganisationPlanType = {
 export type OrganisationSsoProviderType = {
   __typename?: 'OrganisationSSOProviderType';
   createdAt: Scalars['DateTime']['output'];
-  createdBy?: Maybe<OrganisationMemberType>;
+  createdBy?: Maybe<MemberSummaryType>;
   enabled: Scalars['Boolean']['output'];
   id: Scalars['String']['output'];
   name: Scalars['String']['output'];
   providerType: ApiOrganisationSsoProviderProviderTypeChoices;
   publicConfig?: Maybe<Scalars['JSONString']['output']>;
   updatedAt: Scalars['DateTime']['output'];
-  updatedBy?: Maybe<OrganisationMemberType>;
+  updatedBy?: Maybe<MemberSummaryType>;
 };
 
 export type OrganisationType = {
@@ -3212,7 +3225,7 @@ export type PhaseLicenseType = {
   issuingAuthority?: Maybe<Scalars['String']['output']>;
   licenseType?: Maybe<Scalars['String']['output']>;
   organisationName?: Maybe<Scalars['String']['output']>;
-  organisationOwner?: Maybe<OrganisationMemberType>;
+  organisationOwner?: Maybe<MemberSummaryType>;
   plan?: Maybe<PlanTier>;
   seats?: Maybe<Scalars['Int']['output']>;
   signatureDate?: Maybe<Scalars['String']['output']>;
@@ -4227,6 +4240,13 @@ export type ServiceAccountHandlerType = {
   user: OrganisationMemberType;
   wrappedKeyring: Scalars['String']['output'];
   wrappedRecovery: Scalars['String']['output'];
+};
+
+/** `MemberSummaryType` for a service account. */
+export type ServiceAccountSummaryType = {
+  __typename?: 'ServiceAccountSummaryType';
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
 };
 
 export type ServiceAccountTokenType = {
@@ -6202,12 +6222,12 @@ export type GetInvitesQueryVariables = Exact<{
 }>;
 
 
-export type GetInvitesQuery = { __typename?: 'Query', organisationInvites?: Array<{ __typename?: 'OrganisationMemberInviteType', id: string, createdAt?: any | null, expiresAt: any, inviteeEmail: string, invitedBy?: { __typename?: 'OrganisationMemberType', email?: string | null, fullName?: string | null, self?: boolean | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountType', id: string, name: string } | null, role?: { __typename?: 'RoleType', id: string, name?: string | null, description?: string | null, color?: string | null } | null } | null> | null };
+export type GetInvitesQuery = { __typename?: 'Query', organisationInvites?: Array<{ __typename?: 'OrganisationMemberInviteType', id: string, createdAt?: any | null, expiresAt: any, inviteeEmail: string, invitedBy?: { __typename?: 'MemberSummaryType', email?: string | null, fullName?: string | null, self?: boolean | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountSummaryType', id: string, name: string } | null, role?: { __typename?: 'RoleType', id: string, name?: string | null, description?: string | null, color?: string | null } | null } | null> | null };
 
 export type GetLicenseDataQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type GetLicenseDataQuery = { __typename?: 'Query', license?: { __typename?: 'PhaseLicenseType', id?: string | null, customerName?: string | null, organisationName?: string | null, expiresAt?: any | null, plan?: PlanTier | null, seats?: number | null, isActivated?: boolean | null, organisationOwner?: { __typename?: 'OrganisationMemberType', fullName?: string | null, email?: string | null } | null } | null };
+export type GetLicenseDataQuery = { __typename?: 'Query', license?: { __typename?: 'PhaseLicenseType', id?: string | null, customerName?: string | null, organisationName?: string | null, expiresAt?: any | null, plan?: PlanTier | null, seats?: number | null, isActivated?: boolean | null, organisationOwner?: { __typename?: 'MemberSummaryType', fullName?: string | null, email?: string | null } | null } | null };
 
 export type GetOrgLicenseQueryVariables = Exact<{
   organisationId: Scalars['ID']['input'];
@@ -6241,7 +6261,7 @@ export type GetOrganisationPlanQuery = { __typename?: 'Query', organisationPlan?
 export type GetPendingInvitesForUserQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type GetPendingInvitesForUserQuery = { __typename?: 'Query', pendingInvitesForUser?: Array<{ __typename?: 'OrganisationMemberInviteType', id: string, inviteeEmail: string, expiresAt: any, createdAt?: any | null, organisation: { __typename?: 'OrganisationType', id: string, name: string }, invitedBy?: { __typename?: 'OrganisationMemberType', fullName?: string | null, email?: string | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountType', id: string, name: string } | null } | null> | null };
+export type GetPendingInvitesForUserQuery = { __typename?: 'Query', pendingInvitesForUser?: Array<{ __typename?: 'OrganisationMemberInviteType', id: string, inviteeEmail: string, expiresAt: any, createdAt?: any | null, organisation: { __typename?: 'OrganisationType', id: string, name: string }, invitedBy?: { __typename?: 'MemberSummaryType', fullName?: string | null, email?: string | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountSummaryType', id: string, name: string } | null } | null> | null };
 
 export type GetRolesQueryVariables = Exact<{
   orgId: Scalars['ID']['input'];
@@ -6255,7 +6275,7 @@ export type VerifyInviteQueryVariables = Exact<{
 }>;
 
 
-export type VerifyInviteQuery = { __typename?: 'Query', validateInvite?: { __typename?: 'OrganisationMemberInviteType', id: string, inviteeEmail: string, organisation: { __typename?: 'OrganisationType', id: string, name: string }, invitedBy?: { __typename?: 'OrganisationMemberType', fullName?: string | null, email?: string | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountType', id: string, name: string } | null, apps: Array<{ __typename?: 'AppMembershipType', id: string, name: string }> } | null };
+export type VerifyInviteQuery = { __typename?: 'Query', validateInvite?: { __typename?: 'OrganisationMemberInviteType', id: string, inviteeEmail: string, organisation: { __typename?: 'OrganisationType', id: string, name: string }, invitedBy?: { __typename?: 'MemberSummaryType', fullName?: string | null, email?: string | null } | null, invitedByServiceAccount?: { __typename?: 'ServiceAccountSummaryType', id: string, name: string } | null, apps: Array<{ __typename?: 'AppMembershipType', id: string, name: string }> } | null };
 
 export type GetScimEventsQueryVariables = Exact<{
   organisationId: Scalars['ID']['input'];
@@ -6474,7 +6494,7 @@ export type GetServiceAccountsQuery = { __typename?: 'Query', serviceAccounts?: 
 export type GetOrgSsoProvidersQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type GetOrgSsoProvidersQuery = { __typename?: 'Query', serverPublicKey?: string | null, organisations?: Array<{ __typename?: 'OrganisationType', id: string, name: string, requireSso: boolean, ssoProviders?: Array<{ __typename?: 'OrganisationSSOProviderType', id: string, providerType: ApiOrganisationSsoProviderProviderTypeChoices, name: string, publicConfig?: any | null, enabled: boolean, createdAt: any, updatedAt: any, createdBy?: { __typename?: 'OrganisationMemberType', fullName?: string | null, avatarUrl?: string | null, self?: boolean | null } | null, updatedBy?: { __typename?: 'OrganisationMemberType', fullName?: string | null, avatarUrl?: string | null, self?: boolean | null } | null } | null> | null } | null> | null };
+export type GetOrgSsoProvidersQuery = { __typename?: 'Query', serverPublicKey?: string | null, organisations?: Array<{ __typename?: 'OrganisationType', id: string, name: string, requireSso: boolean, ssoProviders?: Array<{ __typename?: 'OrganisationSSOProviderType', id: string, providerType: ApiOrganisationSsoProviderProviderTypeChoices, name: string, publicConfig?: any | null, enabled: boolean, createdAt: any, updatedAt: any, createdBy?: { __typename?: 'MemberSummaryType', fullName?: string | null, avatarUrl?: string | null, self?: boolean | null } | null, updatedBy?: { __typename?: 'MemberSummaryType', fullName?: string | null, avatarUrl?: string | null, self?: boolean | null } | null } | null> | null } | null> | null };
 
 export type GetOrganisationSyncsQueryVariables = Exact<{
   orgId: Scalars['ID']['input'];

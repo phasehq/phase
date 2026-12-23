@@ -10,6 +10,9 @@ from api.models import (
 
 from collections import defaultdict
 from itertools import chain
+from typing import NamedTuple, Optional
+from uuid import UUID
+
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -168,26 +171,10 @@ class OrgSSOEnforcementMiddleware:
         if _bypasses_sso_enforcement(info):
             return next(root, info, **kwargs)
 
-        session = getattr(request, "session", None)
-        session_method = session.get("auth_method") if session else None
-        session_org_id = session.get("auth_sso_org_id") if session else None
-
         # Refused if any org the arguments name requires SSO for this session.
         for org_id in sorted(self._org_ids(request, kwargs, info)):
-            # Skip enforcement when the session is already SSO-bound to this
-            # org — it would have been blocked at sign-in otherwise.
-            if session_method == "sso" and session_org_id == org_id:
-                continue
-
-            decision = self._get_org_decision(request, org_id)
-            if decision is None:
-                continue
-
-            require_sso, org_name = decision
-
-            # Block on require_sso OR per-member SCIM (IdP is the source of
-            # truth for SCIM-provisioned access to this org).
-            if not (require_sso or self._is_scim_managed(request, user, org_id)):
+            org_name = self.sso_required_by(request, user, org_id)
+            if org_name is None:
                 continue
 
             # Invite bootstrap exemption — checked last so the invite query
@@ -200,6 +187,31 @@ class OrgSSOEnforcementMiddleware:
             raise SSORequiredError(org_name, org_id)
 
         return next(root, info, **kwargs)
+
+    @classmethod
+    def sso_required_by(cls, request, user, org_id):
+        """The org's name if it requires an SSO session that this one isn't,
+        else None."""
+        # Skip enforcement when the session is already SSO-bound to this
+        # org — it would have been blocked at sign-in otherwise.
+        session = getattr(request, "session", None)
+        if (
+            session
+            and session.get("auth_method") == "sso"
+            and session.get("auth_sso_org_id") == org_id
+        ):
+            return None
+
+        decision = cls._get_org_decision(request, org_id)
+        if decision is None:
+            return None
+
+        # Block on require_sso OR per-member SCIM (IdP is the source of
+        # truth for SCIM-provisioned access to this org).
+        require_sso, org_name = decision
+        if require_sso or cls._is_scim_managed(request, user, org_id):
+            return org_name
+        return None
 
     @classmethod
     def _get_org_decision(cls, request, org_id):
@@ -301,7 +313,10 @@ class OrgSSOEnforcementMiddleware:
         """Every org the arguments name: each ID of a list, each item of a
         `*_data` / `*_inputs` input list, and bare `id`s inside those items.
         Other input objects aren't walked: `confirmEmailChange(keyrings)`
-        names each of the user's orgs."""
+        names each of the user's orgs.
+
+        An argument's name says which model its ID belongs to. A mutation
+        where that is wrong sets `org_argument_models`."""
         request_cache = getattr(request, cls._ID_CACHE_ATTR, None)
         if request_cache is None:
             request_cache = {}
@@ -309,25 +324,28 @@ class OrgSSOEnforcementMiddleware:
 
         org_ids = set()
         bare_ids = []
-        # (model, kwarg name or None for a bare id) -> IDs
+        # (model, kwarg name or None if the name doesn't say the model) -> IDs
         named = defaultdict(list)
+        argument_models = getattr(
+            _output_graphene_type(info) if info else None, "org_argument_models", {}
+        )
 
         def add(name, value):
             if not value or not isinstance(name, str):
                 return
             values = value if isinstance(value, (list, tuple)) else [value]
-            values = [item for item in values if isinstance(item, (str, int))]
-            if name in ("organisation_id", "org_id"):
+            values = [item for item in values if isinstance(item, (str, int, UUID))]
+            kwarg = name[:-1] if name.endswith("_ids") else name
+            if kwarg in argument_models:
+                named[(argument_models[kwarg], None)].extend(values)
+            elif name in ("organisation_id", "org_id"):
                 org_ids.update(str(item) for item in values)
             elif name in ("id", "ids"):
                 bare_ids.extend(values)
             elif name == "token_id":
                 org_ids.update(cls._lookup_token_org(request, item) for item in values)
-            else:
-                kwarg = name[:-1] if name.endswith("_ids") else name
-                model_name = model_for_kwarg(kwarg)
-                if model_name:
-                    named[(model_name, kwarg)].extend(values)
+            elif model_name := model_for_kwarg(kwarg):
+                named[(model_name, kwarg)].extend(values)
 
         for name, value in kwargs.items():
             if isinstance(name, str) and name.endswith(("_data", "_inputs")):
@@ -475,17 +493,28 @@ class OrgDeletionLockMiddleware:
         return request_cache[key]
 
 
+class IPDecision(NamedTuple):
+    """What an organisation's network policies say about a user's address."""
+
+    # Only looked up on paid plans, the free one has no policies
+    is_outsider: bool = False
+    # The organisation's name, if it refuses the address
+    refused_by: Optional[str] = None
+
+
 class IPWhitelistMiddleware:
     """
     Graphene middleware to enforce network access policy for human users
-    based on their organisation membership and IP address.
+    based on their organisation membership and IP address, for every
+    organisation the arguments name.
     """
+
+    _DECISION_CACHE_ATTR = "_org_ip_decision_cache"
 
     def resolve(self, next, root, info: GraphQLResolveInfo, **kwargs):
         request = info.context
         user = getattr(request, "user", None)
 
-        organisation_id = kwargs.get("organisation_id")
         if not user or not user.is_authenticated:
             # Only top-level fields need the check; nested ones resolve under a
             # field that passed it. A mutation that ends the session (account
@@ -494,47 +523,83 @@ class IPWhitelistMiddleware:
                 return next(root, info, **kwargs)
             raise GraphQLError("Authentication required")
 
-        if not organisation_id:
-            # If the operation doesn't involve an org, skip check
+        if not kwargs:
             return next(root, info, **kwargs)
 
-        org = Organisation.objects.get(id=organisation_id)
-
-        if org.plan == Organisation.FREE_PLAN:
-            return next(root, info, **kwargs)
-
-        else:
-            from ee.access.utils.network import is_ip_allowed
-
-            try:
-                org_member = OrganisationMember.objects.get(
-                    organisation_id=organisation_id,
-                    user_id=user.userId,
-                    deleted_at__isnull=True,
-                )
-            except OrganisationMember.DoesNotExist:
+        organisation_id = str(kwargs.get("organisation_id"))
+        org_ids = OrgSSOEnforcementMiddleware._org_ids(request, kwargs, info)
+        for org_id in sorted(org_ids):
+            decision = self._get_decision(request, user, org_id)
+            # Other arguments can name an org the user isn't in yet, such as an
+            # invite's. The resolver decides about those.
+            if decision.is_outsider and org_id == organisation_id:
                 raise GraphQLError("You are not a member of this organisation")
+            if decision.refused_by is not None:
+                raise IPRestrictedError(decision.refused_by)
 
-            ip = get_client_ip(request)
+        return next(root, info, **kwargs)
 
-            # Only this organisation's policies are ever enforced
-            account_policies = org_member.network_policies.filter(
-                organisation_id=organisation_id
+    @classmethod
+    def ip_restricted_by(cls, request, user, org_id):
+        """The org's name if its policies don't allow this member's address,
+        else None."""
+        return cls._get_decision(request, user, org_id).refused_by
+
+    @classmethod
+    def _get_decision(cls, request, user, org_id):
+        """Decided once per org and request, except for an outsider: accepting
+        an invite can make them a member, and the rest of the request must then
+        follow the org's policies."""
+        decisions = getattr(request, cls._DECISION_CACHE_ATTR, None)
+        if decisions is None:
+            decisions = {}
+            setattr(request, cls._DECISION_CACHE_ATTR, decisions)
+
+        if org_id in decisions:
+            return decisions[org_id]
+
+        decision = cls._decide(request, user, org_id)
+        if not decision.is_outsider:
+            decisions[org_id] = decision
+        return decision
+
+    @staticmethod
+    def _decide(request, user, org_id):
+        try:
+            org = Organisation.objects.get(id=org_id)
+        except Organisation.DoesNotExist:
+            return IPDecision()
+
+        # Network policies aren't part of the free plan
+        if org.plan == Organisation.FREE_PLAN:
+            return IPDecision()
+
+        from ee.access.utils.network import is_ip_allowed
+
+        try:
+            org_member = OrganisationMember.objects.get(
+                organisation_id=org_id,
+                user_id=user.userId,
+                deleted_at__isnull=True,
             )
-            global_policies = (
-                NetworkAccessPolicy.objects.filter(
-                    organisation_id=organisation_id, is_global=True
-                )
-                if org.plan == Organisation.ENTERPRISE_PLAN
-                else []
-            )
+        except OrganisationMember.DoesNotExist:
+            return IPDecision(is_outsider=True)
 
-            all_policies = list(chain(account_policies, global_policies))
+        ip = get_client_ip(request)
 
-            if not all_policies or is_ip_allowed(ip, all_policies):
-                return next(root, info, **kwargs)
+        # Only this organisation's policies are ever enforced
+        account_policies = org_member.network_policies.filter(organisation_id=org_id)
+        global_policies = (
+            NetworkAccessPolicy.objects.filter(organisation_id=org_id, is_global=True)
+            if org.plan == Organisation.ENTERPRISE_PLAN
+            else []
+        )
 
-            raise IPRestrictedError(org_member.organisation.name)
+        all_policies = list(chain(account_policies, global_policies))
+
+        if not all_policies or is_ip_allowed(ip, all_policies):
+            return IPDecision()
+        return IPDecision(refused_by=org.name)
 
     def get_client_ip(self, request):
         return get_client_ip(request)
