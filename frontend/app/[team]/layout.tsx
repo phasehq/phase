@@ -5,10 +5,12 @@ import { PageTitle } from '@/components/layout/PageTitle'
 import CommandPalette from '@/components/common/CommandPalette'
 import Sidebar from '@/components/layout/Sidebar'
 import { organisationContext } from '@/contexts/organisationContext'
+import { GetOrganisationPlan } from '@/graphql/queries/organisation/getOrganisationPlan.gql'
 import { useUser } from '@/contexts/userContext'
 import { OrganisationType } from '@/apollo/graphql'
 import clsx from 'clsx'
 import { usePathname, useRouter } from 'next/navigation'
+import { useQuery } from '@apollo/client'
 import { useContext, useEffect, useMemo, use } from 'react'
 import UnlockKeyringDialog from '@/components/auth/UnlockKeyringDialog'
 
@@ -116,6 +118,14 @@ export default function RootLayout(props: {
   const orgInSync = !routeOrg || !activeOrganisation || routeOrg.id === activeOrganisation.id
 
   const showNav = !path?.split('/').includes('recovery') && !isAccountInit
+
+  // Key setup and recovery ask for nothing that belongs to the organisation until their last step.
+  // Ask now, so an address its network policies don't allow is refused before someone saves a
+  // recovery kit for keys that were never stored.
+  useQuery(GetOrganisationPlan, {
+    variables: { organisationId: routeOrg?.id },
+    skip: !routeOrg || showNav,
+  })
 
   // Don't show the unlock keyring dialog during account-init or if user has no keyring
   const showUnlockDialog =
