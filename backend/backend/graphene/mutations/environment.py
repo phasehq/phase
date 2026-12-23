@@ -1002,7 +1002,12 @@ class DeleteUserTokenMutation(graphene.Mutation):
         token = UserToken.objects.get(id=token_id)
         org = token.user.organisation
 
-        if user_is_org_member(user.userId, org.id):
+        # Members can delete their own tokens. Anyone else's needs the same
+        # permission as the delete button on the member page.
+        if user_is_org_member(user.userId, org.id) and (
+            token.user.user_id == user.userId
+            or user_has_permission(user, "delete", "MemberPersonalAccessTokens", org)
+        ):
             token_name = token.name
             token_id = token.id
 
