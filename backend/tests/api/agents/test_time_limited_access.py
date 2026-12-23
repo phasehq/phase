@@ -477,6 +477,24 @@ def test_a_request_that_ends_in_access_asks_for_the_default_duration(space):
     assert review.duration_seconds == 3600
 
 
+def test_a_request_waits_a_day_for_an_answer(space):
+    started = timezone.now()
+    with_action = filed(ask(space.client, action=_create_action()))
+    packaged = filed(
+        ask(
+            space.client,
+            kind="setup",
+            serviceType="aws",
+            credentialProvider="aws",
+            credentialName="AWS deploy",
+            markdown="Connect AWS.",
+        )
+    )
+
+    for agent_request in (with_action, packaged):
+        assert _about(agent_request.expires_at, started + timedelta(hours=24))
+
+
 def test_a_request_names_its_own_duration_within_the_bounds(space):
     assert filed(
         ask(space.client, durationSeconds=300, action=_create_action())

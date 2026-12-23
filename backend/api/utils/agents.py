@@ -114,7 +114,7 @@ def retire_unused_setup_connection(agent_request, now):
 
 
 # How long a request waits for a member before it expires.
-REQUEST_LIFETIME = timedelta(days=7)
+REQUEST_LIFETIME = timedelta(hours=24)
 
 
 def file_action_request(
