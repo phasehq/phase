@@ -187,8 +187,10 @@ const getProviderCredentialDisplay = (
       return { value: fallback, label: 'Credential ID' }
     }
     default: {
-      // Providers whose revoke ID is composite store the searchable part here.
-      const displayId = usableMetadataString(metadata.display_id)
+      // Providers whose revoke ID is composite store the searchable part here. AWS's ends with it.
+      const displayId =
+        usableMetadataString(metadata.display_id) ??
+        (provider?.startsWith('aws') ? credential.providerCredentialId?.split(':').pop() : null)
       if (displayId) return { value: displayId, label: credentialIdLabel }
       return {
         value: fallback,
@@ -203,13 +205,11 @@ const CredentialCard = ({
   provider,
   credentialIdLabel,
   onRevoke,
-  revoking,
 }: {
   credential: RotatingSecretCredentialType
   provider: string | null | undefined
   credentialIdLabel: string
-  onRevoke: (id: string) => void
-  revoking: boolean
+  onRevoke: (credential: RotatingSecretCredentialType) => void
 }) => {
   const baseStyle = CREDENTIAL_STATUS_STYLES[credential.status] ?? FALLBACK_STATUS_STYLE
   const isUrgentExpiry =
@@ -236,41 +236,35 @@ const CredentialCard = ({
     credential.expireAt
       ? `Expiring ${relativeTimeFromDates(new Date(credential.expireAt))}`
       : style.label
+  const { value: displayId, label } = getProviderCredentialDisplay(
+    credential,
+    provider,
+    credentialIdLabel
+  )
   return (
-    <div className="py-3 grid grid-cols-2 gap-2">
-      <div className="flex flex-col items-start gap-2">
-        <div className="flex items-center gap-2">
-          <span
-            className={clsx(
-              'text-2xs font-medium rounded-full px-2 py-0.5 ring-1 ring-inset whitespace-nowrap',
-              style.color,
-              style.bg,
-              style.ring
-            )}
-          >
-            {badgeLabel}
-          </span>
-          {(() => {
-            const { value: displayId, label } = getProviderCredentialDisplay(
-              credential,
-              provider,
-              credentialIdLabel
-            )
-            return (
-              <CopyButton
-                value={displayId}
-                buttonVariant="ghost"
-                title={`Copy ${label}`}
-              >
-                <span
-                  className="font-mono text-2xs text-neutral-500 truncate"
-                  title={`${label}: ${displayId}`}
-                >
-                  {displayId}
-                </span>
-              </CopyButton>
-            )
-          })()}
+    <div className="grid items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[10rem_minmax(0,1fr)_auto_9rem]">
+      <div>
+        <span
+          className={clsx(
+            'text-2xs font-medium rounded-full px-2 py-0.5 ring-1 ring-inset whitespace-nowrap',
+            style.color,
+            style.bg,
+            style.ring
+          )}
+        >
+          {badgeLabel}
+        </span>
+      </div>
+      <div className="min-w-0">
+        <div className="-ml-3">
+          <CopyButton value={displayId} buttonVariant="ghost" title={`Copy ${label}`}>
+            <span
+              className="font-mono text-2xs text-neutral-500"
+              title={`${label}: ${displayId}`}
+            >
+              {displayId}
+            </span>
+          </CopyButton>
         </div>
         {isExternal && (
           <div className="text-2xs text-neutral-500">Phase deletes it at the next rotation.</div>
@@ -278,35 +272,35 @@ const CredentialCard = ({
         {credential.lastFailureReason &&
           credential.status !== ApiRotatingSecretCredentialStatusChoices.Revoked && (
             <div className="text-2xs text-red-500 flex items-start gap-1">
-              <FaCircleExclamation className="mt-0.5" />
-              <span>{credential.lastFailureReason}</span>
+              <FaCircleExclamation className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">{credential.lastFailureReason}</span>
             </div>
           )}
       </div>
-      <div className="text-2xs text-neutral-500 text-right flex flex-col gap-0.5 items-end">
-        <span>
-          Created {createdAt && relativeTimeFromDates(new Date(createdAt))}
-        </span>
+      <div className="empty:hidden sm:empty:block">
+        {canRevoke && (
+          <Button variant="danger" onClick={() => onRevoke(credential)} icon={FaTrashCan}>
+            Revoke now
+          </Button>
+        )}
+      </div>
+      <div className="text-2xs text-neutral-500 sm:text-right">
+        <div>Created {createdAt && relativeTimeFromDates(new Date(createdAt))}</div>
         {credential.revokedAt &&
           credential.status !== ApiRotatingSecretCredentialStatusChoices.Revoking && (
-            <span>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</span>
+            <div>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</div>
           )}
-        {canRevoke && (
-          <div className="mt-2">
-            <Button
-              variant="danger"
-              onClick={() => onRevoke(credential.id)}
-              isLoading={revoking}
-              icon={FaTrashCan}
-            >
-              Revoke now
-            </Button>
-          </div>
-        )}
       </div>
     </div>
   )
 }
+
+const DangerTitle = ({ children }: { children: string }) => (
+  <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+    <FaCircleExclamation className="text-red-500" />
+    <span className="text-base font-semibold">{children}</span>
+  </div>
+)
 
 const LifetimeBar = ({
   rotatingSecret,
@@ -366,7 +360,7 @@ const LifetimeBar = ({
   const formatMs = (ms: number) => {
     const total = Math.floor(ms / 1000)
     if (total < 60) return `${total}s`
-    const m = Math.floor(total / 60)
+    const m = Math.round(total / 60)
     if (m < 60) return `${m}m`
     const h = Math.floor(m / 60)
     if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ''}`
@@ -436,7 +430,7 @@ export const ManageRotatingSecretDialog = forwardRef<
   )?.find((p) => p.id === rotatingSecret.provider)
   const credentialIdLabel = providerMeta?.credentialIdLabel ?? 'Credential ID'
 
-    // By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
+  // By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
   const refetchQueries = ['GetAppSecrets', 'GetRotatingSecrets']
 
   const [rotateNow, { loading: rotating }] = useMutation(RotateRotatingSecretOP, { refetchQueries })
@@ -565,10 +559,20 @@ export const ManageRotatingSecretDialog = forwardRef<
     }
   }
 
-  const handleRevokeCredential = async (credentialId: string) => {
+  const revokeConfirmRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  const [revokeTarget, setRevokeTarget] = useState<RotatingSecretCredentialType | null>(null)
+
+  const openRevokeConfirm = (credential: RotatingSecretCredentialType) => {
+    setRevokeTarget(credential)
+    setChildDialogOpen(true)
+    revokeConfirmRef.current?.openModal()
+  }
+
+  const handleRevokeCredential = async () => {
     try {
-      await revokeCredential({ variables: { credentialId } })
+      await revokeCredential({ variables: { credentialId: revokeTarget?.id } })
       toast.success('Revoking the credential')
+      revokeConfirmRef.current?.closeModal()
     } catch (e: any) {
       toast.error(e.message ?? 'Revoke failed')
     }
@@ -617,12 +621,7 @@ export const ManageRotatingSecretDialog = forwardRef<
     <GenericDialog
       ref={rotateConfirmRef}
       title="Rotate now"
-      dialogTitle={
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <FaCircleExclamation className="text-red-500" />
-          <span className="text-base font-semibold">Rotate now</span>
-        </div>
-      }
+      dialogTitle={<DangerTitle>Rotate now</DangerTitle>}
       size="md"
       onClose={() => {
         setRotateAcknowledged(false)
@@ -631,18 +630,19 @@ export const ManageRotatingSecretDialog = forwardRef<
     >
       <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
         <p>
-          This is a break-glass action. A new credential will be minted and
-          served immediately, and {liveCredentialCount === 1
-            ? 'the other live credential'
-            : `all ${liveCredentialCount} other live credentials`}{' '}
-          will be revoked at the provider{' '}
-          <span className="font-semibold">immediately</span> — the configured
-          revocation delay is skipped.
+          Phase creates a new credential now, then revokes{' '}
+          {liveCredentialCount === 1
+            ? 'the current one'
+            : `all ${liveCredentialCount} current ones`}{' '}
+          <span className="font-semibold">immediately</span>, without waiting for the revocation
+          delay.
         </p>
         <Alert variant="warning" icon size="md">
           <span>
             Any client still using the previous secret will face
             authentication errors until they pick up the new secret value.
+            {providerMeta?.appliesSlowly &&
+              ' AWS can take a few minutes to accept the new one, so clients may not connect until then.'}
           </span>
         </Alert>
         <Checkbox
@@ -682,12 +682,7 @@ export const ManageRotatingSecretDialog = forwardRef<
     <GenericDialog
       ref={deleteConfirmRef}
       title="Delete rotating secret"
-      dialogTitle={
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <FaCircleExclamation className="text-red-500" />
-          <span className="text-base font-semibold">Delete rotating secret</span>
-        </div>
-      }
+      dialogTitle={<DangerTitle>Delete rotating secret</DangerTitle>}
       size="md"
       onClose={() => {
         setDeleteAcknowledged(false)
@@ -743,7 +738,43 @@ export const ManageRotatingSecretDialog = forwardRef<
       </div>
     </GenericDialog>
     <GenericDialog
+      ref={revokeConfirmRef}
+      title="Revoke credential"
+      dialogTitle={<DangerTitle>Revoke credential</DangerTitle>}
+      size="md"
+      onClose={() => setChildDialogOpen(false)}
+    >
+      <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <p>
+          Are you sure you want to revoke{' '}
+          <span className="break-all font-semibold">
+            {revokeTarget &&
+              getProviderCredentialDisplay(revokeTarget, rotatingSecret.provider, credentialIdLabel)
+                .value}
+          </span>
+          ? Phase revokes it at the provider immediately, without waiting for the revocation delay.
+        </p>
+        <Alert variant="warning" icon size="md">
+          <span>Any client still using it will face authentication errors.</span>
+        </Alert>
+        <div className="flex justify-between gap-2 pt-4">
+          <Button variant="secondary" onClick={() => revokeConfirmRef.current?.closeModal()}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleRevokeCredential}
+            isLoading={revoking}
+            icon={FaTrashCan}
+          >
+            Revoke now
+          </Button>
+        </div>
+      </div>
+    </GenericDialog>
+    <GenericDialog
       ref={dialogRef}
+      pinTop
       title={`Manage rotating secret`}
       dialogTitle={
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
@@ -801,20 +832,20 @@ export const ManageRotatingSecretDialog = forwardRef<
               )}
               {rotatingSecret.lastFailureReason && (
                 <div className="text-xs text-red-500 border border-red-500/30 bg-red-400/10 rounded p-3">
-                  <div className="font-semibold mb-1 flex items-center gap-1">
-                    <FaCircleExclamation /> Last failure
+                  <div className="-mt-1.5 flex min-h-8 items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-1">
+                      <FaCircleExclamation /> Last failure
+                    </div>
+                    {existingKeys.length > 0 && (
+                      <Button variant="outline" icon={FaTrashCan} onClick={openExistingKeys}>
+                        Choose a key to delete
+                      </Button>
+                    )}
                   </div>
-                  <div className="break-all">{rotatingSecret.lastFailureReason}</div>
+                  <div className="break-words">{rotatingSecret.lastFailureReason}</div>
                   {rotatingSecret.lastFailureAt && (
                     <div className="text-2xs text-neutral-500 mt-1">
                       {relativeTimeFromDates(new Date(rotatingSecret.lastFailureAt))}
-                    </div>
-                  )}
-                  {existingKeys.length > 0 && (
-                    <div className="mt-2">
-                      <Button variant="secondary" icon={FaTrashCan} onClick={openExistingKeys}>
-                        Choose a key to delete
-                      </Button>
                     </div>
                   )}
                 </div>
@@ -827,7 +858,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                   </div>
                 </div>
                 <div>
-                  <div className="text-neutral-500">Authentication</div>
+                  <div className="text-neutral-500">Service credentials</div>
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
                     {rotatingSecret.authentication?.name ?? '—'}
                   </div>
@@ -849,11 +880,13 @@ export const ManageRotatingSecretDialog = forwardRef<
                 <div>
                   <div className="text-neutral-500">Next rotation</div>
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
-                    {applying === 'adding'
-                      ? 'Once AWS is done'
-                      : rotatingSecret.nextRotationAt
-                        ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
-                        : '—'}
+                    {!rotatingSecret.isActive
+                      ? 'Paused'
+                      : applying === 'adding'
+                        ? 'Once AWS is done'
+                        : rotatingSecret.nextRotationAt
+                          ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
+                          : '—'}
                   </div>
                 </div>
                 <div>
@@ -916,7 +949,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                               Rotate now
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Mint a new credential and immediately revoke all live ones.
+                              Create a new credential and immediately revoke all live ones.
                             </div>
                           </div>
                           <Button
@@ -930,7 +963,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                                 ? 'Resume rotation first'
                                 : isBusy
                                   ? 'AWS is still applying the last change'
-                                : 'Mint a new credential and immediately revoke all live credentials'
+                                  : undefined
                             }
                             icon={FaArrowsRotate}
                           >
@@ -940,10 +973,10 @@ export const ManageRotatingSecretDialog = forwardRef<
                         <div className="flex items-center justify-between gap-3 border-t border-red-500/20 pt-3">
                           <div>
                             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                              Delete Secret
+                              Delete rotating secret
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Permanently delete this rotating secret and revoke all live credentials.
+                              Permanently delete it and revoke all live credentials.
                             </div>
                           </div>
                           <Button
@@ -964,17 +997,25 @@ export const ManageRotatingSecretDialog = forwardRef<
 
             {/* Credentials */}
             <Tab.Panel>
-              <div className="flex justify-end gap-1 py-1">
+              <div className="flex flex-wrap items-center justify-end gap-1 pb-1 sm:flex-nowrap">
                 {awsUser && (
-                  <a href={awsUser.url} target="_blank" rel="noreferrer">
-                    <Button
-                      variant="ghost"
-                      icon={FaArrowUpRightFromSquare}
-                      title={`Open ${awsUser.user} in the AWS console (account ${awsUser.account})`}
-                    >
-                      View in AWS
-                    </Button>
-                  </a>
+                  <>
+                    <div className="w-full min-w-0 break-words text-xs text-neutral-500 sm:mr-auto sm:w-auto sm:truncate">
+                      <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                        {awsUser.user}
+                      </span>{' '}
+                      in AWS account {awsUser.account}
+                    </div>
+                    <a href={awsUser.url} target="_blank" rel="noreferrer" className="shrink-0">
+                      <Button
+                        variant="ghost"
+                        icon={FaArrowUpRightFromSquare}
+                        title={`Open ${awsUser.user} in the AWS console`}
+                      >
+                        View in AWS
+                      </Button>
+                    </a>
+                  </>
                 )}
                 <Button
                   variant="ghost"
@@ -1001,7 +1042,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                       c.status === ApiRotatingSecretCredentialStatusChoices.Revoked
                   )
                   return (
-                    <div className="max-h-[75vh] overflow-y-auto">
+                    <div className="max-h-[65vh] overflow-y-auto">
                       <div className="divide-y divide-neutral-500/20">
                         {liveCreds.map((c) => (
                           <CredentialCard
@@ -1009,17 +1050,26 @@ export const ManageRotatingSecretDialog = forwardRef<
                             credential={c}
                             provider={rotatingSecret.provider}
                             credentialIdLabel={credentialIdLabel}
-                            onRevoke={handleRevokeCredential}
-                            revoking={revoking}
+                            onRevoke={openRevokeConfirm}
                           />
                         ))}
                       </div>
                       {revokedCreds.length > 0 && (
                         <Accordion
-                          title={`${revokedCreds.length} revoked credential${
-                            revokedCreds.length === 1 ? '' : 's'
-                          }`}
-                          className="mt-2 border-t border-neutral-500/20"
+                          buttonContent={(open) => (
+                            <div className="flex items-center justify-between py-3 text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                              {`${revokedCreds.length} revoked credential${
+                                revokedCreds.length === 1 ? '' : 's'
+                              }`}
+                              <FaChevronDown
+                                className={clsx(
+                                  'text-neutral-500 transition-transform duration-150',
+                                  open && 'rotate-180'
+                                )}
+                              />
+                            </div>
+                          )}
+                          className="border-t border-neutral-500/20"
                         >
                           <div className="divide-y divide-neutral-500/20">
                             {revokedCreds.map((c) => (
@@ -1028,8 +1078,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                                 credential={c}
                                 provider={rotatingSecret.provider}
                                 credentialIdLabel={credentialIdLabel}
-                                onRevoke={handleRevokeCredential}
-                                revoking={revoking}
+                                onRevoke={openRevokeConfirm}
                               />
                             ))}
                           </div>
@@ -1043,7 +1092,7 @@ export const ManageRotatingSecretDialog = forwardRef<
 
             {/* Events */}
             <Tab.Panel>
-              <div className="flex justify-end py-1">
+              <div className="flex justify-end pb-1">
                 <Button
                   variant="ghost"
                   onClick={handleRefresh}
@@ -1054,7 +1103,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                   Refresh
                 </Button>
               </div>
-              <div className="max-h-[75vh] overflow-y-auto pr-4">
+              <div className="max-h-[65vh] overflow-y-auto pr-4">
                 <RotationEventTimeline
                   events={(rotatingSecret.events as RotatingSecretEventType[]) ?? []}
                 />

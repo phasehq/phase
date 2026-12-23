@@ -143,7 +143,7 @@ def test_config_and_output_schemas():
         ("secret_access_key", True),
     ]
     assert AWSProvider.key_name_prefix == "AWS"
-    assert AWSProvider.credential_id_label == "Account:IAM user:access key ID"
+    assert AWSProvider.credential_id_label == "Access key ID"
 
 
 # ---------------------------------------------------------------------------

@@ -36,8 +36,8 @@ from .base import (
 )
 from .exceptions import ProviderBusyError, ProviderConfigError, ProviderNotFound
 
-_USER_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{0,39}")
-_USER_NAME_RE = re.compile(r"[\w.@-]{1,120}", re.ASCII)
+_USER_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9\-]{0,39}")
+_USER_NAME_RE = re.compile(r"[\w.@\-]{1,120}", re.ASCII)
 _REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
 # From boto3's bundled data, so no request is made.
 ELASTICACHE_REGIONS = [
@@ -211,7 +211,7 @@ class AWSElastiCacheProvider(CredentialProvider):
     id = "aws_elasticache"
     name = "AWS ElastiCache"
     key_name_prefix = "REDIS"
-    credential_id_label = "Account:region:user ID:password ID"
+    credential_id_label = "Password ID"
     credential_provider = "aws"
     extra_credential_providers = ("aws_assume_role",)
     max_live_credentials = 2
@@ -251,9 +251,8 @@ class AWSElastiCacheProvider(CredentialProvider):
             },
             help_url="https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html",
             help_text=(
-                "Pick a Valkey or Redis OSS user with password authentication, or "
-                "a new user that Phase creates and deletes with this rotating "
-                "secret. The first rotation replaces an existing user's password."
+                "A Valkey or Redis OSS user with password authentication. The "
+                "first rotation replaces an existing user's password."
             ),
         ),
         ConfigSchemaField(
@@ -267,17 +266,16 @@ class AWSElastiCacheProvider(CredentialProvider):
             label="User ID",
             required=True,
             visible_when=_CREATE,
-            help_text=(
-                "Starts with a letter: letters, digits and hyphens, up to 40. AWS "
-                "stores it in lower case."
-            ),
+            pattern=_USER_ID_RE.pattern,
+            help_text="Up to 40 letters, digits and hyphens, starting with a letter.",
         ),
         ConfigSchemaField(
             id="new_user_name",
             label="Username",
             required=True,
             visible_when=_CREATE,
-            help_text="The name clients log in with.",
+            pattern=_USER_NAME_RE.pattern,
+            help_text="The name clients log in with: letters, digits and . _ @ - only.",
         ),
         ConfigSchemaField(
             id="access_string",
@@ -295,10 +293,7 @@ class AWSElastiCacheProvider(CredentialProvider):
             resource_type="elasticache_user_group",
             depends_on=["region"],
             visible_when=_CREATE,
-            help_text=(
-                "Phase adds the user to this group, so caches using it accept the "
-                "user. The user gets the group's engine."
-            ),
+            help_text="Phase adds the user to it, so caches using the group accept it.",
         ),
     ]
 

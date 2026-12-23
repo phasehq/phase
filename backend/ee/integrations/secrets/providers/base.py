@@ -34,6 +34,8 @@ class ConfigSchemaField:
     default: Any = None
     help_text: str = ""
     help_url: str = ""
+    # The whole value's format, as a regex that also works in an HTML pattern attribute.
+    pattern: str = ""
     choices: list[str] = field(default_factory=list)
     # Display names for choices, by choice.
     choice_labels: dict[str, str] = field(default_factory=dict)

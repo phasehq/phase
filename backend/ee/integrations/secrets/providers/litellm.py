@@ -77,7 +77,7 @@ class LiteLLMProvider(CredentialProvider):
             required=False,
             field_type="list",
             default=[],
-            help_text="Models that the rotated key is allowed to use. Leave empty to allow all models.",
+            help_text="Models the rotated key can use, comma-separated. Leave empty to allow all models.",
         ),
         ConfigSchemaField(
             id="max_budget",
@@ -138,7 +138,7 @@ class LiteLLMProvider(CredentialProvider):
             required=False,
             field_type="list",
             default=[],
-            help_text="Tags for cost attribution and filtering.",
+            help_text="Comma-separated tags for cost attribution and filtering.",
         ),
         ConfigSchemaField(
             id="blocked",

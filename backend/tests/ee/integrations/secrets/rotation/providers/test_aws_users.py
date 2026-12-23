@@ -162,7 +162,7 @@ def test_ses_create_mode_defaults_to_a_send_only_policy():
     ("config", "message"),
     [
         ({"user_mode": "existing"}, "'IAM user' is required."),
-        ({"user_mode": "create"}, "'New user name' is required."),
+        ({"user_mode": "create"}, "'Username' is required."),
     ],
 )
 def test_only_the_chosen_modes_fields_are_required(config, message):

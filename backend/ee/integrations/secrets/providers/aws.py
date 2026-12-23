@@ -45,7 +45,7 @@ _PROVIDER_ID_SEP = ":"
 
 # CreateAccessKey's UserName pattern. It excludes ":", so provider IDs split cleanly.
 _USER_NAME_RE = re.compile(r"[\w+=,.@-]{1,128}", re.ASCII)
-_NEW_USER_NAME_RE = re.compile(r"[\w+=,.@-]{1,64}", re.ASCII)
+_NEW_USER_NAME_RE = re.compile(r"[\w+=,.@\-]{1,64}", re.ASCII)
 _GROUP_NAME_RE = re.compile(r"[\w+=,.@-]{1,128}", re.ASCII)
 _PATH_RE = re.compile(r"/(?:[\x21-\x7e]{1,510}/)?", re.ASCII)
 _POLICY_ARN_RE = re.compile(r"arn:aws[a-z-]*:iam::(?:\d{12}|aws):policy/[\w+=,.@/-]{1,512}", re.ASCII)
@@ -526,9 +526,8 @@ _USER_MODE_FIELD = ConfigSchemaField(
     },
     help_url="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html",
     help_text=(
-        "Pick the user whose access keys Phase rotates, or a new user that Phase "
-        "creates and deletes with this rotating secret. AWS allows 2 keys per "
-        "user and Phase uses both, so the user shouldn't keep keys of its own."
+        "The user whose access keys Phase rotates. AWS allows 2 keys per user and "
+        "Phase uses both, so it shouldn't have keys of its own."
     ),
 )
 _EXISTING = {"user_mode": [USER_MODE_EXISTING]}
@@ -546,10 +545,11 @@ def iam_user_fields(default_inline_policy: dict | None = None) -> list[ConfigSch
         ),
         ConfigSchemaField(
             id="new_user_name",
-            label="New user name",
+            label="Username",
             required=True,
             visible_when=_CREATE,
-            help_text="Up to 64 letters, digits and _+=,.@-.",
+            pattern=_NEW_USER_NAME_RE.pattern,
+            help_text="Letters, digits and _+=,.@- only, up to 64 characters.",
         ),
         ConfigSchemaField(
             id="user_path",
@@ -557,6 +557,8 @@ def iam_user_fields(default_inline_policy: dict | None = None) -> list[ConfigSch
             required=False,
             default="/",
             visible_when=_CREATE,
+            pattern=_PATH_RE.pattern,
+            help_text="Starts and ends with /, such as /phase/.",
         ),
         ConfigSchemaField(
             id="policy_arns",
@@ -597,7 +599,7 @@ class AWSProvider(CredentialProvider):
     id = "aws"
     name = "AWS IAM"
     key_name_prefix = "AWS"
-    credential_id_label = "Account:IAM user:access key ID"
+    credential_id_label = "Access key ID"
     extra_credential_providers = ("aws_assume_role",)
     max_live_credentials = 2
     target_fields = ("user_name", "new_user_name")

@@ -24,6 +24,7 @@ export interface RotationConfigField {
   default?: unknown
   help_text?: string
   help_url?: string
+  pattern?: string
   choices?: string[]
   choice_labels?: Record<string, string>
   resource_type?: string
@@ -46,6 +47,30 @@ export const fieldApplies = (
   Object.entries(field.visible_when ?? {}).every(([other, values]) =>
     values.includes(String(config[other] ?? ''))
   )
+
+/**
+ * Short fields sit in pairs. Long ones, and the first of an odd run of short ones, take a
+ * whole row
+ */
+export const wideFieldIds = (fields: RotationConfigField[]): Set<string> => {
+  const wide = new Set<string>()
+  let run: string[] = []
+  const endRun = () => {
+    if (run.length % 2) wide.add(run[0])
+    run = []
+  }
+  fields.forEach((f) => {
+    const isLong =
+      f.field_type === 'json' ||
+      f.field_type === 'bool' ||
+      (f.field_type === 'list' && !f.resource_type)
+    if (!isLong) return run.push(f.id)
+    endRun()
+    wide.add(f.id)
+  })
+  endRun()
+  return wide
+}
 
 export const isConfigValueMissing = (value: unknown): boolean =>
   value === undefined ||

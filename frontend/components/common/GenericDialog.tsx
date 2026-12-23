@@ -37,6 +37,8 @@ interface GenericDialogProps {
   buttonProps?: ButtonProps
   /** Extra classes for the trigger button's wrapper — e.g. `min-w-0` to let it shrink in a flex row. */
   buttonWrapperClass?: string
+  /** Keeps the top edge still while the content changes height */
+  pinTop?: boolean
 }
 
 const GenericDialog = forwardRef(
@@ -55,6 +57,7 @@ const GenericDialog = forwardRef(
       isStatic = false,
       buttonProps,
       buttonWrapperClass,
+      pinTop = false,
     }: GenericDialogProps,
     ref
   ) => {
@@ -124,7 +127,12 @@ const GenericDialog = forwardRef(
             </Transition.Child>
 
             <div className="fixed inset-0 overflow-y-auto">
-              <div className="flex min-h-full items-center justify-center p-4 text-center">
+              <div
+                className={clsx(
+                  'flex min-h-full justify-center p-4 text-center',
+                  pinTop ? 'items-start sm:pt-[10vh]' : 'items-center'
+                )}
+              >
                 <Transition.Child
                   as={Fragment}
                   enter="ease-out duration-300"
@@ -149,7 +157,7 @@ const GenericDialog = forwardRef(
                           {title}
                         </h3>
                       )}
-                      <Button variant="text" onClick={closeModal}>
+                      <Button variant="text" onClick={closeModal} classString="shrink-0">
                         <FaTimes className="text-zinc-900 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300" />
                       </Button>
                     </Dialog.Title>

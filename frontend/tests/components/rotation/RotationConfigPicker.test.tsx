@@ -86,7 +86,7 @@ it('queries the field resource type with only its dependencies', () => {
   expect(container.textContent).toContain('Loading…')
 })
 
-it('shows the selected option name and id', () => {
+it('needs a choice when required, then shows its name and id', () => {
   mockUseQuery.mockReturnValue({
     data: {
       rotationProviderResources: [
@@ -98,9 +98,13 @@ it('shows the selected option name and id', () => {
     error: undefined,
   })
 
-  renderPicker({ value: 'proj_b' })
+  renderPicker()
+  const formField = container.querySelector('input')!
+  expect(formField.checkValidity()).toBe(false)
 
-  expect(container.textContent).toContain('Other (proj_b)')
+  renderPicker({ value: 'proj_b' })
+  expect(formField.checkValidity()).toBe(true)
+  expect(container.querySelector('button')!.textContent).toBe('Otherproj_b')
 })
 
 it('summarises multi-select values and keeps unknown ids', () => {
@@ -193,6 +197,7 @@ describe('searching a list that can also make a new user', () => {
     picks: { field: 'user_name', value: 'existing', new_fields: ['new_user_name'] },
   }
   const onPick = jest.fn()
+  const searchField = () => container.querySelector<HTMLInputElement>('[role="combobox"]')
 
   const search = async (text: string, result = {}) => {
     mockUseQuery.mockReturnValue({
@@ -209,7 +214,7 @@ describe('searching a list that can also make a new user', () => {
     })
     renderPicker({ field: userField, value: 'existing', config: {}, onPick })
     await act(async () => container.querySelector('button')!.click())
-    const input = container.querySelector('input')!
+    const input = searchField()!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
       input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -246,11 +251,11 @@ describe('searching a list that can also make a new user', () => {
 
     expect(container.textContent).toContain("Couldn't load the list. AWS is busy.")
     expect(container.textContent).toContain('New IAM user “billing”')
-    expect(container.querySelectorAll('input')).toHaveLength(1)
+    expect(searchField()).not.toBeNull()
 
     await enter()
     expect(onPick).toHaveBeenCalledWith({ user_mode: 'existing', user_name: 'billing' })
-    expect(container.querySelectorAll('input')).toHaveLength(0)
+    expect(searchField()).toBeNull()
 
     const retry = Array.from(container.querySelectorAll('button')).at(-1)!
     await act(async () => retry.click())

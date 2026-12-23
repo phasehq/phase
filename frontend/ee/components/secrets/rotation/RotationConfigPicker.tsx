@@ -5,9 +5,11 @@ import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { GetRotationProviderResources } from '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql'
 import { isConfigValueMissing, RotationConfigField } from '@/utils/rotation'
+import { awsRegions } from '@/utils/syncing/aws'
 import { useQuery } from '@apollo/client'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import clsx from 'clsx'
+import { isEmpty } from 'lodash'
 import {
   Fragment,
   KeyboardEvent,
@@ -18,7 +20,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { FaCheck, FaChevronDown, FaPlus, FaSearch } from 'react-icons/fa'
+import { FaCheck, FaChevronDown, FaExternalLinkAlt, FaPlus, FaSearch } from 'react-icons/fa'
 
 type PickerOption = { id: string; name: string; description?: string; icon?: ReactNode }
 
@@ -35,16 +37,35 @@ const asList = (value: unknown): string[] =>
           .filter(Boolean)
       : []
 
-const FieldLabel = ({ field, helpLink }: { field: RotationConfigField; helpLink?: ReactNode }) => (
-  <div className="mb-2 flex items-center gap-1 text-xs text-neutral-500">
+const FieldLabel = ({ field }: { field: RotationConfigField }) => (
+  <div className="mb-2 text-xs text-neutral-500">
     {field.label}
-    {field.required && <span className="text-red-500">*</span>}
-    {helpLink}
+    {field.required && <span className="ml-1 text-red-500">*</span>}
   </div>
 )
 
-const FieldHelp = ({ field }: { field: RotationConfigField }) =>
-  field.help_text ? <div className="text-2xs text-neutral-500">{field.help_text}</div> : null
+export const FieldHelp = ({ field }: { field: RotationConfigField }) =>
+  field.help_text || field.help_url ? (
+    <div className="text-2xs text-neutral-500">
+      {field.help_text}{' '}
+      {field.help_url && (
+        <a
+          href={field.help_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-emerald-600 hover:underline dark:text-emerald-400"
+        >
+          Learn more <FaExternalLinkAlt className="text-[9px]" />
+        </a>
+      )}
+    </div>
+  ) : null
+
+// "user group", but "IAM user"
+const inSentence = (label: string) =>
+  label.replace(/^[A-Z][a-z]+\b/, (word) => word.toLowerCase())
+
+const regionName = (id: string) => awsRegions.find((r) => r.region === id)?.regionName
 
 // Past this many, the rest are reached by searching.
 const MAX_SHOWN = 100
@@ -98,6 +119,11 @@ const OptionsList = ({
     document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' })
   }, [listId, active])
 
+  // Opened near the bottom of the window, or grown by the options that loaded
+  useEffect(() => {
+    document.getElementById(listId)?.scrollIntoView({ block: 'nearest' })
+  }, [listId, loading])
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
@@ -141,7 +167,7 @@ const OptionsList = ({
         role="listbox"
         aria-label={field.label}
         aria-multiselectable={field.field_type === 'list'}
-        className="max-h-60 space-y-1 overflow-y-auto overscroll-contain p-1.5"
+        className="max-h-60 scroll-mb-4 space-y-1 overflow-y-auto overscroll-contain p-1.5"
       >
         {rows.map((row, index) => {
           const isExtra = index < extras.length
@@ -186,7 +212,11 @@ const OptionsList = ({
         })}
         {(loading || matches.length === 0) && !typedIds && (
           <div className="px-2 py-1.5 text-xs text-neutral-500">
-            {loading ? 'Loading…' : search ? `No results for “${typed}”` : 'No options found'}
+            {loading
+              ? 'Loading…'
+              : search
+                ? `No results for “${typed}”`
+                : `No ${inSentence(field.label)} found`}
           </div>
         )}
         {matches.length > MAX_SHOWN && (
@@ -223,11 +253,7 @@ const OptionsPicker = ({
   const multiple = field.field_type === 'list'
   const selectedIds = multiple ? asList(value) : typeof value === 'string' && value ? [value] : []
 
-  const nameFor = (id: string) => {
-    const option = options.find((o) => o.id === id)
-    if (!option) return id
-    return showIds && !multiple && option.name !== id ? `${option.name} (${id})` : option.name
-  }
+  const nameFor = (id: string) => options.find((o) => o.id === id)?.name ?? id
   const extra = extraOptions.find((o) => o.id === selectedIds[0])
   const summary: ReactNode = extra ? (
     <span className="flex items-center gap-2">
@@ -237,6 +263,8 @@ const OptionsPicker = ({
   ) : (
     selectedIds.map(nameFor).join(', ')
   )
+  const summaryId =
+    showIds && !multiple && !extra && selectedIds.find((id) => nameFor(id) !== id)
 
   return (
     <Popover className="relative">
@@ -245,13 +273,18 @@ const OptionsPicker = ({
           <PopoverButton
             disabled={options.length + extraOptions.length === 0}
             className={clsx(
-              'flex w-full items-center justify-between gap-2 border border-neutral-500/20 bg-zinc-100 px-2 py-1.5 text-left text-sm text-zinc-800 focus:outline-none data-[focus]:ring-1 data-[focus]:ring-emerald-500/70 dark:bg-zinc-800/60 dark:text-white',
+              'flex w-full items-center gap-2 border border-neutral-500/40 bg-zinc-100 px-2 py-1.5 text-left text-sm text-zinc-800 focus:outline-none data-[focus]:border-emerald-500 dark:bg-zinc-800 dark:text-white',
               open ? 'rounded-t-md' : 'rounded-md'
             )}
           >
-            <span className={clsx('truncate', !summary && 'text-neutral-500')}>
+            <span className={clsx('grow truncate', !summary && 'text-neutral-500')}>
               {summary || placeholder}
             </span>
+            {summaryId && (
+              <span className="max-w-[50%] shrink-0 truncate font-mono text-2xs text-neutral-500">
+                {summaryId}
+              </span>
+            )}
             <FaChevronDown
               className={clsx(
                 'shrink-0 transition-transform ease duration-300 text-neutral-500 text-xs',
@@ -259,9 +292,20 @@ const OptionsPicker = ({
               )}
             />
           </PopoverButton>
+          {/* For the browser's "fill out this field" message, which it doesn't show on a hidden input */}
+          {field.required && (
+            <input
+              required
+              value={selectedIds.join()}
+              onChange={() => {}}
+              tabIndex={-1}
+              aria-hidden
+              className="custom pointer-events-none absolute inset-0 h-full w-full rounded-md border border-transparent bg-transparent text-transparent caret-transparent focus:border-emerald-500 focus:outline-none"
+            />
+          )}
           <PopoverPanel
             focus
-            className="absolute z-10 w-full overflow-hidden rounded-b-md border border-t-0 border-neutral-500/20 bg-zinc-100 shadow-2xl backdrop-blur-md focus:outline-none dark:bg-zinc-800/60"
+            className="absolute z-10 w-full overflow-hidden rounded-b-md border border-t-0 border-neutral-500/40 bg-zinc-100 shadow-2xl focus:outline-none dark:bg-zinc-800"
           >
             <OptionsList
               field={field}
@@ -293,25 +337,23 @@ export const RotationChoicePicker = ({
   field,
   value,
   onChange,
-  helpLink,
 }: {
   field: RotationConfigField
   value: unknown
   onChange: (value: unknown) => void
-  helpLink?: ReactNode
 }) => (
   <div className="space-y-1">
-    <FieldLabel field={field} helpLink={helpLink} />
+    <FieldLabel field={field} />
     <OptionsPicker
       field={field}
       options={(field.choices ?? []).map((choice) => ({
         id: choice,
-        name: field.choice_labels?.[choice] ?? choice,
+        name: field.choice_labels?.[choice] ?? regionName(choice) ?? choice,
       }))}
       value={value}
       onChange={onChange}
-      placeholder={`Select ${field.label}`}
-      showIds={false}
+      placeholder={`Select ${inSentence(field.label)}`}
+      showIds={isEmpty(field.choice_labels)}
     />
     <FieldHelp field={field} />
   </div>
@@ -325,7 +367,6 @@ export const RotationResourcePicker = ({
   value,
   onChange,
   config,
-  helpLink,
   onPick,
 }: {
   providerId: string
@@ -335,7 +376,6 @@ export const RotationResourcePicker = ({
   value: unknown
   onChange: (value: unknown) => void
   config: Record<string, unknown>
-  helpLink?: ReactNode
   onPick?: (values: Record<string, unknown>) => void
 }) => {
   const picks = field.picks?.field ? field.picks : undefined
@@ -426,7 +466,7 @@ export const RotationResourcePicker = ({
 
   return (
     <div className="space-y-1">
-      <FieldLabel field={field} helpLink={helpLink} />
+      <FieldLabel field={field} />
       {!credentialId ? (
         <div className="text-2xs text-neutral-500">
           Pick service credentials in the previous step to load options.
@@ -434,7 +474,7 @@ export const RotationResourcePicker = ({
       ) : error && !picks ? (
         <Input
           className="font-mono ph-no-capture"
-          placeholder={multiple ? 'Comma-separated IDs' : 'ID'}
+          placeholder={multiple ? 'Type comma-separated IDs' : 'Type an ID'}
           value={multiple ? asList(value).join(', ') : typeof value === 'string' ? value : ''}
           setValue={(v) => onChange(v)}
         />
@@ -453,15 +493,21 @@ export const RotationResourcePicker = ({
               : error
                 ? 'Type an ID'
                 : options.length
-                  ? `Select ${field.label}`
-                  : 'No options found'
+                  ? `Select ${inSentence(field.label)}`
+                  : `No ${inSentence(field.label)} found`
           }
         />
       )}
-      {error && !loading && (
+      {error && !loading && (!picks || value === picks.value) && (
         <div className="flex items-start justify-between gap-4 text-2xs">
           <div className="text-red-500">Couldn&apos;t load the list. {error.message}</div>
-          <Button type="button" variant="text" size="sm" onClick={() => refetch().catch(() => {})}>
+          <Button
+            type="button"
+            variant="text"
+            size="sm"
+            classString="shrink-0"
+            onClick={() => refetch().catch(() => {})}
+          >
             Try again
           </Button>
         </div>
