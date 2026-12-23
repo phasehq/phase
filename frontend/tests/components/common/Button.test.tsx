@@ -37,6 +37,8 @@ describe('Button', () => {
     await render({ icon: FaCheck, isLoading: true })
     expect([icons(), spinners()]).toEqual([0, 1])
     expect(button().disabled).toBe(true)
+    // In the icon's place, before the label
+    expect(button().textContent).toBe('Loading...Save')
   })
 
   // Translation replaces the label's text node, which nothing can then be inserted before
