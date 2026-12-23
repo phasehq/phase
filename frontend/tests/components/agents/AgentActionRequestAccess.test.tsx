@@ -127,14 +127,12 @@ describe('reviewing requests for access, renewals and context', () => {
   let container: HTMLDivElement
   let root: Root
   let approve: jest.Mock
-  let maximum: number | undefined
   let fallback: number | undefined
 
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
-    maximum = 86400
     fallback = 28800
     approve = jest
       .fn()
@@ -143,14 +141,7 @@ describe('reviewing requests for access, renewals and context', () => {
     ;(useQuery as jest.Mock).mockImplementation((document) =>
       document === GetAgentSettings
         ? {
-            data: maximum
-              ? {
-                  agentSettings: {
-                    maxRequestDurationSeconds: maximum,
-                    defaultRequestDurationSeconds: fallback,
-                  },
-                }
-              : undefined,
+            data: { agentSettings: { defaultRequestDurationSeconds: fallback } },
           }
         : { data: { serverPublicKey: 'key' } }
     )
@@ -241,18 +232,29 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(variables).not.toHaveProperty('action')
     })
 
-    test('a different duration is sent as chosen, within the organisation maximum', async () => {
-      await open(allowRequest())
-      await choose(select('-duration'), '24h')
-      expect((await approved('Approve and allow')).durationSeconds).toBe(86400)
-    })
-
-    test('refuses a duration beyond the organisation maximum', async () => {
+    test('a different duration is sent as chosen', async () => {
       await open(allowRequest())
       await choose(select('-duration'), '7d')
 
-      expect(container.textContent).toContain('Your organisation allows at most 1 day here')
+      expect(container.textContent).not.toContain('Your organisation')
+      expect((await approved('Approve and allow')).durationSeconds).toBe(7 * 86400)
+    })
+
+    test('a custom duration is held to 30 days', async () => {
+      await open(allowRequest())
+      await choose(select('-duration'), 'custom')
+      expect(container.textContent).toContain('A custom duration can be up to 30 days.')
+      await choose(select('-duration-unit'), 'days')
+      await type(field(container, 'Custom duration'), '31')
+
+      // An allow always ends, so until revoked is not suggested.
+      expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+        'Access lasts at most 30 days.'
+      )
       expect(buttonNamed(container, 'Approve and allow')!.disabled).toBe(true)
+
+      await type(field(container, 'Custom duration'), '30')
+      expect((await approved('Approve and allow')).durationSeconds).toBe(30 * 86400)
     })
 
     test('an allow with no duration starts at the organisation default and sends it', async () => {

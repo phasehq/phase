@@ -294,7 +294,7 @@ export function AgentOverview({
                   <li key={workflow.id} className="flex items-center justify-between gap-3 py-2">
                     <span className="truncate text-xs font-medium">{workflow.name}</span>
                     <span className="shrink-0 text-2xs text-neutral-500">
-                      {plural(workflow.grants.length, 'grant')}
+                      {plural(workflow.grants.length, 'Connection')}
                       {pending > 0 && (
                         <span className="text-amber-700 dark:text-amber-400">
                           {' '}

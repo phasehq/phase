@@ -1,28 +1,43 @@
 'use client'
 
-import { FormEvent, useId, useRef, useState } from 'react'
-import { useApolloClient, useMutation } from '@apollo/client'
+import { FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { useApolloClient, useMutation, useQuery } from '@apollo/client'
+import clsx from 'clsx'
+import Link from 'next/link'
 import {
+  FaArrowRight,
   FaCheck,
   FaChevronDown,
   FaChevronRight,
-  FaClock,
-  FaHourglassHalf,
+  FaCog,
+  FaKey,
+  FaLayerGroup,
+  FaRegEye,
+  FaTimes,
   FaTrashAlt,
 } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 import GenericDialog from '@/components/common/GenericDialog'
 import { Alert } from '@/components/common/Alert'
 import { Button } from '@/components/common/Button'
+import Spinner from '@/components/common/Spinner'
 import { AccessEndsField } from '@/components/agents/AgentAccessControls'
+import { agentServiceMeta } from '@/components/agents/AgentBrandIcons'
 import { ConfirmAgentAction, GrantWorkflowDialog } from '@/components/agents/AgentDialogs'
+import { normalizeAgentEnum } from '@/components/agents/AgentEnums'
+import { AgentBadge, humanizeAgentValue } from '@/components/agents/AgentUI'
+import { AppEnvironments, WithheldApp } from '@/components/agents/WithheldAsset'
 import {
   GrantAgentWorkflowOp,
   RemoveAgentWorkflowGrantAllowOp,
+  RevokeAgentWorkflowGrantOp,
 } from '@/graphql/mutations/agents/manageAgents.gql'
+import { GetAgentDetail } from '@/graphql/queries/agents/getAgentDetail.gql'
+import { isCustomConnection } from '@/utils/agents/httpDefinition'
 import {
   UNTIL_REVOKED,
   accessEndsValue,
+  describeAccessEnd,
   describeExpiry,
   toLocalInputValue,
   type AccessEnds,
@@ -73,95 +88,95 @@ export function GrantExpiryText({ expiresAt }: { expiresAt?: string | null }) {
   )
 }
 
-/** Change when a grant ends, or remove the expiry by choosing until revoked. */
-export function EditGrantExpiryDialog({
-  workflowId,
-  grant,
-}: {
-  workflowId: string
-  grant: { id: string; connection: { id: string; name: string }; expiresAt?: string | null }
-}) {
-  const id = useId()
-  const client = useApolloClient()
-  const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
-  const startingPoint = (): AccessEnds =>
-    grant.expiresAt && !Number.isNaN(Date.parse(grant.expiresAt))
-      ? { choice: 'custom', custom: toLocalInputValue(new Date(grant.expiresAt)) }
-      : UNTIL_REVOKED
-  const [ends, setEnds] = useState<AccessEnds>(startingPoint)
-  const [failure, setFailure] = useState('')
-  const [save, { loading }] = useMutation(GrantAgentWorkflowOp)
-  const { expiresAt, problem } = accessEndsValue(ends)
-  const unchanged =
-    (expiresAt === null && !grant.expiresAt) ||
-    (!!expiresAt && ends.choice === 'custom' && ends.custom === (startingPoint().custom ?? ''))
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setFailure('')
-    const fresh = accessEndsValue(ends)
-    if (fresh.problem) {
-      // A custom time that passed while the dialog was open: drawn again, the field says
-      // why and Save greys out.
-      setEnds({ ...ends })
-      return
-    }
-    try {
-      await save({
-        // An explicit null removes the expiry; leaving the argument out would keep it.
-        variables: {
-          workflowId,
-          connectionId: grant.connection.id,
-          // Refused, rather than granted again, once this grant is no longer in force.
-          grantId: grant.id,
-          expiresAt: fresh.expiresAt,
-        },
-        refetchQueries: ['GetAgentDetail'],
-        awaitRefetchQueries: true,
-      })
-      toast.success(fresh.expiresAt ? 'Access end updated' : 'Access now lasts until revoked')
-      dialogRef.current?.closeModal()
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : 'Could not change when access ends')
-      client.refetchQueries({ include: ['GetAgentDetail'] }).catch(() => undefined)
-    }
+/** A grant as the Workflow screen and the canvas manage it. */
+export type ManagedGrant = {
+  id: string
+  expiresAt?: string | null
+  temporaryAllows?: unknown
+  /** App Connections only, as far as the viewer may see them. */
+  app?: { id: string; name: string } | null
+  environments?: Array<{ id: string; name: string }> | null
+  appRestricted?: boolean | null
+  hiddenEnvironmentCount?: number | null
+  connection: {
+    id: string
+    name: string
+    serviceType: string
+    state: string
+    authentication?: { name: string; provider?: { name: string } | null } | null
   }
+}
 
+/**
+ * Why the viewer cannot change when a grant ends, or '' when they can. Checked as granting
+ * is: the Connection is active, and the member can reach what it lends.
+ */
+export const grantExpiryBlocker = (
+  grant: ManagedGrant,
+  {
+    canUpdateWorkflow,
+    canReadCredentials,
+  }: { canUpdateWorkflow: boolean; canReadCredentials: boolean }
+): string => {
+  if (!canUpdateWorkflow) return 'Changing when access ends needs permission to update Workflows.'
+  if (normalizeAgentEnum(grant.connection.state) !== 'ACTIVE')
+    return 'This Connection is not active, so when its access ends cannot be changed.'
+  if (isAppConnection(grant.connection.serviceType))
+    return grant.appRestricted || grant.hiddenEnvironmentCount
+      ? 'This Connection covers an app or environments you cannot access, so you cannot change when its access ends.'
+      : ''
+  if (isCustomConnection(grant.connection.serviceType) || canReadCredentials) return ''
+  return 'Changing when access ends needs permission to read Integration Credentials.'
+}
+
+/** "2 temporary allows", or what they give on an app Connection; '' when there are none. */
+export const grantAllowsNote = (grant: ManagedGrant): string => {
+  const allows = readTemporaryAllows(grant.temporaryAllows)
+  if (allows.length === 0) return ''
   return (
-    <GenericDialog
-      ref={dialogRef}
-      title={`When access to ${grant.connection.name} ends`}
-      size="sm"
-      buttonVariant="ghost"
-      buttonContent="Expiry"
-      buttonProps={{ icon: FaClock, title: 'Change when access ends' }}
-      onOpen={() => {
-        setEnds(startingPoint())
-        setFailure('')
-      }}
+    (isAppConnection(grant.connection.serviceType) ? appAllowsLabel(allows) : '') ||
+    `${allows.length} temporary allow${allows.length === 1 ? '' : 's'}`
+  )
+}
+
+/** What a grant lends: the credential behind its Connection, or an app and its environments. */
+export function GrantTarget({ grant }: { grant: ManagedGrant }) {
+  const credential = grant.connection.authentication
+  if (isAppConnection(grant.connection.serviceType))
+    return (
+      <span className="flex min-w-0 items-center gap-1.5 text-neutral-500">
+        <FaLayerGroup aria-hidden="true" className="shrink-0" />
+        <span className="truncate">
+          {grant.appRestricted ? (
+            <WithheldApp />
+          ) : grant.app ? (
+            <span>
+              {grant.app.name} ·{' '}
+              <AppEnvironments
+                environments={grant.environments ?? []}
+                hiddenEnvironmentCount={grant.hiddenEnvironmentCount}
+              />
+            </span>
+          ) : (
+            'App deleted'
+          )}
+        </span>
+      </span>
+    )
+  return (
+    <span
+      className="flex min-w-0 items-center gap-1.5 text-neutral-500"
+      title="Integration credentials"
     >
-      <form onSubmit={submit} className="space-y-4 pt-4">
-        <AccessEndsField id={`${id}-ends`} value={ends} onChange={setEnds} />
-        {failure && (
-          <div role="alert">
-            <Alert variant="danger" icon size="sm">
-              <span className="text-xs">{failure}</span>
-            </Alert>
-          </div>
-        )}
-        <div className="flex justify-end">
-          <Button
-            type="submit"
-            icon={FaCheck}
-            isLoading={loading}
-            disabled={!!problem || unchanged}
-            title={problem || (unchanged ? 'Nothing has changed.' : undefined)}
-          >
-            Save
-          </Button>
-        </div>
-      </form>
-    </GenericDialog>
+      <FaKey aria-hidden="true" className="shrink-0" />
+      <span className="truncate">
+        {credential?.name ||
+          (isCustomConnection(grant.connection.serviceType)
+            ? 'Sealed secret'
+            : 'Credentials needed')}
+        {credential?.provider?.name && ` · ${credential.provider.name}`}
+      </span>
+    </span>
   )
 }
 
@@ -227,45 +242,329 @@ function TemporaryAllowList({
   )
 }
 
+type DialogHandle = { openModal: () => void; closeModal: () => void }
+
+const sectionHeading = 'text-xs font-semibold uppercase tracking-wider text-neutral-500'
+
+const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
 /**
- * "Temporary allows" on a grant row, with a count: the allows approved for
- * this Workflow that are still in force. A grant with none shows nothing.
+ * Everything a member does to one grant, in one place: change when it ends, end a
+ * temporary allow early, or revoke it. What the viewer may not do is shown, not offered.
  */
-export function GrantTemporaryAllows({
+export function GrantManager({
+  workflow,
   grant,
-  canRemove,
+  canUpdate,
+  expiryBlocker,
+  onDone,
+  onClose,
 }: {
-  grant: {
-    id: string
-    connection: { name: string; serviceType?: string }
-    temporaryAllows?: unknown
-  }
-  /** Ending an allow early needs permission to update the Workflow. */
-  canRemove: boolean
+  workflow: { id: string; name: string }
+  grant: ManagedGrant
+  /** Revoking, and ending a temporary allow early, need permission to update the Workflow. */
+  canUpdate: boolean
+  /** Why the viewer cannot change when access ends; '' when they can. */
+  expiryBlocker: string
+  /** After any change, for a screen that does not read GetAgentDetail. */
+  onDone?: () => void
+  onClose: () => void
 }) {
+  const id = useId()
+  const client = useApolloClient()
+  const startingPoint = (): AccessEnds =>
+    grant.expiresAt && !Number.isNaN(Date.parse(grant.expiresAt))
+      ? { choice: 'custom', custom: toLocalInputValue(new Date(grant.expiresAt)) }
+      : UNTIL_REVOKED
+  const [ends, setEnds] = useState<AccessEnds>(startingPoint)
+  const [failure, setFailure] = useState('')
+  const [confirmingRevoke, setConfirmingRevoke] = useState(false)
+  const [save, { loading: saving }] = useMutation(GrantAgentWorkflowOp)
+  const [revokeGrant, { loading: revoking }] = useMutation(RevokeAgentWorkflowGrantOp)
   const [removeAllow] = useMutation(RemoveAgentWorkflowGrantAllowOp)
-  const allows = readTemporaryAllows(grant.temporaryAllows)
-  if (allows.length === 0) return null
+  const { expiresAt, problem } = accessEndsValue(ends)
+  const unchanged =
+    (expiresAt === null && !grant.expiresAt) ||
+    (ends.choice === 'custom' && ends.custom === (startingPoint().custom ?? ''))
+  const service = agentServiceMeta(grant.connection.serviceType)
   const app = isAppConnection(grant.connection.serviceType)
-  const appLabel = app ? appAllowsLabel(allows) : ''
-  const endAllow = async (allow: TemporaryAllow) => {
-    await removeAllow({
-      variables: { grantId: grant.id, allowId: allow.id },
-      refetchQueries: ['GetAgentDetail'],
-      awaitRefetchQueries: true,
-    })
-    toast.success('Temporary allow removed')
+  const allows = readTemporaryAllows(grant.temporaryAllows)
+  const refetch = { refetchQueries: ['GetAgentDetail'], awaitRefetchQueries: true }
+
+  const saveEnd = async (event: FormEvent) => {
+    event.preventDefault()
+    setFailure('')
+    const fresh = accessEndsValue(ends)
+    if (fresh.problem) {
+      // A custom time that passed while the dialog was open: drawn again, the field says
+      // why and Save greys out.
+      setEnds({ ...ends })
+      return
+    }
+    try {
+      await save({
+        // An explicit null removes the expiry; leaving the argument out would keep it.
+        variables: {
+          workflowId: workflow.id,
+          connectionId: grant.connection.id,
+          // Refused, rather than granted again, once this grant is no longer in force.
+          grantId: grant.id,
+          expiresAt: fresh.expiresAt,
+        },
+        ...refetch,
+      })
+      toast.success(fresh.expiresAt ? 'Access end updated' : 'Access now lasts until revoked')
+      onDone?.()
+      onClose()
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'Could not change when access ends')
+      client.refetchQueries({ include: ['GetAgentDetail'] }).catch(() => undefined)
+    }
   }
+
+  const revoke = async () => {
+    setFailure('')
+    try {
+      await revokeGrant({ variables: { grantId: grant.id }, ...refetch })
+      toast.success('Access revoked')
+      onDone?.()
+      onClose()
+    } catch (error) {
+      setConfirmingRevoke(false)
+      setFailure(error instanceof Error ? error.message : 'Could not revoke this access')
+      client.refetchQueries({ include: ['GetAgentDetail'] }).catch(() => undefined)
+    }
+  }
+
+  const endAllow = async (allow: TemporaryAllow) => {
+    await removeAllow({ variables: { grantId: grant.id, allowId: allow.id }, ...refetch })
+    toast.success('Temporary allow removed')
+    onDone?.()
+  }
+
+  return (
+    <div className="space-y-5 pt-4">
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-neutral-500/20 px-3 py-2">
+        <div className="min-w-0 space-y-0.5">
+          <p className="flex min-w-0 items-center gap-2 text-sm font-medium">
+            <service.Icon
+              aria-hidden="true"
+              className={clsx('size-4 shrink-0', service.iconClass)}
+            />
+            <span className="truncate">{grant.connection.name}</span>
+          </p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-neutral-500">
+            <span className="truncate">{workflow.name} Workflow</span>
+            <GrantTarget grant={grant} />
+          </div>
+        </div>
+        <AgentBadge
+          tone={normalizeAgentEnum(grant.connection.state) === 'ACTIVE' ? 'green' : 'amber'}
+        >
+          {humanizeAgentValue(grant.connection.state)}
+        </AgentBadge>
+      </div>
+
+      {expiryBlocker ? (
+        <section aria-label="Access ends" className="space-y-1">
+          <h4 className={sectionHeading}>Access ends</h4>
+          <p className="text-sm">
+            {grant.expiresAt
+              ? capitalised(describeAccessEnd(grant.expiresAt))
+              : 'When a member revokes it'}
+          </p>
+          <p className="text-xs text-neutral-500">{expiryBlocker}</p>
+        </section>
+      ) : (
+        <form onSubmit={saveEnd} aria-label="Access ends" className="space-y-2">
+          <h4 className={sectionHeading}>Access ends</h4>
+          <AccessEndsField id={`${id}-ends`} value={ends} onChange={setEnds} hideLabel />
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              icon={FaCheck}
+              isLoading={saving}
+              disabled={!!problem || unchanged}
+              title={problem || (unchanged ? 'Nothing has changed.' : undefined)}
+            >
+              Save
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {allows.length > 0 && (
+        <div className="space-y-2">
+          <h4 className={sectionHeading}>Temporary allows</h4>
+          <TemporaryAllowList
+            allows={allows}
+            onRemove={canUpdate ? endAllow : undefined}
+            app={app}
+          />
+        </div>
+      )}
+
+      {failure && (
+        <div role="alert">
+          <Alert variant="danger" icon size="sm">
+            <span className="text-xs">{failure}</span>
+          </Alert>
+        </div>
+      )}
+
+      {canUpdate && (
+        <section
+          aria-label="Revoke access"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-neutral-500/20 pt-4"
+        >
+          <div className="min-w-0">
+            <h4 className="text-sm font-medium">Revoke access</h4>
+            <p className="text-xs text-neutral-500">
+              {confirmingRevoke
+                ? `${workflow.name} loses access to ${grant.connection.name} straight away.`
+                : 'This Workflow immediately loses access to this Connection.'}
+            </p>
+          </div>
+          {confirmingRevoke ? (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={revoking}
+                onClick={() => setConfirmingRevoke(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                icon={FaTimes}
+                isLoading={revoking}
+                onClick={revoke}
+              >
+                Confirm revoke
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="danger"
+              icon={FaTimes}
+              onClick={() => setConfirmingRevoke(true)}
+            >
+              Revoke
+            </Button>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}
+
+/** "Manage" on a grant row: one dialog for when the grant ends, its temporary allows and revoking it. */
+export function ManageGrantDialog({
+  workflow,
+  grant,
+  canUpdate,
+  expiryBlocker,
+}: {
+  workflow: { id: string; name: string }
+  grant: ManagedGrant
+  canUpdate: boolean
+  expiryBlocker: string
+}) {
+  const dialogRef = useRef<DialogHandle>(null)
   return (
     <GenericDialog
-      title={`Temporary allows for ${grant.connection.name}`}
+      ref={dialogRef}
+      title={`${canUpdate ? 'Manage access' : 'Access'} to ${grant.connection.name}`}
       size="md"
       buttonVariant="ghost"
-      buttonContent={appLabel || `Temporary allows (${allows.length})`}
-      buttonProps={{ icon: FaHourglassHalf, title: 'Temporary allows approved for this Workflow' }}
+      buttonContent={canUpdate ? 'Manage' : 'Details'}
+      buttonProps={{ icon: canUpdate ? FaCog : FaRegEye }}
     >
-      <div className="pt-4">
-        <TemporaryAllowList allows={allows} onRemove={canRemove ? endAllow : undefined} app={app} />
+      <GrantManager
+        workflow={workflow}
+        grant={grant}
+        canUpdate={canUpdate}
+        expiryBlocker={expiryBlocker}
+        onClose={() => dialogRef.current?.closeModal()}
+      />
+    </GenericDialog>
+  )
+}
+
+/**
+ * The same dialog for a connector on the canvas, which knows only which Workflow and
+ * Connection it joins: it opens at once and reads the grant from the Agent's detail.
+ */
+export function CanvasGrantDialog({
+  organisationId,
+  agentId,
+  workflow,
+  connection,
+  canReadCredentials,
+  workflowsHref,
+  onDone,
+}: {
+  organisationId: string
+  agentId: string
+  workflow: { id: string; name: string }
+  connection: { id: string; name: string }
+  canReadCredentials: boolean
+  /** The Agent's Workflows tab, where the grant sits among the Workflow's others. */
+  workflowsHref: string
+  onDone: () => void
+}) {
+  const dialogRef = useRef<DialogHandle>(null)
+  useEffect(() => dialogRef.current?.openModal(), [])
+  const { data, loading, error } = useQuery(GetAgentDetail, {
+    variables: { organisationId, agentId, includeRequests: false },
+    fetchPolicy: 'cache-and-network',
+  })
+  const found: ManagedGrant | null =
+    (data?.agentWorkflows || [])
+      .find((candidate: { id: string } | null) => candidate?.id === workflow.id)
+      ?.grants?.find(
+        (candidate: ManagedGrant | null) => candidate?.connection.id === connection.id
+      ) ?? null
+  // Kept while the dialog closes, so revoking does not flash "no longer has access".
+  const shown = useRef<ManagedGrant | null>(null)
+  const [closing, setClosing] = useState(false)
+  if (found) shown.current = found
+  const grant = found ?? (closing ? shown.current : null)
+  return (
+    <GenericDialog ref={dialogRef} title={`Manage access to ${connection.name}`} size="md">
+      {grant ? (
+        <GrantManager
+          workflow={workflow}
+          grant={grant}
+          canUpdate
+          expiryBlocker={grantExpiryBlocker(grant, { canUpdateWorkflow: true, canReadCredentials })}
+          onDone={onDone}
+          onClose={() => {
+            setClosing(true)
+            dialogRef.current?.closeModal()
+          }}
+        />
+      ) : loading ? (
+        <div className="flex justify-center py-10">
+          <Spinner size="md" />
+        </div>
+      ) : (
+        <p role={error ? 'alert' : undefined} className="py-6 text-sm text-neutral-500">
+          {error
+            ? `This access could not be loaded: ${error.message}`
+            : `${workflow.name} no longer has access to ${connection.name}.`}
+        </p>
+      )}
+      <div className="flex justify-start pt-3">
+        <Link
+          href={workflowsHref}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-500 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-500"
+        >
+          Open this Agent&apos;s Workflows <FaArrowRight aria-hidden="true" className="size-2.5" />
+        </Link>
       </div>
     </GenericDialog>
   )
@@ -357,7 +656,7 @@ export function ExpiredConnections({
                     agent={agent}
                     connections={[connection]}
                     initialConnectionId={connection.id}
-                    triggerLabel="Grant again"
+                    triggerLabel="Add again"
                   />
                 )}
               </li>

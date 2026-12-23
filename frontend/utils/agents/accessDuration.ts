@@ -1,6 +1,6 @@
 /**
  * How long access lasts: the choices a member sees and how an expiry is worded. Bounds
- * mirror the backend's: an Agent may ask for 300 seconds to 30 days.
+ * mirror the backend's: access with an end lasts 300 seconds to 30 days.
  */
 
 export const MIN_DURATION_SECONDS = 300
@@ -8,8 +8,8 @@ export const MIN_DURATION_SECONDS = 300
 const HOUR = 3600
 const DAY = 86400
 
-/** The longest a member may grant when approving, as the backend allows. */
-export const MAX_GRANTED_SECONDS = 10 * 365 * DAY
+/** The longest access with an end, asked for or granted. Longer access is until revoked. */
+export const MAX_DURATION_SECONDS = 30 * DAY
 
 export const DURATION_CHOICES = [
   { value: '1h', label: '1 hour', seconds: HOUR },
@@ -41,26 +41,46 @@ export const describeDuration = (seconds: number): string => {
   return plural(seconds, 'second')
 }
 
-const SPANS: Array<[number, string]> = [
-  [DAY, 'day'],
-  [HOUR, 'hour'],
-  [60, 'minute'],
-]
-
+/** A span to the nearest whole unit, in the largest unit that fits: 59.6 minutes is "1 hour". */
 const span = (seconds: number) => {
-  for (const [size, word] of SPANS) {
-    if (seconds >= size) return plural(Math.floor(seconds / size), word)
-  }
-  return 'less than a minute'
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 1) return 'less than a minute'
+  if (minutes < 60) return plural(minutes, 'minute')
+  const hours = Math.round(seconds / HOUR)
+  if (hours < 24) return plural(hours, 'hour')
+  return plural(Math.round(seconds / DAY), 'day')
+}
+
+/**
+ * How far off an end is, and on which side of now: "in 3 hours", "2 days ago". Every place
+ * that says when access ends words it with this, so they agree. Null for no time at all.
+ */
+export const relativeEnd = (
+  expiresAt?: string | null,
+  now = Date.now()
+): { text: string; past: boolean } | null => {
+  const at = expiresAt ? Date.parse(expiresAt) : NaN
+  if (Number.isNaN(at)) return null
+  const seconds = Math.round((at - now) / 1000)
+  return seconds > 0
+    ? { text: `in ${span(seconds)}`, past: false }
+    : { text: `${span(-seconds)} ago`, past: true }
 }
 
 /** "Ends in 3 hours", "Ended 2 days ago"; '' when there is no expiry. */
 export const describeExpiry = (expiresAt?: string | null, now = Date.now()): string => {
-  if (!expiresAt) return ''
-  const at = Date.parse(expiresAt)
-  if (Number.isNaN(at)) return ''
-  const seconds = Math.round((at - now) / 1000)
-  return seconds > 0 ? `Ends in ${span(seconds)}` : `Ended ${span(-seconds)} ago`
+  const end = relativeEnd(expiresAt, now)
+  return end ? `${end.past ? 'Ended' : 'Ends'} ${end.text}` : ''
+}
+
+/** When access ends, as a span and as a time: "in 3 days (26 Dec 2026, 14:00)". */
+export const describeAccessEnd = (expiresAt: string, now = Date.now()): string => {
+  const end = relativeEnd(expiresAt, now)
+  if (!end) return ''
+  return `${end.text} (${new Date(expiresAt).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })})`
 }
 
 // --- The "Access ends" field of a grant ----------------------------------
@@ -91,6 +111,11 @@ export const accessEndsValue = (
     const at = ends.custom ? new Date(ends.custom).valueOf() : NaN
     if (Number.isNaN(at)) return { expiresAt: null, problem: 'Choose when access ends.' }
     if (at <= now) return { expiresAt: null, problem: 'Choose a time in the future.' }
+    if (at - now > MAX_DURATION_SECONDS * 1000)
+      return {
+        expiresAt: null,
+        problem: `Choose a time in the next ${describeDuration(MAX_DURATION_SECONDS)}, or until revoked for longer.`,
+      }
     return { expiresAt: new Date(at).toISOString(), problem: '' }
   }
   const preset = DURATION_CHOICES.find((choice) => choice.value === ends.choice)
@@ -173,14 +198,11 @@ export type GrantDurationResult = {
   problem: string
 }
 
-/**
- * What the approver's choice sends. `maximumSeconds` caps only allow requests; other grants
- * take any duration within the backend's bounds.
- */
+/** What the approver's choice sends: a duration within the bounds, or until revoked. */
 export const grantDurationResult = (
   value: GrantDuration,
   requestedSeconds: number | null | undefined,
-  options: { allowUntilRevoked: boolean; maximumSeconds?: number | null }
+  options: { allowUntilRevoked: boolean }
 ): GrantDurationResult => {
   if (value.choice === 'forever') {
     if (!options.allowUntilRevoked)
@@ -199,17 +221,13 @@ export const grantDurationResult = (
       seconds,
       problem: `Access lasts at least ${describeDuration(MIN_DURATION_SECONDS)}.`,
     }
-  if (seconds > MAX_GRANTED_SECONDS)
+  if (seconds > MAX_DURATION_SECONDS)
     return {
       args: null,
       seconds,
-      problem: `Access lasts at most ${describeDuration(MAX_GRANTED_SECONDS)}. Choose until revoked for longer.`,
-    }
-  if (options.maximumSeconds && seconds > options.maximumSeconds)
-    return {
-      args: null,
-      seconds,
-      problem: `Your organisation allows at most ${describeDuration(options.maximumSeconds)} here.`,
+      problem: `Access lasts at most ${describeDuration(MAX_DURATION_SECONDS)}.${
+        options.allowUntilRevoked ? ' Choose until revoked for longer.' : ''
+      }`,
     }
   return { args: { durationSeconds: seconds }, seconds, problem: '' }
 }

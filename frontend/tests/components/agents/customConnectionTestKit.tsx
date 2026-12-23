@@ -10,7 +10,11 @@ export const dialogMock = () => {
       { children, title, buttonContent, onOpen, onClose }: any,
       ref: any
     ) {
-      ReactModule.useImperativeHandle(ref, () => ({ openModal: onOpen, closeModal: onClose }))
+      // The real dialog always has both, whether or not anything listens.
+      ReactModule.useImperativeHandle(ref, () => ({
+        openModal: onOpen ?? (() => {}),
+        closeModal: onClose ?? (() => {}),
+      }))
       return (
         <div>
           {buttonContent ? (

@@ -294,7 +294,7 @@ describe('Agent page', () => {
 
     const defaultRows = section('Default').querySelectorAll('li')
     expect(defaultRows).toHaveLength(1)
-    expect(defaultRows[0].textContent).toBe('AWS stagingAWS staging keys · AWSActiveExpiryRevoke')
+    expect(defaultRows[0].textContent).toBe('AWS stagingAWS staging keys · AWSActiveManage')
     expect(section('Default').textContent).toContain('default-')
     expect(section('Incident response').querySelectorAll('li')).toHaveLength(2)
 
@@ -339,9 +339,9 @@ describe('Agent page', () => {
     expect(row.textContent).toContain('orders secrets')
     expect(row.textContent).toContain('orders · Development, Staging')
     expect(row.textContent).not.toContain('Credentials needed')
-    expect(row.textContent).toMatch(/Write access until /)
-    expect(row.textContent).toContain('Ends in 1 day')
-    expect(button(row, 'Revoke')).toBeDefined()
+    // Under the name, always in view: when the grant ends and what its allows give.
+    expect(row.textContent).toMatch(/Ends in 1 day·Write access until /)
+    expect(button(row, 'Manage')).toBeDefined()
   })
 
   test('an app grant withholds the names the viewer cannot access, and counts them', async () => {
@@ -428,7 +428,7 @@ describe('Agent page', () => {
     }
   )
 
-  test('offers Expiry only on a grant the member could have given', async () => {
+  test('every grant has one Manage button, which lets its end be changed only on a grant the member could have given', async () => {
     const row = (id: string, serviceType: string, extra: Record<string, unknown> = {}) => ({
       id,
       expiresAt: null,
@@ -456,32 +456,47 @@ describe('Agent page', () => {
         connection: { ...row('paused', 'http').connection, state: 'pending' },
       },
     ]
+    // Whether each grant's dialog offers the "Access ends" form, or only shows the end.
     const offered = async () => {
       mockDetail([
         { ...workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', []), grants } as any,
       ])
       await render('workflows')
-      return Object.fromEntries(
-        Array.from(section('Default').querySelectorAll('li')).map((item, index) => [
-          grants[index].id,
-          within(item, 'button').map((element) => element.textContent),
+      const result: Record<string, boolean> = {}
+      const rows = () => Array.from(section('Default').querySelectorAll('li'))
+      for (const [index, grant] of grants.entries()) {
+        expect(within(rows()[index], 'button').map((element) => element.textContent)).toEqual([
+          'Manage',
         ])
-      )
+        await act(async () => button(rows()[index], 'Manage').click())
+        const dialog = document.querySelector('[role="dialog"]')!
+        expect(dialog.textContent).toContain(`Manage access to ${grant.id}`)
+        // Revoking is the member's to do on every one of them.
+        expect(dialog.querySelector('[aria-label="Revoke access"]')).not.toBeNull()
+        result[grant.id] = !!dialog.querySelector('form[aria-label="Access ends"]')
+        await act(async () =>
+          dialog.querySelector<HTMLButtonElement>('button[aria-label^="Close "]')!.click()
+        )
+        // The dialog leaves over a transition; the next one must not be read as this one.
+        for (let wait = 0; wait < 100 && document.querySelector('[role="dialog"]'); wait++)
+          await act(async () => new Promise((resolve) => setTimeout(resolve, 10)))
+      }
+      return result
     }
 
     // Without reading integration credentials, a packaged service's grant is not theirs to give.
     const without = await offered()
-    expect(without.packaged).toEqual(['Revoke'])
-    expect(without.custom).toEqual(['Expiry', 'Revoke'])
-    expect(without.app).toEqual(['Expiry', 'Revoke'])
+    expect(without.packaged).toBe(false)
+    expect(without.custom).toBe(true)
+    expect(without.app).toBe(true)
     // Nor is an app's, without access to the app and every environment it covers.
-    expect(without['app-partly-hidden']).toEqual(['Revoke'])
-    expect(without['app-withheld']).toEqual(['Revoke'])
+    expect(without['app-partly-hidden']).toBe(false)
+    expect(without['app-withheld']).toBe(false)
     // A Connection that is not active cannot be granted, so its grant cannot be changed.
-    expect(without.paused).toEqual(['Revoke'])
+    expect(without.paused).toBe(false)
 
     setPermissions({ IntegrationCredentials: ['read'] })
-    expect((await offered()).packaged).toEqual(['Expiry', 'Revoke'])
+    expect((await offered()).packaged).toBe(true)
   })
 
   test('offers the setup prompt in every Workflow that has no Connection', async () => {
@@ -528,7 +543,7 @@ describe('Agent page', () => {
     // Review is the amber link used in every request list, always visible.
     expect(defaultRows[0].querySelector('a button')!.className).toContain('text-amber-700')
     expect(defaultRows[0].innerHTML).not.toContain('opacity-0')
-    expect(defaultRows[1].textContent).toContain('Revoke')
+    expect(defaultRows[1].textContent).toContain('Manage')
 
     // A Workflow waiting on its first Connection shows the request, not the empty note.
     const costRows = section('Cost reports').querySelectorAll('li')
@@ -537,6 +552,33 @@ describe('Agent page', () => {
     expect(section('Cost reports').textContent).not.toContain('No Connections granted')
 
     expect(tab('Workflows').textContent).toBe('Workflows 22 pending')
+  })
+
+  test('a request waits a day, and its deadline is red only in its last hour', async () => {
+    setPermissions({ AgentRequests: ['read'] })
+    mockDetail(
+      [workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [])],
+      [
+        // Filed a few minutes ago, with the 24 hours a request is given.
+        pendingRequest('new', 'default-workflow', 'CONNECTION_SETUP', null, 23.9),
+        pendingRequest('hours', 'default-workflow', 'CONNECTION_SETUP', null, 2),
+        pendingRequest('soon', 'default-workflow', 'CONNECTION_SETUP', null, 0.75),
+      ]
+    )
+
+    await render('workflows')
+
+    // The one closest to its deadline leads. Worded as the end of a grant is.
+    expect(
+      Array.from(section('Default').querySelectorAll('li time')).map((time) => [
+        time.parentElement!.textContent,
+        time.parentElement!.className.includes('text-red-600'),
+      ])
+    ).toEqual([
+      ['Expires in 45 minutes', true],
+      ['Expires in 2 hours', false],
+      ['Expires in 1 day', false],
+    ])
   })
 
   test('shows requests to members who cannot see Connection details', async () => {
@@ -554,7 +596,7 @@ describe('Agent page', () => {
     expect(section('Default').textContent).toContain(
       'Connection metadata is restricted for your role.'
     )
-    expect(section('Default').textContent).not.toContain('Revoke')
+    expect(section('Default').textContent).not.toContain('Manage')
   })
 
   test('skips requests for members who cannot read them', async () => {
@@ -697,7 +739,7 @@ describe('Agent page', () => {
     expect(tab('Overview').getAttribute('aria-selected')).toBe('true')
   })
 
-  test('Workflow cards show their buttons on hover, with a red Delete and Revoke', async () => {
+  test('Workflow cards show their buttons on hover, with a red Delete and a quiet Manage', async () => {
     mockDetail([
       workflow('default-workflow', 'Default', '2026-09-01T00:00:00Z', [staging]),
       workflow('releases', 'Releases', '2026-09-02T00:00:00Z', [production]),
@@ -718,12 +760,11 @@ describe('Agent page', () => {
     expect(header.querySelector('h3')!.textContent).toBe('Releases')
 
     const grant = card.querySelector('li')!
-    const revoke = button(grant, 'Revoke')
-    expect(revoke.dataset.variant).toBe('danger')
-    expect(revoke.dataset.icon).toBe('FaTimes')
+    const manage = button(grant, 'Manage')
+    expect(manage.title).toBe('Manage access to AWS production')
     expect(grant.classList).toContain('group/grant')
-    expect(revoke.parentElement!.className).toContain('group-hover/grant:opacity-100')
-    // Header and grant rows share the card's padding, so Delete and Revoke line up.
+    expect(manage.closest('span')!.className).toContain('group-hover/grant:opacity-100')
+    // Header and grant rows share the card's padding, so Delete and Manage line up.
     expect(card.querySelector('ul')!.parentElement).toBe(card)
     expect(header.className).toContain('px-4')
     expect(grant.className).toContain('px-4')
