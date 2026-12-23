@@ -231,6 +231,8 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
     just in the console picker. Values arrive encrypted with the server
     public key, so validation decrypts the field it checks.
     """
+    if provider_id not in dict(Providers.get_provider_choices()):
+        raise GraphQLError(f"Unsupported integration provider: {provider_id}")
     if provider_id != Providers.AWS_ASSUME_ROLE["id"] and {
         "role_arn",
         "external_id",

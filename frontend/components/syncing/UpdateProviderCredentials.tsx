@@ -18,6 +18,8 @@ import { DatadogSitePicker } from './Datadog/DatadogSitePicker'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
 import { GCPWorkloadIdentityDetails } from './GCP/GCPWorkloadIdentityDetails'
 import { AWSExternalIdDetails } from './AWS/AWSExternalIdDetails'
+import { Alert } from '@/components/common/Alert'
+import { awsRegions } from '@/utils/syncing/aws'
 import { isEqual } from 'lodash'
 
 interface CredentialState {
@@ -33,9 +35,15 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
   const [updateCredentials] = useMutation(UpdateProviderCreds)
   const [validateRotationCreds] = useMutation(ValidateRotationCredentials)
   const [name, setName] = useState<string>(credential.name)
-  // credentials is withheld (null) without IntegrationCredentials read
+  const isAws = credential.provider?.id === 'aws' || credential.provider?.id === 'aws_assume_role'
+  // credentials is null without IntegrationCredentials read, and if Phase
+  // can't read what is stored
   const [credentials, setCredentials] = useState<CredentialState>(
-    JSON.parse(credential.credentials || '{}') ?? {}
+    credential.credentials
+      ? JSON.parse(credential.credentials)
+      : isAws
+        ? { region: awsRegions[0].region } // What the picker shows
+        : {}
   )
 
   const [sealedExternalId, setSealedExternalId] = useState<string | null>(null)
@@ -114,6 +122,14 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
     toast.success('Saved credentials')
   }
 
+  // Saving replaces every stored value, so those that aren't shown have to be
+  // entered again. Google Cloud's can't be entered here, and the server doesn't
+  // let a save replace them.
+  const isIncomplete =
+    !credential.credentials &&
+    credential.provider?.id !== 'gcp' &&
+    !!credential.provider?.expectedCredentials.some((key) => !credentials[key])
+
   const allowEdit = userHasPermission(
     organisation?.role?.permissions,
     'IntegrationCredentials',
@@ -145,6 +161,12 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
         disabled={!allowEdit}
       />
 
+      {allowEdit && isIncomplete && (
+        <Alert variant="warning" icon size="sm">
+          The stored values can&apos;t be shown. Enter them again to save this credential.
+        </Alert>
+      )}
+
       {/* Render all expected and optional credential fields (except region and
           the Datadog site, which get dedicated pickers) */}
       {credential.provider?.expectedCredentials.concat(credential.provider?.optionalCredentials || []).filter(field => field !== 'region' && !(credential.provider?.id === 'datadog' && field === 'site') && !(credential.provider?.id === 'aws_assume_role' && field === 'external_id') && credential.provider?.id !== 'gcp').map((credentialKey: string) => {
@@ -173,7 +195,7 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
           onGenerated={setSealedExternalId}
         />
       )}
-      {(credential.provider?.id === 'aws' || credential.provider?.id === 'aws_assume_role') && (
+      {isAws && (
         <AWSRegionPicker
           value={credentials['region']}
           onChange={(region) => handleCredentialChange('region', region)}
@@ -215,7 +237,7 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
           )}
         </div>
         <Button
-          disabled={!credentialsUpdated || validating || saving}
+          disabled={!credentialsUpdated || isIncomplete || validating || saving}
           variant="primary"
           onClick={handleSaveUpdatedCredentials}
           icon={FaCheck}

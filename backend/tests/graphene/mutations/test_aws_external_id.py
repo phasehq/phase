@@ -348,23 +348,30 @@ def test_a_pasted_role_arn_is_saved_as_it_was_checked(monkeypatch, org, server_k
 # ---- credentials of other providers ------------------------------------------------
 
 
-@pytest.mark.parametrize("provider", ["aws", "aws_assume_role ", "gitlab"])
+@pytest.mark.parametrize(
+    "provider, refused",
+    [
+        ("aws", "Only AWS Assume Role credentials"),
+        ("aws_assume_role ", "Unsupported integration provider"),
+        ("gitlab", "Only AWS Assume Role credentials"),
+    ],
+)
 @pytest.mark.parametrize("key", ["role_arn", "external_id", "sealed_external_id"])
 def test_only_an_assume_role_credential_can_name_a_role(
-    monkeypatch, org, server_keys, sts, provider, key
+    monkeypatch, org, server_keys, sts, provider, refused, key
 ):
     _allow(monkeypatch)
     mocks = _patch_credentials(monkeypatch)
     request = {"region": server_keys.seal("us-east-1"), key: server_keys.seal(ROLE)}
 
-    with pytest.raises(GraphQLError, match="Only AWS Assume Role credentials"):
+    with pytest.raises(GraphQLError, match=refused):
         mutations.CreateProviderCredentials.mutate(
             None, _make_info(), org_id="org-1", provider=provider, name="AWS", credentials=request
         )
     mocks.model.objects.create.assert_not_called()
 
     mocks.credential.provider = provider
-    with pytest.raises(GraphQLError, match="Only AWS Assume Role credentials"):
+    with pytest.raises(GraphQLError, match=refused):
         _update(request)
     mocks.credential.save.assert_not_called()
     assert sts.calls == []
