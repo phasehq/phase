@@ -239,6 +239,8 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
         raise GraphQLError(
             "Only AWS Assume Role credentials can name a role or an External ID."
         )
+    if provider_id not in dict(Providers.get_provider_choices()):
+        raise GraphQLError("Unsupported integration provider")
     if provider_id == Providers.GCP["id"]:
         validate_gcp_credential_values(credentials, organisation_id)
         return

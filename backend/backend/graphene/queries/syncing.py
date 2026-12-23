@@ -91,7 +91,12 @@ def resolve_saved_credentials(root, info, org_id):
     ):
         return []
 
-    return ProviderCredentials.objects.filter(organisation_id=org_id, deleted_at=None)
+    # A provider this version doesn't know would fail the whole list.
+    return ProviderCredentials.objects.filter(
+        organisation_id=org_id,
+        deleted_at=None,
+        provider__in=dict(Providers.get_provider_choices()),
+    )
 
 
 def get_readable_credential(info, credential_id, providers, service_name):
