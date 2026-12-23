@@ -603,3 +603,14 @@ class IPWhitelistMiddleware:
 
     def get_client_ip(self, request):
         return get_client_ip(request)
+
+
+def org_refuses_session(request, org_id) -> bool:
+    """Whether the SSO or network middleware would refuse a request that names
+    this org. For views outside GraphQL that act on an org with the browser
+    session."""
+    user, org_id = request.user, str(org_id)
+    return (
+        OrgSSOEnforcementMiddleware.sso_required_by(request, user, org_id) is not None
+        or IPWhitelistMiddleware.ip_restricted_by(request, user, org_id) is not None
+    )
