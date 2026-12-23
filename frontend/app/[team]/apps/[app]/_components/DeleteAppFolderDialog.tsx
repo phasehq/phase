@@ -176,13 +176,11 @@ export const DeleteAppFolderDialog = ({
                         <Button
                           variant="danger"
                           onClick={handleDelete}
+                          icon={FaTrashAlt}
                           isLoading={deleting}
                           disabled={chosen.length === 0 || shown.hasUnsavedChanges}
                         >
-                          <span className="flex items-center gap-2">
-                            <FaTrashAlt />
-                            Delete from {plural(chosen.length, 'environment')}
-                          </span>
+                          Delete from {plural(chosen.length, 'environment')}
                         </Button>
                       </div>
                     </div>

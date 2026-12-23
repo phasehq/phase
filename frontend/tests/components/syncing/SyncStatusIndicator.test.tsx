@@ -32,6 +32,8 @@ describe('SyncStatusIndicator', () => {
   // Translation replaces the label's text node, which the next status' icon can't go in before
   it('follows a sync to its end on a translated page', async () => {
     await render(Status.InProgress)
+    // The spinner sits where the other statuses have their icon
+    expect(container.textContent).toBe('Loading...Syncing')
     translatePage(container)
 
     await render(Status.Completed)

@@ -55,8 +55,8 @@ export const SyncStatusIndicator = (props: {
   } else
     return (
       <div className="flex items-center gap-1.5 text-xs">
-        {showLabel && <span>Syncing</span>}
         <Spinner size="xs" />
+        {showLabel && <span>Syncing</span>}
       </div>
     )
 }

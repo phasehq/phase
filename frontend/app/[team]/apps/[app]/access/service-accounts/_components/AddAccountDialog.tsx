@@ -653,9 +653,9 @@ export const AddAccountDialog = ({ appId }: { appId: string }) => {
                 variant="primary"
                 type="submit"
                 disabled={!selectedAccounts.length}
+                icon={FaPlus}
                 isLoading={isLoading}
               >
-                <FaPlus />
                 <span>
                   {`Add${selectedAccounts.length > 0 ? ` ${plural(selectedAccounts.length, 'account')}` : ''}`}
                 </span>

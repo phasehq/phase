@@ -166,7 +166,7 @@ html.dark {
 
 /* Loading cursor, sized by font-size: an underscore flashes, flips up into a block, drops back */
 .flip-cursor {
-  @apply relative inline-block shrink-0 dark:text-zinc-100 dark:[--glow:rgb(255_255_255/0.55)];
+  @apply relative inline-block shrink-0 dark:[--glow:color-mix(in_srgb,currentColor_55%,transparent)];
   width: 0.76em;
   height: 1em;
   vertical-align: -0.15em;
