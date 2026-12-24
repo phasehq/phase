@@ -115,7 +115,7 @@ describe('UpdateProviderCredentials', () => {
     jest.clearAllMocks()
   })
 
-  const renderEditable = (credential: any) =>
+  const renderEditable = (credential: any, also: Record<string, string[]> = {}) =>
     act(async () =>
       root.render(
         <organisationContext.Provider
@@ -125,7 +125,7 @@ describe('UpdateProviderCredentials', () => {
                 id: 'org-1',
                 role: {
                   permissions: JSON.stringify({
-                    permissions: { IntegrationCredentials: ['read', 'update'] },
+                    permissions: { IntegrationCredentials: ['read', 'update'], ...also },
                     app_permissions: {},
                     global_access: false,
                   }),
@@ -405,6 +405,38 @@ describe('UpdateProviderCredentials', () => {
     )
     expect(container.textContent).toContain('Delete')
     expect(container.textContent).not.toContain('Save')
+  })
+
+  test('a Connection credential also needs the Agent Connections permission', async () => {
+    const credential = {
+      id: 'credential-1',
+      revision: 'revision-1',
+      name: 'AWS for Agents',
+      purpose: 'connection',
+      credentials: JSON.stringify({ access_key_id: 'AKIAIOSFODNN7EXAMPLE', region: 'us-east-2' }),
+      sealedCredentials: ['secret_access_key'],
+      provider: {
+        id: 'aws',
+        name: 'AWS',
+        expectedCredentials: ['access_key_id', 'secret_access_key', 'region'],
+        optionalCredentials: [],
+        nonSensitiveCredentials: ['access_key_id', 'region'],
+        endpointCredentials: [],
+      },
+    }
+
+    await renderEditable(credential)
+    expect(field('ACCESS KEY ID').disabled).toBe(true)
+    expect(button('Save')).toBeUndefined()
+
+    await renderEditable(credential, { AgentConnections: ['read', 'update'] })
+    expect(field('ACCESS KEY ID').disabled).toBe(false)
+    expect(button('Save')).toBeDefined()
+    expect(button('Delete')).toBeUndefined()
+
+    // The same credential saved for syncs needs nothing more
+    await renderEditable({ ...credential, purpose: 'integration' })
+    expect(field('ACCESS KEY ID').disabled).toBe(false)
   })
 
   test('masks only the PostgreSQL password field', async () => {

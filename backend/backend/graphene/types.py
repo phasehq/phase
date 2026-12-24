@@ -9,6 +9,8 @@ from api.utils.device_proof import device_fingerprint
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
+    account_can_access_agent,
+    role_has_permission,
     user_can_delete_app,
     user_has_credential_permission,
     user_has_permission,
@@ -1661,9 +1663,21 @@ class EnvironmentTokenType(DjangoObjectType):
         )
 
 
+class CredentialAgentType(graphene.ObjectType):
+    id = graphene.ID(required=True)
+    name = graphene.String(required=True)
+
+
+class CredentialAgentUseType(graphene.ObjectType):
+    agents = graphene.List(graphene.NonNull(CredentialAgentType), required=True)
+    hidden_count = graphene.Int(required=True)
+
+
 class ProviderCredentialsType(DjangoObjectType):
     sync_count = graphene.Int()
     agent_connection_count = graphene.Int()
+    purpose = graphene.String(required=True)
+    agent_use = graphene.Field(CredentialAgentUseType)
     provider = graphene.Field(ProviderType)
     # Nullable: both resolvers withhold the value for users who may not read
     # the credential — non-null would turn that into a hard error that nulls
@@ -1684,6 +1698,7 @@ class ProviderCredentialsType(DjangoObjectType):
             "updated_at",
             "sync_count",
             "agent_connection_count",
+            "purpose",
         )
 
     def resolve_sync_count(self, info):
@@ -1704,6 +1719,47 @@ class ProviderCredentialsType(DjangoObjectType):
 
     def resolve_agent_connection_count(self, info):
         return self.agent_connections.filter(deleted_at=None).count()
+
+    def resolve_agent_use(self, info):
+        """The Agents with a Workflow that holds a Connection on this credential:
+        those the viewer may open, and how many more there are."""
+        from api.models import AgentWorkflowGrant
+
+        if self.purpose != ProviderCredentials.CONNECTION:
+            return None
+        member = (
+            OrganisationMember.objects.select_related("role")
+            .filter(
+                user=info.context.user,
+                organisation_id=self.organisation_id,
+                deleted_at__isnull=True,
+            )
+            .first()
+        )
+        if member is None or not role_has_permission(
+            member.role, "read", "AgentConnections"
+        ):
+            return None
+        agents = {
+            grant.workflow.agent_id: grant.workflow.agent
+            for grant in AgentWorkflowGrant.objects.active()
+            .filter(
+                connection__authentication=self,
+                connection__deleted_at__isnull=True,
+                workflow__deleted_at__isnull=True,
+                workflow__agent__deleted_at__isnull=True,
+            )
+            .select_related("workflow__agent")
+        }
+        shown = sorted(
+            (
+                {"id": str(agent.id), "name": agent.name}
+                for agent in agents.values()
+                if account_can_access_agent(member, agent)
+            ),
+            key=lambda agent: (agent["name"].lower(), agent["id"]),
+        )
+        return {"agents": shown, "hidden_count": len(agents) - len(shown)}
 
     def resolve_credentials(self, info):
         """Only non-sensitive values. Sealed values are write-only."""

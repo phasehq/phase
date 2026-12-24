@@ -1,8 +1,10 @@
 import {
+  agentUseSummary,
   canonicalIntegrationId,
   groupIntegrationCredentials,
   integrationCredentialHref,
   integrationMatchesSearch,
+  userCanOnCredential,
   type IntegrationCredentialSummary,
 } from '@/utils/integrationCredentials'
 
@@ -90,4 +92,56 @@ test('builds a credential deep link using the canonical provider group', () => {
       provider: { id: 'AWS_ASSUME_ROLE', name: 'AWS Assume Role' },
     })
   ).toBe('/phase%20dev/integrations?provider=aws&credential=role%2Fproduction')
+})
+
+describe('Connection credentials', () => {
+  const role = (permissions: Record<string, string[]>) =>
+    JSON.stringify({ permissions, app_permissions: {}, global_access: false })
+  const connection = { purpose: 'connection' }
+
+  test('need the same action on Agent Connections as well', () => {
+    const credentialsOnly = role({ IntegrationCredentials: ['read', 'update', 'delete'] })
+    const both = role({
+      IntegrationCredentials: ['read', 'update', 'delete'],
+      AgentConnections: ['read', 'update'],
+    })
+
+    expect(userCanOnCredential(credentialsOnly, 'update', { purpose: 'integration' })).toBe(true)
+    expect(userCanOnCredential(credentialsOnly, 'update', {})).toBe(true)
+    expect(userCanOnCredential(credentialsOnly, 'update', connection)).toBe(false)
+    expect(userCanOnCredential(both, 'update', connection)).toBe(true)
+    expect(userCanOnCredential(both, 'delete', connection)).toBe(false)
+    expect(userCanOnCredential(role({ AgentConnections: ['update'] }), 'update', connection)).toBe(
+      false
+    )
+  })
+
+  test('name the first three Agents that use them and count the rest', () => {
+    const agents = (...names: string[]) => names.map((name) => ({ id: `id-${name}`, name }))
+    const summary = (named: string[], hiddenCount = 0) =>
+      agentUseSummary({
+        id: 'c',
+        name: 'c',
+        ...connection,
+        agentUse: { agents: agents(...named), hiddenCount },
+      })
+
+    expect(summary([])).toEqual({ total: 0, named: [], more: 0, moreNames: [] })
+    expect(summary(['A', 'B'])).toEqual({
+      total: 2,
+      named: agents('A', 'B'),
+      more: 0,
+      moreNames: [],
+    })
+    expect(summary(['A', 'B', 'C', 'D', 'E'], 1)).toEqual({
+      total: 6,
+      named: agents('A', 'B', 'C'),
+      more: 3,
+      moreNames: ['D', 'E'],
+    })
+    expect(summary([], 2)).toEqual({ total: 2, named: [], more: 2, moreNames: [] })
+    // Nothing to say for a credential saved for syncs, or when the use is withheld
+    expect(agentUseSummary({ id: 'c', name: 'c', purpose: 'integration' })).toBeNull()
+    expect(agentUseSummary({ id: 'c', name: 'c', ...connection, agentUse: null })).toBeNull()
+  })
 })

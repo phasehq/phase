@@ -2,6 +2,14 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { IntegrationCredentialsTable } from '@/components/syncing/IntegrationCredentialsTable'
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ children, href, ...props }: any) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}))
 jest.mock('@/graphql/queries/syncing/getSavedCredential.gql', () => ({
   __esModule: true,
   default: {},
@@ -151,6 +159,89 @@ test('opens and highlights a credential targeted by URL context', async () => {
   expect(highlighted?.getAttribute('aria-current')).toBe('true')
   expect(highlighted?.classList.contains('border-emerald-500/60')).toBe(true)
   expect(container.textContent).toContain('Hide credentials')
+
+  await act(async () => root.unmount())
+  container.remove()
+})
+
+test('tags each credential by kind and gives a Connection credential its own permissions', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+
+  await act(async () => {
+    root.render(
+      <IntegrationCredentialsTable
+        organisationId="org-1"
+        team="acme"
+        canEdit
+        canDelete
+        initialProviderId="aws"
+        onChanged={() => {}}
+        credentials={[
+          {
+            id: 'aws-sync',
+            name: 'Production access keys',
+            purpose: 'integration',
+            provider: { id: 'aws', name: 'AWS' },
+            syncCount: 2,
+          },
+          {
+            id: 'aws-agents',
+            name: 'Agent access keys',
+            purpose: 'connection',
+            provider: { id: 'aws', name: 'AWS' },
+            agentConnectionCount: 2,
+            agentUse: {
+              agents: ['Backend', 'Codex', 'Deploy bot', 'Support'].map((name) => ({
+                id: `agent-${name.toLowerCase().replace(' ', '-')}`,
+                name,
+              })),
+              hiddenCount: 1,
+            },
+          },
+          {
+            id: 'aws-unused',
+            name: 'Spare access keys',
+            purpose: 'connection',
+            provider: { id: 'aws', name: 'AWS' },
+            agentUse: { agents: [], hiddenCount: 0 },
+          },
+          {
+            id: 'aws-hidden',
+            name: 'Other team access keys',
+            purpose: 'connection',
+            provider: { id: 'aws', name: 'AWS' },
+            agentUse: { agents: [], hiddenCount: 2 },
+          },
+        ]}
+      />
+    )
+  })
+
+  const row = (id: string) => container.querySelector(`#integration-credential-${id}`)!
+  expect(row('aws-sync').textContent).toContain('Integration')
+  expect(row('aws-sync').textContent).not.toContain('Agent')
+  expect(row('aws-sync').textContent).toContain('Manage')
+  expect(row('aws-agents').textContent).toContain('Agent Connection')
+  // The first three Agents by name, each a link to the Agent, then how many more
+  const links = Array.from(row('aws-agents').querySelectorAll('a'))
+  expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+    ['Backend', '/acme/agents/agent-backend'],
+    ['Codex', '/acme/agents/agent-codex'],
+    ['Deploy bot', '/acme/agents/agent-deploy-bot'],
+  ])
+  expect(links.every((link) => link.querySelector('svg'))).toBe(true)
+  expect(row('aws-agents').textContent).toContain('+2and 2 more Agents')
+  expect(row('aws-agents').querySelector('[title="Support"]')).not.toBeNull()
+  expect(row('aws-sync').querySelector('a')).toBeNull()
+  expect(row('aws-unused').textContent).toContain('Not used by an Agent')
+  // Agents the viewer may not see are counted, never named or linked
+  expect(row('aws-hidden').textContent).toContain('Used by 2 Agents')
+  expect(row('aws-hidden').querySelector('a')).toBeNull()
+  // Without the Agent Connections permission it can be seen but not changed
+  expect(row('aws-agents').textContent).not.toContain('Manage')
+  expect(row('aws-agents').textContent).not.toContain('Delete credential')
 
   await act(async () => root.unmount())
   container.remove()

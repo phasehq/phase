@@ -1,16 +1,21 @@
 'use client'
 
 import clsx from 'clsx'
+import Link from 'next/link'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { FaChevronDown, FaSearch, FaTimesCircle } from 'react-icons/fa'
+import { FaChevronDown, FaRobot, FaSearch, FaTimesCircle } from 'react-icons/fa'
 import { Button } from '@/components/common/Button'
 import { relativeTimeFromDates } from '@/utils/time'
 import {
+  agentUseSummary,
   groupIntegrationCredentials,
   integrationMatchesSearch,
+  isConnectionCredential,
   canonicalIntegrationId,
   type IntegrationCredentialSummary,
 } from '@/utils/integrationCredentials'
+import { AgentBadge } from '@/components/agents/AgentUI'
+import { agentPath } from '@/utils/agents/routes'
 import { ProviderIcon } from './ProviderIcon'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
 import { ProviderCredentialManagerDialog } from './ProviderCredentialManager'
@@ -28,6 +33,66 @@ const RelativeDate = ({ value }: { value?: string | null }) => {
     <time dateTime={value} title={date.toLocaleString()} className="whitespace-nowrap">
       {relativeTimeFromDates(date)}
     </time>
+  )
+}
+
+/** The Agents that use a Connection credential: each a link to the Agent, then how many more. */
+const CredentialAgents = ({
+  credential,
+  team,
+}: {
+  credential: IntegrationCredentialSummary
+  team?: string
+}) => {
+  const use = agentUseSummary(credential)
+  if (!use) return null
+
+  const said =
+    use.total === 0 ? (
+      <span>Not used by an Agent</span>
+    ) : use.named.length === 0 ? (
+      <span>Used by {plural(use.total, 'Agent')}</span>
+    ) : (
+      <>
+        <span>Used by</span>
+        {use.named.map((agent) => {
+          const name = (
+            <>
+              <FaRobot aria-hidden="true" className="shrink-0" />
+              <span className="max-w-40 truncate">{agent.name}</span>
+            </>
+          )
+          const style =
+            'inline-flex min-w-0 items-center gap-1 text-neutral-700 dark:text-neutral-300'
+          return team ? (
+            <Link
+              key={agent.id}
+              href={agentPath(team, agent.id)}
+              title={`Open the Agent ${agent.name}`}
+              className={clsx(style, 'hover:text-emerald-500')}
+            >
+              {name}
+            </Link>
+          ) : (
+            <span key={agent.id} className={style}>
+              {name}
+            </span>
+          )
+        })}
+        {use.more > 0 && (
+          <span title={use.moreNames.join(', ') || undefined}>
+            <span aria-hidden="true">+{use.more}</span>
+            <span className="sr-only">and {plural(use.more, 'more Agent')}</span>
+          </span>
+        )}
+      </>
+    )
+
+  return (
+    <>
+      <span aria-hidden="true">·</span>
+      {said}
+    </>
   )
 }
 
@@ -61,16 +126,24 @@ export const IntegrationCredentialsTableSkeleton = () => (
 export const IntegrationCredentialsTable = ({
   credentials,
   organisationId,
+  team,
   canEdit,
   canDelete,
+  canEditConnections = false,
+  canDeleteConnections = false,
   onChanged,
   initialProviderId,
   highlightedCredentialId,
 }: {
   credentials: IntegrationCredentialSummary[]
   organisationId: string
+  /** The organisation's name in the address, for links to the Agents that use a credential. */
+  team?: string
   canEdit: boolean
   canDelete: boolean
+  /** A Connection credential also needs the action on Agent Connections. */
+  canEditConnections?: boolean
+  canDeleteConnections?: boolean
   onChanged: () => void | Promise<unknown>
   initialProviderId?: string | null
   highlightedCredentialId?: string | null
@@ -251,48 +324,59 @@ export const IntegrationCredentialsTable = ({
                       <tr id={detailsId}>
                         <td colSpan={6} className="bg-neutral-500/[0.025] px-4 py-3">
                           <ul aria-label={`${group.name} credentials`} className="space-y-2">
-                            {group.credentials.map((credential) => (
-                              <li
-                                key={credential.id}
-                                id={`integration-credential-${credential.id}`}
-                                aria-current={
-                                  credential.id === highlightedCredentialId ? 'true' : undefined
-                                }
-                                className={clsx(
-                                  'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-3 transition-colors dark:bg-neutral-900',
-                                  credential.id === highlightedCredentialId
-                                    ? 'border-emerald-500/60 bg-emerald-500/[0.055] ring-1 ring-emerald-500/30 dark:bg-emerald-500/[0.08]'
-                                    : 'border-neutral-500/20'
-                                )}
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                                    {credential.name}
+                            {group.credentials.map((credential) => {
+                              const forConnections = isConnectionCredential(credential)
+                              const mayEdit = forConnections ? canEditConnections : canEdit
+                              const mayDelete = forConnections ? canDeleteConnections : canDelete
+                              return (
+                                <li
+                                  key={credential.id}
+                                  id={`integration-credential-${credential.id}`}
+                                  aria-current={
+                                    credential.id === highlightedCredentialId ? 'true' : undefined
+                                  }
+                                  className={clsx(
+                                    'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-3 transition-colors dark:bg-neutral-900',
+                                    credential.id === highlightedCredentialId
+                                      ? 'border-emerald-500/60 bg-emerald-500/[0.055] ring-1 ring-emerald-500/30 dark:bg-emerald-500/[0.08]'
+                                      : 'border-neutral-500/20'
+                                  )}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                                        {credential.name}
+                                      </p>
+                                      <AgentBadge tone={forConnections ? 'blue' : 'neutral'}>
+                                        {forConnections ? 'Agent Connection' : 'Integration'}
+                                      </AgentBadge>
+                                    </div>
+                                    <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-neutral-500">
+                                      <span>{credential.provider?.name || group.name}</span>
+                                      <CredentialAgents credential={credential} team={team} />
+                                    </p>
+                                  </div>
+                                  <p className="text-xs text-neutral-500">
+                                    Updated{' '}
+                                    <RelativeDate
+                                      value={credential.updatedAt ?? credential.createdAt}
+                                    />
                                   </p>
-                                  <p className="mt-0.5 text-2xs text-neutral-500">
-                                    {credential.provider?.name || group.name}
-                                  </p>
-                                </div>
-                                <p className="text-xs text-neutral-500">
-                                  Updated{' '}
-                                  <RelativeDate
-                                    value={credential.updatedAt ?? credential.createdAt}
-                                  />
-                                </p>
-                                {canEdit ? (
-                                  <ProviderCredentialManagerDialog
-                                    credential={credential}
-                                    onChanged={onChanged}
-                                  />
-                                ) : canDelete ? (
-                                  <DeleteProviderCredentialDialog
-                                    credential={credential}
-                                    orgId={organisationId}
-                                    onDeleted={onChanged}
-                                  />
-                                ) : null}
-                              </li>
-                            ))}
+                                  {mayEdit ? (
+                                    <ProviderCredentialManagerDialog
+                                      credential={credential}
+                                      onChanged={onChanged}
+                                    />
+                                  ) : mayDelete ? (
+                                    <DeleteProviderCredentialDialog
+                                      credential={credential}
+                                      orgId={organisationId}
+                                      onDeleted={onChanged}
+                                    />
+                                  ) : null}
+                                </li>
+                              )
+                            })}
                           </ul>
                         </td>
                       </tr>

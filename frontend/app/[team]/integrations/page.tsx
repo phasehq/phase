@@ -3,6 +3,7 @@
 import { organisationContext } from '@/contexts/organisationContext'
 import { useContext, useState, useEffect, useMemo, use } from 'react'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
+import GetConnectionCredentials from '@/graphql/queries/syncing/getConnectionCredentials.gql'
 import GetProviderList from '@/graphql/queries/syncing/getProviders.gql'
 import { useQuery } from '@apollo/client'
 import { ProviderType } from '@/apollo/graphql'
@@ -38,6 +39,12 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
   const userCanDeleteIntegrationCredentials = organisation
     ? userHasPermission(organisation.role?.permissions, 'IntegrationCredentials', 'delete')
     : false
+
+  const userCanOnConnections = (action: 'read' | 'update' | 'delete') =>
+    organisation
+      ? userHasPermission(organisation.role?.permissions, 'AgentConnections', action)
+      : false
+  const userCanReadConnections = userCanOnConnections('read')
 
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -76,16 +83,29 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
     nextFetchPolicy: 'cache-and-network',
   })
 
-  const credentials = (data?.savedCredentials || []).filter(
-    Boolean
-  ) as IntegrationCredentialSummary[]
+  // Credentials saved for Agent Connections, for those who may also read Connections.
+  const connections = useQuery(GetConnectionCredentials, {
+    variables: { orgId: organisation?.id },
+    pollInterval: 10000,
+    skip: !organisation || !userCanReadIntegrationCredentials || !userCanReadConnections,
+    fetchPolicy: 'cache-and-network',
+    nextFetchPolicy: 'cache-and-network',
+  })
+  const loadingConnections = connections.loading && !connections.data
+  const failed = error || connections.error
+  const reload = () => Promise.all([refetch(), userCanReadConnections && connections.refetch()])
+
+  const credentials = [
+    ...(data?.savedCredentials || []),
+    ...(connections.data?.savedCredentials || []),
+  ].filter(Boolean) as IntegrationCredentialSummary[]
   const noCredentials = credentials.length === 0
   const closeDialog = () => {
     setProvider(null)
     router.replace(`/${params.team}/integrations`)
   }
 
-  if (!organisation || (loading && !data)) {
+  if (!organisation || (loading && !data) || loadingConnections) {
     return (
       <div className="space-y-5">
         <div className="space-y-1 border-b border-neutral-500/20 pb-4">
@@ -125,7 +145,7 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
             )}
           </div>
 
-          {error ? (
+          {failed ? (
             <EmptyState
               title="Could not load integrations"
               subtitle="The credential inventory could not be loaded. Try again."
@@ -135,7 +155,7 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
                 </div>
               }
             >
-              <Button type="button" variant="secondary" onClick={() => void refetch()}>
+              <Button type="button" variant="secondary" onClick={() => void reload()}>
                 Retry
               </Button>
             </EmptyState>
@@ -173,9 +193,16 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
             <IntegrationCredentialsTable
               credentials={credentials}
               organisationId={organisation.id}
+              team={params.team}
               canEdit={userCanUpdateIntegrationCredentials}
               canDelete={userCanDeleteIntegrationCredentials}
-              onChanged={() => refetch()}
+              canEditConnections={
+                userCanUpdateIntegrationCredentials && userCanOnConnections('update')
+              }
+              canDeleteConnections={
+                userCanDeleteIntegrationCredentials && userCanOnConnections('delete')
+              }
+              onChanged={reload}
               initialProviderId={providerFromUrl}
               highlightedCredentialId={credentialFromUrl}
             />

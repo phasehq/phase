@@ -1577,6 +1577,31 @@ def test_a_sync_lookup_never_takes_a_connection_credential(contract):
 
 
 @pytest.mark.django_db
+def test_a_connection_credential_names_the_agents_its_viewer_may_see(contract):
+    connection = _granted_aws_connection(contract)
+    credential = connection.authentication
+    outsider = _info(
+        _credential_editor(contract, "Connection reader", AgentConnections=["read"])
+    )
+
+    def use(info, of=credential):
+        return ProviderCredentialsType.resolve_agent_use(of, info)
+
+    assert use(contract["info"]) == {
+        "agents": [{"id": str(contract["agent"].id), "name": "AWS operator"}],
+        "hidden_count": 0,
+    }
+    assert use(outsider) == {"agents": [], "hidden_count": 1}
+    assert use(_info(_credential_editor(contract, "Credential editor"))) is None
+    assert use(contract["info"], _integration_credential(contract)) is None
+
+    AgentWorkflowGrant.objects.filter(connection=connection).update(
+        deleted_at=timezone.now()
+    )
+    assert use(contract["info"]) == {"agents": [], "hidden_count": 0}
+
+
+@pytest.mark.django_db
 def test_provider_credentials_reject_undeclared_fields(contract):
     public_key, _ = get_server_keypair()
     encrypted, _ = _encrypted_postgres_values()
