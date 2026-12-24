@@ -1,6 +1,7 @@
 """Request actions that change an Agent Workflow itself."""
 
 import hashlib
+import re
 
 from django.utils import timezone
 
@@ -20,6 +21,9 @@ from .agent_connections import _inputs, _members
 
 MAX_CONTEXT_LENGTH = 16384
 _MAX_DISPLAY_NAME_LENGTH = 64
+# Text a member would approve without seeing it: Unicode tags, which spell
+# invisible ASCII, and the controls that reorder what is displayed.
+_HIDDEN_TEXT = re.compile("[\U000E0000-\U000E007F\u202A-\u202E\u2066-\u2069]")
 
 
 def validate_workflow_context(markdown):
@@ -33,6 +37,12 @@ def validate_workflow_context(markdown):
         raise ActionError(
             f"The Workflow context must contain at most {MAX_CONTEXT_LENGTH} "
             "characters.",
+            code="invalid_workflow_context",
+        )
+    if _HIDDEN_TEXT.search(markdown):
+        raise ActionError(
+            "The Workflow context must not contain invisible Unicode tag or "
+            "text direction characters.",
             code="invalid_workflow_context",
         )
     # It is read by Agents and shown to members in the clear.
