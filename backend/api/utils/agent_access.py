@@ -110,12 +110,24 @@ def prune_temporary_allows(grants, *, now=None):
             grant.save(update_fields=["temporary_allows", "updated_at"])
 
 
+# Told to the Agent and the members who see the cancelled request.
+HOSTS_CHANGED_NOTE = (
+    "Cancelled by Phase: the Connection's hosts changed after this was asked. "
+    "Ask again if it is still needed."
+)
+
+
 def end_temporary_allows(connection):
     """End the temporary allows every Workflow holds on a Connection whose
-    hosts changed: each was approved for the hosts it covered then.
+    hosts changed: each was approved for the hosts it covered then. An allow
+    still waiting for an answer was asked about those hosts too, so it is
+    cancelled, for the Agent to ask again.
 
     Call with the Connection row locked. Returns how many had not expired.
     """
+
+    from api.models import AgentRequest
+    from api.utils.agents import cancel_pending_requests
 
     now = timezone.now()
     ended = 0
@@ -129,6 +141,13 @@ def end_temporary_allows(connection):
         ended += len(live_temporary_allows(grant.temporary_allows, now))
         grant.temporary_allows = []
         grant.save(update_fields=["temporary_allows", "updated_at"])
+    cancel_pending_requests(
+        AgentRequest.objects.filter(
+            connection=connection, action__type="agent_grant.allow"
+        ),
+        now,
+        note=HOSTS_CHANGED_NOTE,
+    )
     return ended
 
 

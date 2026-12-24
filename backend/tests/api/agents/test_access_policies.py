@@ -1503,6 +1503,46 @@ def test_a_member_changing_the_hosts_ends_the_temporary_allows_of_every_workflow
     assert _ended_allows(space) == 2
 
 
+def test_a_change_of_hosts_cancels_an_allow_still_waiting_for_an_answer(space):
+    _set_policy(space, ASK_DELETES)
+    waiting = filed(ask(space.client, action=_allow_action(space)))
+    key = space.connection.encryption_public_key
+
+    # A change that keeps the hosts leaves the request as it is.
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        UpdateCustomAgentConnectionMutation.mutate(
+            None, space.info, connection_id=space.connection.id, name="Renamed API"
+        )
+    waiting.refresh_from_db()
+    assert waiting.status == AgentRequest.PENDING
+
+    moved = {**bearer_definition(), "hosts": [API_HOST, ADMIN_HOST]}
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        UpdateCustomAgentConnectionMutation.mutate(
+            None,
+            space.info,
+            connection_id=space.connection.id,
+            definition=moved,
+            sealed_value=seal(moved, key),
+        )
+
+    # It was asked about the hosts as they were, so it cannot be approved for these.
+    waiting.refresh_from_db()
+    assert waiting.status == AgentRequest.CANCELLED
+    assert waiting.resolved_by is None
+    assert "hosts changed" in waiting.resolution_note
+    with pytest.raises(GraphQLError):
+        approve(space, waiting)
+    space.grant.refresh_from_db()
+    assert space.grant.temporary_allows == []
+    # The Agent is told why, and asking again files a new request.
+    told = space.client.get(f"/v1/agents/requests/{waiting.id}/").json()
+    assert (told["status"], "hosts changed" in told["resolutionNote"]) == ("cancelled", True)
+    again = filed(ask(space.client, action=_allow_action(space)))
+    assert again.id != waiting.id
+    assert again.status == AgentRequest.PENDING
+
+
 def test_an_approved_update_that_changes_the_hosts_ends_the_temporary_allows(space):
     _approve_allow(space)
     moved = {**bearer_definition(), "hosts": [API_HOST, ADMIN_HOST]}

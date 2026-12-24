@@ -138,9 +138,9 @@ def file_action_request(
     return draft
 
 
-def close_agent_request(agent_request, status, now, resolved_by=None):
+def close_agent_request(agent_request, status, now, resolved_by=None, note=""):
     """Close a locked pending request as expired or cancelled, recording the
-    member who cancelled it when one did."""
+    member who cancelled it when one did, and why when Phase did."""
 
     agent_request.status = status
     agent_request.resolved_at = now
@@ -148,18 +148,25 @@ def close_agent_request(agent_request, status, now, resolved_by=None):
     if resolved_by is not None:
         agent_request.resolved_by = resolved_by
         fields.append("resolved_by")
+    if note:
+        agent_request.resolution_note = note
+        fields.append("resolution_note")
     agent_request.save(update_fields=fields)
     retire_unused_setup_connection(agent_request, now)
 
 
-def cancel_pending_requests(queryset, now):
-    """Cancel the pending requests of a deleted target. Call inside a transaction."""
+def cancel_pending_requests(queryset, now, note=""):
+    """Cancel the pending requests of a target that was deleted or changed
+    under them. Call inside a transaction. Returns how many."""
 
     pending = queryset.select_for_update(of=("self",)).filter(
         status=AgentRequest.PENDING
     )
+    cancelled = 0
     for agent_request in pending.order_by("id"):
-        close_agent_request(agent_request, AgentRequest.CANCELLED, now)
+        close_agent_request(agent_request, AgentRequest.CANCELLED, now, note=note)
+        cancelled += 1
+    return cancelled
 
 
 def expire_overdue_requests(queryset, now, *, batch_size=100):
