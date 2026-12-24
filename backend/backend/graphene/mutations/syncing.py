@@ -1130,7 +1130,7 @@ class CreateAWSParameterStoreSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."

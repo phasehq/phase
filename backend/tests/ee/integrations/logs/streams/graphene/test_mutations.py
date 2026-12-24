@@ -131,7 +131,7 @@ def test_create_rejects_cross_org_credential():
     ) as MockStream:
         MockOrg.objects.get.return_value = org
         MockCreds.DoesNotExist = Exception
-        MockCreds.objects.get.return_value = _credential(org_id="other-org")
+        MockCreds.integrations.get.return_value = _credential(org_id="other-org")
 
         with pytest.raises(GraphQLError, match="don't exist"):
             _create(org)
@@ -153,7 +153,7 @@ def test_create_rejects_wrong_provider_credential():
     ) as MockCreds:
         MockOrg.objects.get.return_value = org
         MockCreds.DoesNotExist = Exception
-        MockCreds.objects.get.return_value = _credential(provider="aws")
+        MockCreds.integrations.get.return_value = _credential(provider="aws")
 
         with pytest.raises(GraphQLError, match="require datadog credentials"):
             _create(org)
@@ -196,7 +196,7 @@ def test_create_clamps_max_attempts_and_dedupes_sources():
     ):
         MockOrg.objects.get.return_value = org
         MockCreds.DoesNotExist = Exception
-        MockCreds.objects.get.return_value = _credential()
+        MockCreds.integrations.get.return_value = _credential()
 
         _create(org, sources=["org_audit", "org_audit", "secrets"], max_attempts=99)
 
@@ -305,7 +305,7 @@ def test_test_connection_rejects_wrong_provider_credential():
     ) as mock_test:
         MockOrg.objects.get.return_value = org
         MockCreds.DoesNotExist = Exception
-        MockCreds.objects.get.return_value = _credential(provider="render")
+        MockCreds.integrations.get.return_value = _credential(provider="render")
 
         with pytest.raises(GraphQLError, match="require datadog credentials"):
             ConnectionTestMutation.mutate(
@@ -339,7 +339,7 @@ def test_update_saves_only_config_fields():
     ):
         MockStream.objects.get.return_value = stream
         MockCreds.DoesNotExist = Exception
-        MockCreds.objects.get.return_value = _credential()
+        MockCreds.integrations.get.return_value = _credential()
 
         UpdateLogStreamMutation.mutate(
             None,

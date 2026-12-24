@@ -132,9 +132,12 @@ def resolve_provider_credential(root, info, credential_id):
 
 
 def get_readable_credential(info, credential_id, providers, service_name):
-    """Fetch a credential the caller may read; call before decrypting or using it."""
+    """Fetch a credential the caller may read; call before decrypting or using it.
+
+    Never a Connection credential: these lookups serve syncs and rotations.
+    """
     credential = (
-        ProviderCredentials.objects.filter(id=credential_id, deleted_at=None)
+        ProviderCredentials.integrations.filter(id=credential_id, deleted_at=None)
         .select_related("organisation")
         .first()
     )
