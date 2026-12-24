@@ -134,7 +134,7 @@ class AssetVisibility:
         if key not in self._unseen_names:
             self._unseen_names[key] = {
                 str(env.id): env.name
-                for env in Environment.objects.filter(app_id=app.id).only("id", "name")
+                for env in Environment.all_objects.filter(app_id=app.id).only("id", "name")
                 if not self.can_see_environment(app.id, env.id)
             }
         listed = {str(env.id) for env in environments}

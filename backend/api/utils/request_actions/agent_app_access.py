@@ -262,21 +262,27 @@ class AppAccess(ActionHandler):
             request.credential_name = app.name[:_MAX_DISPLAY_NAME_LENGTH]
         return checked
 
-    def _target(self, request, action):
+    def _target(self, request, action, *, pending_deletion=False):
         from api.models import App, Environment
 
-        app = App.objects.filter(
+        apps, envs = (
+            (App.all_objects, Environment.all_objects)
+            if pending_deletion
+            else (App.objects, Environment.objects)
+        )
+        app = apps.filter(
             id=action.get("appId"), organisation_id=request.organisation_id
         ).first()
         environments = list(
-            Environment.objects.filter(
+            envs.filter(
                 app=app, id__in=action.get("environmentIds") or []
             ).order_by("index", "name")
         ) if app else []
         return app, environments
 
     def asset(self, request, action):
-        return self._target(request, action)
+        # An app on its way out still has a name to withhold.
+        return self._target(request, action, pending_deletion=True)
 
     def describe(self, request, action, member, view=None):
         app, environments = self._target(request, action)
