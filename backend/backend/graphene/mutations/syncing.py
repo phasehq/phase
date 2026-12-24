@@ -70,6 +70,8 @@ from api.utils.agent_credentials import (
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
+    user_can_create_credential,
+    user_has_credential_permission,
     user_has_permission,
     user_is_org_member,
 )
@@ -625,9 +627,7 @@ class CreateProviderCredentials(graphene.Mutation):
 
         org = Organisation.objects.get(id=org_id)
 
-        if not user_has_permission(
-            info.context.user, "create", "IntegrationCredentials", org
-        ):
+        if not user_can_create_credential(info.context.user, org, purpose):
             raise GraphQLError(
                 "You don't have permission to create Integration Credentials"
             )
@@ -684,11 +684,8 @@ class UpdateProviderCredentials(graphene.Mutation):
                 )
             except ProviderCredentials.DoesNotExist as exc:
                 raise GraphQLError("Integration Credential not found") from exc
-            if not user_has_permission(
-                info.context.user,
-                "update",
-                "IntegrationCredentials",
-                credential.organisation,
+            if not user_has_credential_permission(
+                info.context.user, "update", credential
             ):
                 raise GraphQLError(
                     "You don't have permission to update Integration Credentials"
@@ -919,11 +916,8 @@ class DeleteProviderCredentials(graphene.Mutation):
             except ProviderCredentials.DoesNotExist as exc:
                 raise GraphQLError("Integration Credential not found") from exc
 
-            if not user_has_permission(
-                info.context.user,
-                "delete",
-                "IntegrationCredentials",
-                credential.organisation,
+            if not user_has_credential_permission(
+                info.context.user, "delete", credential
             ):
                 raise GraphQLError(
                     "You don't have permission to delete Integration Credentials"

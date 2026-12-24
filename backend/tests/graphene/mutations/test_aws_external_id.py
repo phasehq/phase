@@ -122,6 +122,8 @@ def org(monkeypatch):
 def _allow(monkeypatch, allowed=True):
     permission = MagicMock(return_value=allowed)
     monkeypatch.setattr(mutations, "user_has_permission", permission)
+    monkeypatch.setattr(mutations, "user_can_create_credential", permission)
+    monkeypatch.setattr(mutations, "user_has_credential_permission", permission)
     monkeypatch.setattr(queries, "user_has_permission", permission)
     return permission
 

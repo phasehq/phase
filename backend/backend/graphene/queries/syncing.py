@@ -19,6 +19,7 @@ from api.utils.syncing.cloudflare.pages import list_cloudflare_pages
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
+    user_has_credential_permission,
     user_has_permission,
     user_is_org_member,
 )
@@ -86,16 +87,19 @@ def resolve_services(self, info):
 def resolve_saved_credentials(root, info, org_id, purpose=None):
 
     org = Organisation.objects.get(id=org_id)
+    purpose = purpose or ProviderCredentials.INTEGRATION
 
     if not user_has_permission(
         info.context.user, "read", "IntegrationCredentials", org
     ):
         return []
+    if purpose == ProviderCredentials.CONNECTION and not user_has_permission(
+        info.context.user, "read", "AgentConnections", org
+    ):
+        return []
 
     return ProviderCredentials.objects.filter(
-        organisation_id=org_id,
-        deleted_at=None,
-        purpose=purpose or ProviderCredentials.INTEGRATION,
+        organisation_id=org_id, deleted_at=None, purpose=purpose
     )
 
 
@@ -120,11 +124,8 @@ def resolve_provider_credential(root, info, credential_id):
         id=credential_id, deleted_at=None
     ).first()
     # Same error for missing and forbidden so credential ids can't be probed.
-    if credential is None or not user_has_permission(
-        info.context.user,
-        "read",
-        "IntegrationCredentials",
-        credential.organisation,
+    if credential is None or not user_has_credential_permission(
+        info.context.user, "read", credential
     ):
         raise GraphQLError("You don't have permission to access these credentials")
     require_credential_network_access(info, credential)

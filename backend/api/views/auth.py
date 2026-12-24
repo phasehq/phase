@@ -10,7 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from django.middleware.csrf import get_token
 from api.utils.syncing.auth import store_oauth_token
-from api.utils.access.permissions import user_has_permission
+from api.utils.access.permissions import user_can_create_credential
 from api.utils import human_check
 
 from backend.utils.secrets import get_secret
@@ -173,9 +173,7 @@ def github_integration_authorize(request):
     purpose = (
         "connection" if _github_param(request, "purpose") == "connection" else "integration"
     )
-    if not user_has_permission(
-        request.user, "create", "IntegrationCredentials", org
-    ):
+    if not user_can_create_credential(request.user, org, purpose):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
 
     # Cloud pins github.com; self-hosted GHE uses the operator's configured host.
@@ -257,9 +255,7 @@ def github_integration_callback(request):
     except (Organisation.DoesNotExist, ValidationError, ValueError):
         return redirect(f"{FRONTEND_URL}{return_url}?error=org_not_found")
 
-    if not user_has_permission(
-        request.user, "create", "IntegrationCredentials", org
-    ):
+    if not user_can_create_credential(request.user, org, purpose):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
 
     if request.GET.get("error"):

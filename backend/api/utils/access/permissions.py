@@ -499,6 +499,29 @@ def role_assignment_error(actor_roles, role):
     return None
 
 
+def user_has_credential_permission(account, action, credential):
+    """A Connection credential also needs the same action on Agent Connections."""
+    organisation = credential.organisation
+    if not user_has_permission(account, action, "IntegrationCredentials", organisation):
+        return False
+    return credential.purpose != "connection" or user_has_permission(
+        account, action, "AgentConnections", organisation
+    )
+
+
+def user_can_create_credential(account, organisation, purpose):
+    """A Connection credential is added while creating or editing a Connection,
+    so it also needs one of those two on Agent Connections."""
+    if not user_has_permission(
+        account, "create", "IntegrationCredentials", organisation
+    ):
+        return False
+    return purpose != "connection" or any(
+        user_has_permission(account, action, "AgentConnections", organisation)
+        for action in ("create", "update")
+    )
+
+
 def account_can_access_agent(
     account,
     agent,

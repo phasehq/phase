@@ -279,7 +279,7 @@ def _patch_credential_read(monkeypatch, *, permission=True, exists=True):
     monkeypatch.setattr(queries, "ProviderCredentials", mock_creds_model)
 
     mock_permission = MagicMock(return_value=permission)
-    monkeypatch.setattr(queries, "user_has_permission", mock_permission)
+    monkeypatch.setattr(queries, "user_has_credential_permission", mock_permission)
 
     network_access = MagicMock()
     monkeypatch.setattr(queries, "require_credential_network_access", network_access)
@@ -300,10 +300,7 @@ def test_credential_read_rejects_caller_without_read_permission(monkeypatch):
         queries.resolve_provider_credential(None, info, credential_id="cred-1")
 
     mocks.permission.assert_called_once_with(
-        info.context.user,
-        "read",
-        "IntegrationCredentials",
-        mocks.credential.organisation,
+        info.context.user, "read", mocks.credential
     )
 
 
