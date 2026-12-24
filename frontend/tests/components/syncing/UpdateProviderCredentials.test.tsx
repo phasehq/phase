@@ -45,10 +45,11 @@ jest.mock('@/components/syncing/GCP/GCPWorkloadIdentityDetails', () => ({
   GCPWorkloadIdentityDetails: () => null,
 }))
 jest.mock('@/components/common/Input', () => ({
-  Input: ({ label, disabled, readOnly, secret, value, setValue, ...rest }: any) => (
+  Input: ({ label, disabled, readOnly, secret, sealed, value, setValue, ...rest }: any) => (
     <input
       {...rest}
       aria-label={label}
+      data-sealed={sealed ? 'true' : undefined}
       disabled={disabled}
       readOnly={readOnly}
       type={secret ? 'password' : 'text'}
@@ -176,6 +177,9 @@ describe('UpdateProviderCredentials', () => {
     expect(field('SECRET ACCESS KEY').type).toBe('password')
     expect(field('SECRET ACCESS KEY').value).toBe('')
     expect(field('SECRET ACCESS KEY').placeholder).toBe('•'.repeat(40))
+    // Only the stored sealed value is marked as having nothing to reveal
+    expect(field('SECRET ACCESS KEY').dataset.sealed).toBe('true')
+    expect(field('ACCESS KEY ID').dataset.sealed).toBeUndefined()
 
     // A cleared sealed field keeps the stored value, so it is not an edit
     await typeInto(field('SECRET ACCESS KEY'), 'typed')

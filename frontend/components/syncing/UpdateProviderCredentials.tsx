@@ -244,6 +244,7 @@ export const UpdateProviderCredentials = (props: {
               }
               required={isRequired || mustReenter}
               secret={isSealed}
+              sealed={isStored}
               readOnly={!allowEdit}
               disabled={!allowEdit}
             />
