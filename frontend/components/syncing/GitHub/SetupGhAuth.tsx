@@ -33,7 +33,7 @@ const GHES_HOST_URL = parseGhesHostUrl(
   process.env.NEXT_PUBLIC_GITHUB_ENTERPRISE_INTEGRATION_HOST_URL
 )
 
-export const SetupGhAuth = () => {
+export const SetupGhAuth = ({ purpose }: { purpose?: 'connection' }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
   const path = usePathname()
@@ -75,6 +75,8 @@ export const SetupGhAuth = () => {
       returnUrl: path ?? '/',
       name,
       isEnterprise: String(isEnterprise),
+      // Started from an Agent Connection, the credential is saved for Connections.
+      ...(purpose ? { purpose } : {}),
     }
 
     const form = document.createElement('form')
@@ -150,7 +152,9 @@ export const SetupGhAuth = () => {
           {tabIndex === 0 ? (
             <div className="text-neutral-500 space-y-4">
               {!isCloudHosted() && (
-                <p className="pb-4">Use OAuth to generate authentication credentials on GitHub.com</p>
+                <p className="pb-4">
+                  Use OAuth to generate authentication credentials on GitHub.com
+                </p>
               )}
 
               <Input
@@ -167,9 +171,14 @@ export const SetupGhAuth = () => {
                   <p>
                     This integration has not been set up. Please supply the{' '}
                     <span className="font-mono">GITHUB_INTEGRATION_CLIENT_ID</span> and{' '}
-                    <span className="font-mono">GITHUB_INTEGRATION_CLIENT_SECRET</span>.
-                    Please refer to the{' '}
-                    <a className="underline" href={githubComDocsLink} target="_blank" rel="noreferrer">
+                    <span className="font-mono">GITHUB_INTEGRATION_CLIENT_SECRET</span>. Please
+                    refer to the{' '}
+                    <a
+                      className="underline"
+                      href={githubComDocsLink}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
                       Docs
                     </a>{' '}
                     to configure this integration, or contact your admin.
@@ -180,9 +189,7 @@ export const SetupGhAuth = () => {
           ) : (
             <div className="space-y-4">
               <div className="text-neutral-500">
-                <p>
-                  Use OAuth to generate authentication credentials on GitHub Enterprise Server.
-                </p>
+                <p>Use OAuth to generate authentication credentials on GitHub Enterprise Server.</p>
               </div>
 
               {disabled && (

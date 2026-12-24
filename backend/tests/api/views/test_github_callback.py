@@ -211,6 +211,29 @@ class TestGithubIntegrationAuthorize:
         assert request.session["gh_int_org_id"] == str(org.id)
         assert request.session["gh_int_state"]
         assert f"state={request.session['gh_int_state']}" in response.url
+        assert request.session["gh_int_purpose"] == "integration"
+
+    @pytest.mark.parametrize(
+        "sent, kept",
+        [("connection", "connection"), ("integration", "integration"), ("anything", "integration")],
+    )
+    def test_the_purpose_of_the_credential_is_kept_for_the_callback(
+        self, settings, monkeypatch, sent, kept
+    ):
+        settings.APP_HOST = "cloud"
+        monkeypatch.setenv("GITHUB_INTEGRATION_CLIENT_ID", "cid-123")
+        from api.views import auth as auth_views
+
+        org = _org()
+        request = self._post(orgId=str(org.id), name="GitHub for Agents", purpose=sent)
+        request.user = _user()
+
+        with _patch_apps(_org_model(org)), patch.object(
+            auth_views, "user_has_permission", return_value=True
+        ):
+            auth_views.github_integration_authorize(request)
+
+        assert request.session["gh_int_purpose"] == kept
 
     def _enterprise_authorize(self, settings, monkeypatch, configured_host, **params):
         settings.APP_HOST = "self"
@@ -414,11 +437,44 @@ class TestGithubIntegrationCallback:
         stored_args = mock_store.call_args.args
         assert stored_args[0] == "github"
         assert stored_args[5] == str(org.id)
+        # A flow from before the purpose was carried saves an integration's credential.
+        assert mock_store.call_args.kwargs == {"purpose": "integration"}
 
         assert response.status_code == 302
         assert response.url == f"{auth_views.FRONTEND_URL}/apps"
         # State is consumed (one-time use).
         assert "gh_int_state" not in request.session
+
+    def test_a_flow_started_from_an_agent_connection_saves_its_credential_for_connections(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("GITHUB_INTEGRATION_CLIENT_ID", "cid-123")
+        from api.views import auth as auth_views
+
+        org = _org()
+        session = {**self._session_for(org.id), "gh_int_purpose": "connection"}
+        # The purpose comes from the session the flow began with, never the query.
+        request = self._callback(
+            {"code": "real-code", "state": "good-state", "purpose": "integration"},
+            session=session,
+        )
+        request.user = _user()
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"access_token": "gho_abc"}
+
+        with _patch_apps(_org_model(org)), patch.object(
+            auth_views, "user_has_permission", return_value=True
+        ), patch.object(
+            auth_views.requests, "post", return_value=mock_response
+        ), patch.object(
+            auth_views, "store_oauth_token"
+        ) as mock_store, patch.object(
+            auth_views, "get_secret", return_value="SUPER-SECRET"
+        ):
+            auth_views.github_integration_callback(request)
+
+        assert mock_store.call_args.kwargs == {"purpose": "connection"}
+        assert "gh_int_purpose" not in request.session
 
     def _run_enterprise_callback(self, session, org):
         from api.views import auth as auth_views
