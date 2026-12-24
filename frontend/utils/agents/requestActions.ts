@@ -100,6 +100,8 @@ export type AppAccessReview = {
   durationSeconds: number | null
   /** The Connection approval would reuse, whose rules then apply; null when one is created. */
   reuses: { connectionId: string; name: string } | null
+  /** The Workflow's access to that Connection now, when it has some; null `expiresAt` is until revoked. */
+  held: { expiresAt: string | null } | null
 }
 
 export type RenewReview = {
@@ -289,6 +291,10 @@ const readAppAccessReview = (value: Record<string, unknown>): AppAccessReview =>
     reuses:
       current && typeof current.connectionId === 'string' && typeof current.name === 'string'
         ? { connectionId: current.connectionId, name: current.name }
+        : null,
+    held:
+      current && isRecord(current.held)
+        ? { expiresAt: typeof current.held.expiresAt === 'string' ? current.held.expiresAt : null }
         : null,
   }
 }

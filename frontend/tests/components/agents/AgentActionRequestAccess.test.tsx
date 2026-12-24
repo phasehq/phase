@@ -540,6 +540,70 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(container.textContent).not.toContain('Environments')
     })
 
+    const holding = (expiresAt: string | null) => {
+      const request = renewRequest()
+      request.actionReview = {
+        ...request.actionReview!,
+        current: { name: 'GitHub', state: 'active', expiresAt },
+      }
+      return request
+    }
+    const shorter = 'Approving for a shorter time does not shorten it'
+
+    test('starts at until revoked when the Workflow already has that, and says so', async () => {
+      // Asked for 1 day; the access it has never ends.
+      await open(holding(null))
+
+      expect(select('-duration').value).toBe('forever')
+      expect(container.textContent).toContain(
+        'This Workflow already has this access until revoked.'
+      )
+      expect(container.textContent).not.toContain(shorter)
+      // Approved as it stands, nothing is cut short.
+      const variables = await approved('Approve renewal')
+      expect(variables.untilRevoked).toBe(true)
+      expect(variables).not.toHaveProperty('durationSeconds')
+    })
+
+    test('starts at the end the Workflow already has when that is later than what was asked', async () => {
+      // Asked for 1 day; the access it has ends in 3.
+      await open(holding(new Date(Date.now() + 3 * 86400_000 + 60_000).toISOString()))
+
+      const duration = select('-duration')
+      expect(duration.value).toBe('keep')
+      expect(duration.options[0].textContent).toBe('Keep current end (in 3 days)')
+      expect(container.textContent).toMatch(
+        /This Workflow already has this access, ending in 3 days/
+      )
+      // Keeping it sends no duration: the server then changes nothing.
+      const variables = await approved('Approve renewal')
+      expect(variables).not.toHaveProperty('durationSeconds')
+      expect(variables).not.toHaveProperty('untilRevoked')
+    })
+
+    test('a longer end than the Workflow has is offered as usual, with no way to keep', async () => {
+      // Asked for 1 day; the access it has ends in an hour.
+      await open(holding(new Date(Date.now() + 3600_000).toISOString()))
+
+      expect(select('-duration').value).toBe('24h')
+      expect(options(select('-duration'))).not.toContain('keep')
+    })
+
+    test('says so when the reviewer picks less than the Workflow already has', async () => {
+      await open(holding(null))
+      await choose(select('-duration'), '1h')
+
+      expect(container.textContent).toContain(shorter)
+      await choose(select('-duration'), 'forever')
+      expect(container.textContent).not.toContain(shorter)
+    })
+
+    test('says nothing of the kind when the access has ended', async () => {
+      await open(renewRequest())
+
+      expect(container.textContent).not.toContain('already has this access')
+    })
+
     test('shows access a member revoked as revoked, with when it was revoked', async () => {
       const request = renewRequest()
       request.actionReview = {

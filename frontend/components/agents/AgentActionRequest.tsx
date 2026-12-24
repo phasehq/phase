@@ -44,6 +44,11 @@ import { secretFieldNames, type HttpDefinition } from '@/utils/agents/httpDefini
 import {
   describeDuration,
   grantDurationResult,
+  heldAccessLine,
+  heldEndCovers,
+  keptAccessNote,
+  relativeEnd,
+  type HeldAccess,
   initialGrantDuration,
   type GrantDuration,
 } from '@/utils/agents/accessDuration'
@@ -531,9 +536,15 @@ export function AgentActionApproveDialog({
   })
   const defaultSeconds: number | null =
     settingsData?.agentSettings?.defaultRequestDurationSeconds ?? null
-  const [duration, setDuration] = useState<GrantDuration>(() =>
-    initialGrantDuration(requestedSeconds, allowUntilRevoked, defaultSeconds)
-  )
+  // Access the Workflow already has through the Connection this approval renews or reuses.
+  const reviewedHeld: HeldAccess | null = isRenew
+    ? review?.renew?.state === 'active'
+      ? { expiresAt: review.renew.expiresAt }
+      : null
+    : (isAppAccess && review?.appAccess?.held) || null
+  const startDuration = (held: HeldAccess | null = reviewedHeld) =>
+    initialGrantDuration(requestedSeconds, allowUntilRevoked, defaultSeconds, held)
+  const [duration, setDuration] = useState<GrantDuration>(startDuration)
   const [durationTouched, setDurationTouched] = useState(false)
   const [allowDraft, setAllowDraft] = useState<AllowDraft>(() =>
     allowDraftFromTarget(review?.allow?.allow ?? {}, review?.allow?.blockedCall ?? null)
@@ -569,8 +580,7 @@ export function AgentActionApproveDialog({
   // The organisation default can arrive after the dialog opened: until the reviewer picks
   // something, the control follows it.
   useEffect(() => {
-    if (!durationTouched)
-      setDuration(initialGrantDuration(requestedSeconds, allowUntilRevoked, defaultSeconds))
+    if (!durationTouched) setDuration(startDuration())
     if (!writeTouched) setWriteDuration(writeStart())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultSeconds])
@@ -594,7 +604,7 @@ export function AgentActionApproveDialog({
     setNote('')
     setSecrets({})
     setEditing(false)
-    setDuration(initialGrantDuration(requestedSeconds, allowUntilRevoked, defaultSeconds))
+    setDuration(startDuration())
     setDurationTouched(false)
     setAllowDraft(
       allowDraftFromTarget(review?.allow?.allow ?? {}, review?.allow?.blockedCall ?? null)
@@ -664,6 +674,22 @@ export function AgentActionApproveDialog({
     !!review?.appAccess &&
     (accessLevel !== review.appAccess.access ||
       environmentIds.length !== requestedEnvironmentIds.length)
+  // Fewer environments than were asked for go to another Connection, which holds nothing yet.
+  const heldAccess =
+    isAppAccess && (partialAppAccess || environmentIds.length !== requestedEnvironmentIds.length)
+      ? null
+      : reviewedHeld
+  const keepLabel = heldEndCovers(heldAccess, requestedSeconds ?? defaultSeconds)
+    ? `Keep current end (${relativeEnd(heldAccess?.expiresAt)?.text})`
+    : null
+  const keptAccess = keptAccessNote(heldAccess, durationResult)
+  // Narrowing the environments changes which Connection is used, and so what is held: the
+  // control starts again from that, unless the reviewer chose something that still stands.
+  const holds = !!heldAccess
+  useEffect(() => {
+    if (!durationTouched || duration.choice === 'keep') setDuration(startDuration(heldAccess))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holds])
   const givenApp = isAppAccess ? review?.appAccess?.app : isRenew ? request.connection?.app : null
   const keyedApp = endToEndApp(givenApp) ? givenApp : null
   const keyedEnvironmentIds = isAppAccess
@@ -1072,7 +1098,16 @@ export function AgentActionApproveDialog({
             requestedSeconds={requestedSeconds}
             allowUntilRevoked={allowUntilRevoked}
             problem={durationProblem}
+            keepLabel={keepLabel}
           />
+        )}
+        {takesDuration && !inert && heldAccess && (
+          <p className="-mt-2 text-xs text-neutral-500">
+            {heldAccessLine(heldAccess)}
+            {keptAccess && (
+              <span className="text-amber-700 dark:text-amber-400"> {keptAccess}</span>
+            )}
+          </p>
         )}
         {isAppAccess && !inert && <p className="text-xs text-neutral-500">{TOKEN_HOLDERS_LINE}</p>}
         {keyedApp && !inert && request.agent.serverSideKeyManagementEnabled && (

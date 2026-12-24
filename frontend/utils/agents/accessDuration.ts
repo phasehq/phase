@@ -22,6 +22,8 @@ export type DurationChoice =
   | 'forever'
   | 'requested'
   | 'custom'
+  // Leave the end of access the Workflow already has as it is.
+  | 'keep'
   | (typeof DURATION_CHOICES)[number]['value']
 
 export const DURATION_UNITS = [
@@ -81,6 +83,47 @@ export const describeAccessEnd = (expiresAt: string, now = Date.now()): string =
     dateStyle: 'medium',
     timeStyle: 'short',
   })})`
+}
+
+/** Access a Workflow already has through the Connection an approval renews or reuses. */
+export type HeldAccess = { expiresAt: string | null }
+
+/**
+ * Whether access the Workflow already has, and that has an end, lasts at least as long as
+ * what is asked: approving then has nothing to add, and keeping that end is the default.
+ */
+export const heldEndCovers = (
+  held: HeldAccess | null | undefined,
+  askedSeconds: number | null | undefined,
+  now = Date.now()
+): boolean => {
+  const end = held?.expiresAt ? Date.parse(held.expiresAt) : NaN
+  if (Number.isNaN(end) || end <= now) return false
+  return typeof askedSeconds === 'number' && end >= now + askedSeconds * 1000
+}
+
+/** "This Workflow already has this access until revoked.", for an approval that meets some. */
+export const heldAccessLine = (held: HeldAccess | null | undefined, now = Date.now()): string => {
+  if (!held) return ''
+  if (held.expiresAt === null) return 'This Workflow already has this access until revoked.'
+  const end = describeAccessEnd(held.expiresAt, now)
+  return end ? `This Workflow already has this access, ending ${end}.` : ''
+}
+
+/**
+ * Said when the approver picks less than the Workflow already has: approving only ever
+ * moves the end of access later, so that choice changes nothing. '' otherwise.
+ */
+export const keptAccessNote = (
+  held: HeldAccess | null | undefined,
+  chosen: GrantDurationResult,
+  now = Date.now()
+): string => {
+  if (!held || !chosen.args || !('durationSeconds' in chosen.args)) return ''
+  const end = held.expiresAt ? Date.parse(held.expiresAt) : null
+  if (end !== null && (Number.isNaN(end) || end <= now + chosen.args.durationSeconds * 1000))
+    return ''
+  return "Approving for a shorter time does not shorten it. To end it sooner, use Manage on the Agent's Workflows tab."
 }
 
 // --- The "Access ends" field of a grant ----------------------------------
@@ -161,8 +204,21 @@ export const splitDuration = (seconds: number): { amount: number; unit: Duration
 export const initialGrantDuration = (
   requestedSeconds: number | null | undefined,
   allowUntilRevoked: boolean,
-  fallbackSeconds?: number | null
+  fallbackSeconds?: number | null,
+  held?: HeldAccess | null,
+  now = Date.now()
 ): GrantDuration => {
+  // Access the Workflow already has, and that outlasts what is asked, is what approving
+  // leaves in place: the control starts there, so nothing reads as being cut short.
+  if (held) {
+    const asked =
+      typeof requestedSeconds === 'number' && requestedSeconds > 0
+        ? requestedSeconds
+        : fallbackSeconds
+    if (held.expiresAt === null && allowUntilRevoked)
+      return { choice: 'forever', amount: '1', unit: 'hours' }
+    if (heldEndCovers(held, asked, now)) return { choice: 'keep', amount: '1', unit: 'hours' }
+  }
   if (typeof requestedSeconds !== 'number' || requestedSeconds <= 0) {
     if (typeof fallbackSeconds === 'number' && fallbackSeconds > 0) {
       const { amount, unit } = splitDuration(fallbackSeconds)
@@ -192,8 +248,11 @@ export const customSeconds = (amount: string, unit: DurationUnit): number | null
 }
 
 export type GrantDurationResult = {
-  /** The mutation arguments: a duration, or until revoked. */
-  args: { durationSeconds: number } | { untilRevoked: true } | null
+  /**
+   * The mutation arguments: a duration, until revoked, or none at all to keep the end the
+   * access has (the server then takes what was asked, which never brings an end forward).
+   */
+  args: { durationSeconds: number } | { untilRevoked: true } | Record<string, never> | null
   seconds: number | null
   problem: string
 }
@@ -209,6 +268,7 @@ export const grantDurationResult = (
       return { args: null, seconds: null, problem: 'This access always ends.' }
     return { args: { untilRevoked: true }, seconds: null, problem: '' }
   }
+  if (value.choice === 'keep') return { args: {}, seconds: null, problem: '' }
   let seconds: number | null = null
   if (value.choice === 'requested') seconds = requestedSeconds ?? null
   else if (value.choice === 'custom') seconds = customSeconds(value.amount, value.unit)

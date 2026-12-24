@@ -7,7 +7,10 @@ import {
   describeDuration,
   describeExpiry,
   grantDurationResult,
+  heldAccessLine,
+  heldEndCovers,
   initialGrantDuration,
+  keptAccessNote,
   relativeEnd,
   toLocalInputValue,
 } from '@/utils/agents/accessDuration'
@@ -110,6 +113,74 @@ describe('how long access lasts', () => {
         expiresAt: null,
         problem: 'Choose when access ends.',
       })
+  })
+})
+
+describe('an approval for access the Workflow already has', () => {
+  const chosen = (value: Parameters<typeof grantDurationResult>[0]) =>
+    grantDurationResult(value, 3600, { allowUntilRevoked: true })
+  const hour = chosen({ choice: '1h', amount: '1', unit: 'hours' })
+  const week = chosen({ choice: '7d', amount: '7', unit: 'days' })
+  const forever = chosen({ choice: 'forever', amount: '1', unit: 'hours' })
+  const keep = chosen({ choice: 'keep', amount: '1', unit: 'hours' })
+  const inDays = (days: number) => ({ expiresAt: new Date(NOW + days * 86400_000).toISOString() })
+  const UNTIL_REVOKED_HELD = { expiresAt: null }
+
+  test('the duration starts at what is held when that outlasts what was asked', () => {
+    // Held until revoked: nothing the Agent asks for is longer.
+    expect(initialGrantDuration(3600, true, null, UNTIL_REVOKED_HELD, NOW).choice).toBe('forever')
+    // Held for 3 more days, asked for an hour: keep the end it has.
+    expect(initialGrantDuration(3600, true, null, inDays(3), NOW).choice).toBe('keep')
+    // The organisation default stands in for a request that named no duration.
+    expect(initialGrantDuration(null, true, 3600, inDays(3), NOW).choice).toBe('keep')
+  })
+
+  test('it starts at what was asked when that is longer, or nothing is held', () => {
+    expect(initialGrantDuration(7 * 86400, true, null, inDays(3), NOW).choice).toBe('7d')
+    expect(initialGrantDuration(3600, true, null, inDays(-1), NOW).choice).toBe('1h')
+    expect(initialGrantDuration(3600, true, null, null, NOW).choice).toBe('1h')
+    expect(heldEndCovers(inDays(3), 3600, NOW)).toBe(true)
+    expect(heldEndCovers(inDays(3), 7 * 86400, NOW)).toBe(false)
+    expect(heldEndCovers(UNTIL_REVOKED_HELD, 3600, NOW)).toBe(false)
+    expect(heldEndCovers(null, 3600, NOW)).toBe(false)
+  })
+
+  test('keeping the end sends no duration, so the server changes nothing', () => {
+    expect(keep).toEqual({ args: {}, seconds: null, problem: '' })
+  })
+
+  test('says what the Workflow already has', () => {
+    expect(heldAccessLine(UNTIL_REVOKED_HELD, NOW)).toBe(
+      'This Workflow already has this access until revoked.'
+    )
+    expect(heldAccessLine(inDays(3), NOW)).toMatch(
+      /^This Workflow already has this access, ending in 3 days \(.*\d{4}.*\)\.$/
+    )
+    expect(heldAccessLine(null, NOW)).toBe('')
+  })
+
+  test('says a shorter choice changes nothing, and where to end access sooner', () => {
+    const note =
+      "Approving for a shorter time does not shorten it. To end it sooner, use Manage on the Agent's Workflows tab."
+    expect(keptAccessNote(UNTIL_REVOKED_HELD, hour, NOW)).toBe(note)
+    expect(keptAccessNote(UNTIL_REVOKED_HELD, week, NOW)).toBe(note)
+    expect(keptAccessNote(inDays(3), hour, NOW)).toBe(note)
+  })
+
+  test('says nothing when the choice keeps or extends the access, or there is none', () => {
+    expect(keptAccessNote(inDays(3), week, NOW)).toBe('')
+    expect(keptAccessNote(inDays(3), forever, NOW)).toBe('')
+    expect(keptAccessNote(inDays(3), keep, NOW)).toBe('')
+    expect(keptAccessNote(UNTIL_REVOKED_HELD, forever, NOW)).toBe('')
+    expect(keptAccessNote(null, hour, NOW)).toBe('')
+    // A choice that cannot be sent has its own message.
+    expect(
+      keptAccessNote(
+        UNTIL_REVOKED_HELD,
+        chosen({ choice: 'custom', amount: '', unit: 'days' }),
+        NOW
+      )
+    ).toBe('')
   })
 })
 

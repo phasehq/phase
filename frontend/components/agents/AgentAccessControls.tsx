@@ -187,6 +187,7 @@ export function GrantDurationField({
   allowUntilRevoked,
   problem,
   label = 'Grant access for',
+  keepLabel,
 }: {
   id: string
   label?: string
@@ -195,9 +196,12 @@ export function GrantDurationField({
   requestedSeconds: number | null | undefined
   allowUntilRevoked: boolean
   problem?: string
+  /** Offers keeping the end of access the Workflow already has, worded with that end. */
+  keepLabel?: string | null
 }) {
   const standard = DURATION_CHOICES.some((choice) => choice.seconds === requestedSeconds)
   const options = [
+    ...(keepLabel ? [{ value: 'keep', label: keepLabel }] : []),
     ...(typeof requestedSeconds === 'number' && !standard
       ? [{ value: 'requested', label: `As requested (${describeDuration(requestedSeconds)})` }]
       : []),

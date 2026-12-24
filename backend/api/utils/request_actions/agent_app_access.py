@@ -291,6 +291,12 @@ class AppAccess(ActionHandler):
             if app is not None and environments
             else None
         )
+        # Approving never brings that access's end forward, so the reviewer is told of it.
+        held = existing and (
+            AgentWorkflowGrant.objects.active()
+            .filter(workflow_id=request.workflow_id, connection=existing)
+            .first()
+        )
         if view is None:
             view = AppView(app=app, environments=tuple(environments))
         if app is not None and view.app is None:
@@ -314,6 +320,11 @@ class AppAccess(ActionHandler):
                     "connectionId": str(existing.id),
                     "name": view.connection_name(existing.name),
                     "policy": full_policy(existing.policy),
+                    **(
+                        {"held": {"expiresAt": iso_timestamp(held.expires_at)}}
+                        if held
+                        else {}
+                    ),
                 }
             ),
             "requested": {
