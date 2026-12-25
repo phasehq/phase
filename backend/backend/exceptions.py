@@ -2,11 +2,34 @@ from rest_framework.views import exception_handler
 from rest_framework.exceptions import ValidationError
 from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
+from django.views import defaults
 import logging
 import os
+import sys
 import traceback
 
+from backend.postgresql.base import DatabaseUnavailable
+
 logger = logging.getLogger(__name__)
+
+
+def _database_unavailable(exc):
+    return isinstance(getattr(exc, "__cause__", None), DatabaseUnavailable)
+
+
+def _unavailable_response():
+    return JsonResponse(
+        {"error": "Phase is temporarily unavailable. Try again in a few seconds."},
+        status=503,
+        headers={"Retry-After": "5"},
+    )
+
+
+def server_error(request):
+    """Django's handler500, which also covers middleware and plain views."""
+    if _database_unavailable(sys.exc_info()[1]):
+        return _unavailable_response()
+    return defaults.server_error(request)
 
 
 def custom_exception_handler(exc, context):
@@ -16,6 +39,9 @@ def custom_exception_handler(exc, context):
     HTML 500 debug page."""
     if os.getenv("DEBUG") == "True":
         print(traceback.format_exc())
+
+    if _database_unavailable(exc):
+        return _unavailable_response()
 
     if isinstance(exc, PermissionDenied):
         return JsonResponse({"error": str(exc)}, status=403)

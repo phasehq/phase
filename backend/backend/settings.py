@@ -335,26 +335,38 @@ WSGI_APPLICATION = "backend.wsgi.application"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        "ENGINE": "backend.postgresql",
         "USER": os.getenv("DATABASE_USER"),
         "PASSWORD": get_secret("DATABASE_PASSWORD"),
         "NAME": os.getenv("DATABASE_NAME"),
         "HOST": os.getenv("DATABASE_HOST"),
         "PORT": int(os.getenv("DATABASE_PORT", "5432")),
-        "OPTIONS": (
-            {
-                "sslmode": "verify-full"
-                if os.getenv("DATABASE_SSL_CA_PATH")
-                else "require",
-                **(
-                    {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+        # Keep connections open between requests, checked before each one
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            # Seconds for one attempt to connect
+            "connect_timeout": 3,
+            # Notice a server that is gone within about 10 seconds, also while
+            # waiting for its answer. A slow query is not affected.
+            "keepalives_idle": 5,
+            "keepalives_interval": 2,
+            "tcp_user_timeout": 10_000,
+            **(
+                {
+                    "sslmode": "verify-full"
                     if os.getenv("DATABASE_SSL_CA_PATH")
-                    else {}
-                ),
-            }
-            if os.getenv("DATABASE_SSL", "False").lower() == "true"
-            else {}
-        ),
+                    else "require",
+                    **(
+                        {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+                        if os.getenv("DATABASE_SSL_CA_PATH")
+                        else {}
+                    ),
+                }
+                if os.getenv("DATABASE_SSL", "False").lower() == "true"
+                else {}
+            ),
+        },
     },
 }
 
