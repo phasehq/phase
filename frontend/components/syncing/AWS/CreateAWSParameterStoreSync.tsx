@@ -1,6 +1,7 @@
 import GetAwsParameterStoreAccess from '@/graphql/queries/syncing/aws/getParameterStoreAccess.gql'
 import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
 import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
+import GetSavedCredential from '@/graphql/queries/syncing/getSavedCredential.gql'
 import CreateNewAwsParameterStoreSync from '@/graphql/mutations/syncing/aws/createAwsParameterStoreSync.gql'
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
 import { Fragment, useContext, useEffect, useState } from 'react'
@@ -31,8 +32,13 @@ import { GCPScriptBlock } from '../GCP/GCPScriptTabs'
 
 const DEFAULT_REGION = 'us-east-1'
 
-const credentialValues = (credential: ProviderCredentialsType | null): Record<string, string> =>
-  credential?.credentials ? JSON.parse(credential.credentials) : {}
+const credentialValues = (credential?: ProviderCredentialsType | null): Record<string, string> => {
+  try {
+    return credential?.credentials ? JSON.parse(credential.credentials) : {}
+  } catch {
+    return {}
+  }
+}
 
 const Choice = (props: { selected: boolean; onClick: () => void; children: React.ReactNode }) => (
   <div
@@ -59,7 +65,19 @@ export const CreateAWSParameterStoreSync = (props: { appId: string; closeModal: 
   const [createSync, { loading: creating }] = useMutation(CreateNewAwsParameterStoreSync)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
-  const [region, setRegion] = useState(DEFAULT_REGION)
+  // The picker's list omits values, so fetch the selected credential's own.
+  const { data: credentialData } = useQuery(GetSavedCredential, {
+    variables: { credentialId: credential?.id },
+    skip: !credential?.id,
+  })
+  const savedValues = credentialValues(
+    credentialData?.providerCredential?.id === credential?.id
+      ? credentialData?.providerCredential
+      : null
+  )
+  // The region picked here; until one is, the credential's own region.
+  const [pickedRegion, setPickedRegion] = useState<string | null>(null)
+  const region = pickedRegion ?? savedValues['region'] ?? DEFAULT_REGION
   const [accessError, setAccessError] = useState<string | null>(null)
   const [credentialsValid, setCredentialsValid] = useState(false)
 
@@ -82,13 +100,13 @@ export const CreateAWSParameterStoreSync = (props: { appId: string; closeModal: 
 
   const selectCredential = (cred: ProviderCredentialsType | null) => {
     setCredential(cred)
-    setRegion(credentialValues(cred)['region'] || DEFAULT_REGION)
+    setPickedRegion(null)
     setAccessError(null)
   }
 
   const pathError = awsParameterPathError(parameterPath.trim())
   const kmsError = awsKmsKeyError(kmsKeyId.trim(), region)
-  const roleArn = credentialValues(credential)['role_arn']
+  const roleArn = savedValues['role_arn']
   const addPolicyScript = roleArn ? awsAddPolicyScript(roleArn, AWS_PARAMETER_STORE) : null
 
   const handleSubmit = async (e: { preventDefault: () => void }) => {
@@ -163,10 +181,11 @@ export const CreateAWSParameterStoreSync = (props: { appId: string; closeModal: 
               setDefault={true}
             />
             <AWSRegionPicker
-              key={credential?.id}
+              // The picker reads its value once: drawn again when the credential's region arrives.
+              key={`${credential?.id}:${savedValues['region'] ?? ''}`}
               value={region}
               onChange={(value) => {
-                setRegion(value)
+                setPickedRegion(value)
                 setAccessError(null)
               }}
             />

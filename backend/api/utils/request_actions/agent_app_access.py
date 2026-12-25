@@ -18,6 +18,7 @@ from api.models import (
     AgentWorkflowGrant,
 )
 from api.utils.agent_access import (
+    MAX_DURATION_SECONDS,
     MIN_DURATION_SECONDS,
     access_record,
     grant_connection_access,
@@ -261,21 +262,27 @@ class AppAccess(ActionHandler):
             request.credential_name = app.name[:_MAX_DISPLAY_NAME_LENGTH]
         return checked
 
-    def _target(self, request, action):
+    def _target(self, request, action, *, pending_deletion=False):
         from api.models import App, Environment
 
-        app = App.objects.filter(
+        apps, envs = (
+            (App.all_objects, Environment.all_objects)
+            if pending_deletion
+            else (App.objects, Environment.objects)
+        )
+        app = apps.filter(
             id=action.get("appId"), organisation_id=request.organisation_id
         ).first()
         environments = list(
-            Environment.objects.filter(
+            envs.filter(
                 app=app, id__in=action.get("environmentIds") or []
             ).order_by("index", "name")
         ) if app else []
         return app, environments
 
     def asset(self, request, action):
-        return self._target(request, action)
+        # An app on its way out still has a name to withhold.
+        return self._target(request, action, pending_deletion=True)
 
     def describe(self, request, action, member, view=None):
         app, environments = self._target(request, action)
@@ -283,6 +290,12 @@ class AppAccess(ActionHandler):
             reusable_connection(request.organisation_id, app, environments)
             if app is not None and environments
             else None
+        )
+        # Approving never brings that access's end forward, so the reviewer is told of it.
+        held = existing and (
+            AgentWorkflowGrant.objects.active()
+            .filter(workflow_id=request.workflow_id, connection=existing)
+            .first()
         )
         if view is None:
             view = AppView(app=app, environments=tuple(environments))
@@ -307,6 +320,11 @@ class AppAccess(ActionHandler):
                     "connectionId": str(existing.id),
                     "name": view.connection_name(existing.name),
                     "policy": full_policy(existing.policy),
+                    **(
+                        {"held": {"expiresAt": iso_timestamp(held.expires_at)}}
+                        if held
+                        else {}
+                    ),
                 }
             ),
             "requested": {
@@ -344,17 +362,14 @@ class AppAccess(ActionHandler):
             value = AgentOrganisationSettings.for_organisation(
                 request.organisation_id
             ).default_request_duration_seconds
-        maximum = AgentOrganisationSettings.for_organisation(
-            request.organisation_id
-        ).max_request_duration_seconds
         if (
             isinstance(value, bool)
             or not isinstance(value, int)
-            or not MIN_DURATION_SECONDS <= value <= maximum
+            or not MIN_DURATION_SECONDS <= value <= MAX_DURATION_SECONDS
         ):
             raise ActionError(
                 f"inputs.writeDurationSeconds must be between "
-                f"{MIN_DURATION_SECONDS} and {maximum}.",
+                f"{MIN_DURATION_SECONDS} and {MAX_DURATION_SECONDS}.",
                 code="invalid_duration",
             )
         return value

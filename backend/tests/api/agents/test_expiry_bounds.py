@@ -36,11 +36,6 @@ query($organisationId: ID!) {
   agents(organisationId: $organisationId) { id tokens { id expiresAt } }
 }
 """
-WORKFLOWS = """
-query($organisationId: ID!) {
-  agentWorkflows(organisationId: $organisationId) { id grants { id expiresAt } }
-}
-"""
 
 # Each is "in the future" as written and past year 9999 in UTC, or before year 1.
 OUT_OF_RANGE = [
@@ -106,14 +101,11 @@ def test_the_last_moment_a_timestamp_can_hold_is_stored_and_read_back(space):
         expiresAt=last,
     )
 
-    assert minted.errors is None and granted.errors is None
-    organisation = str(space.organisation.id)
-    agents = graphql(space, AGENTS, organisationId=organisation)
-    workflows = graphql(space, WORKFLOWS, organisationId=organisation)
-    assert agents.errors is None and workflows.errors is None
+    assert minted.errors is None
+    agents = graphql(space, AGENTS, organisationId=str(space.organisation.id))
+    assert agents.errors is None
     [token] = agents.data["agents"][0]["tokens"]
     assert token["expiresAt"].startswith("9999-12-31T23:59:59")
-    [grant] = [
-        grant for workflow in workflows.data["agentWorkflows"] for grant in workflow["grants"]
-    ]
-    assert grant["expiresAt"].startswith("9999-12-31T23:59:59")
+    # A grant that ends is held to 30 days, so it never reaches that far.
+    assert ["at most 30 days" in error.message for error in granted.errors] == [True]
+    assert not AgentWorkflowGrant.objects.filter(workflow=space.workflow).exists()

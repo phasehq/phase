@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation'
 import { CreateConnectionDialog } from '@/components/agents/AgentConnectionDialogs'
 import {
   ComponentProps,
+  Fragment,
   ReactNode,
   useCallback,
   useEffect,
@@ -32,8 +33,8 @@ import {
 } from 'react-icons/fa'
 import { FaArrowRotateLeft } from 'react-icons/fa6'
 import { Popover } from '@headlessui/react'
-import { agentsPath, requestsPath } from '@/utils/agents/routes'
-import { relativeTimeFromDates } from '@/utils/time'
+import { agentPath, agentsPath, requestsPath } from '@/utils/agents/routes'
+import { relativeEnd } from '@/utils/agents/accessDuration'
 import { isCustomConnection } from '@/utils/agents/httpDefinition'
 import { isAppConnection } from '@/utils/agents/appAccess'
 import { AppEnvironments, WithheldApp } from '@/components/agents/WithheldAsset'
@@ -44,6 +45,7 @@ import {
   agentServiceMeta,
 } from '@/components/agents/AgentBrandIcons'
 import { CreateAgentDialog, MintAgentTokenDialog } from '@/components/agents/AgentDialogs'
+import { CanvasGrantDialog } from '@/components/agents/AgentGrantExtras'
 import { Button } from '@/components/common/Button'
 import { EmptyState } from '@/components/common/EmptyState'
 import { Checkbox } from '@/components/common/Checkbox'
@@ -83,6 +85,9 @@ export type AgentMeshPermissions = {
   canCreateAgent: boolean
   canReadConnections: boolean
   canCreateConnection: boolean
+  /** May change when a grant ends and revoke it: a connector then opens its grant. */
+  canManageGrants?: boolean
+  canReadCredentials?: boolean
 }
 
 const edgeStrokeClass = (_edge: MeshEdge) => 'stroke-emerald-500'
@@ -93,38 +98,66 @@ const edgeTitle = (edge: MeshEdge) => plural(edge.grantCount, 'grant')
 
 type MeasuredEdge = { edge: MeshEdge; path: string; from: MeshPoint; to: MeshPoint }
 
-/** A clock on a connector whose access ends, saying when on hover. */
+/** A clock on a connector whose access ends. It shares the connector's hover and click. */
 function EdgeExpiry({
   at,
-  expiresAt,
-  now,
   dimmed,
+  onHover,
+  onManage,
 }: {
   at: MeshPoint
-  expiresAt: string
-  now: number
   dimmed: boolean
+  onHover: (over: boolean) => void
+  /** Opens the grant, for a member who may manage it. */
+  onManage?: () => void
 }) {
-  // The board redraws only when its data changes, so the hover reads the clock again.
-  const [hoveredAt, setHoveredAt] = useState<number | null>(null)
-  const end = new Date(expiresAt)
-  const moment = hoveredAt ?? now
   return (
     <span
       data-mesh-expiry
       style={{ left: at.x, top: at.y }}
-      onMouseEnter={() => setHoveredAt(Date.now())}
-      onMouseLeave={() => setHoveredAt(null)}
+      onMouseEnter={() => onHover(true)}
+      onMouseMove={() => onHover(true)}
+      onMouseLeave={() => onHover(false)}
+      onClick={onManage}
       className={clsx(
-        'group pointer-events-auto absolute flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-neutral-200 text-emerald-600 ring-1 ring-emerald-500/70 transition-opacity duration-150 hover:z-10 dark:bg-neutral-900 dark:text-emerald-400',
+        'pointer-events-auto absolute flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-neutral-200 text-emerald-600 ring-1 ring-emerald-500/70 transition-opacity duration-150 dark:bg-neutral-900 dark:text-emerald-400',
+        onManage && 'cursor-pointer',
         dimmed ? 'opacity-10' : 'opacity-100'
       )}
     >
       <FaRegClock className="h-2.5 w-2.5" />
-      <span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded bg-neutral-900 px-1.5 py-0.5 text-2xs font-medium text-neutral-100 opacity-0 shadow transition-opacity duration-150 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-        {end.valueOf() <= moment ? 'Expired' : 'Expires'}{' '}
-        {relativeTimeFromDates(end, new Date(moment))}
-      </span>
+    </span>
+  )
+}
+
+/**
+ * What a connector says while the pointer or the keyboard is on it: when its access ends,
+ * and how to open it. One note for the line and its clock.
+ */
+function EdgeHint({
+  at,
+  expiresAt,
+  action,
+}: {
+  at: MeshPoint
+  expiresAt?: string | null
+  /** '' for a member who may not manage the grant. */
+  action: string
+}) {
+  // The board redraws only when its data changes, so each hover reads the clock again.
+  const [moment] = useState(() => Date.now())
+  const end = relativeEnd(expiresAt, moment)
+  const text = [end && `${end.past ? 'Expired' : 'Expires'} ${end.text}`, action]
+    .filter(Boolean)
+    .join(' · ')
+  if (!text) return null
+  return (
+    <span
+      data-mesh-edge-hint
+      style={{ left: at.x, top: at.y }}
+      className="absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] whitespace-nowrap rounded bg-neutral-900 px-1.5 py-0.5 text-2xs font-medium text-neutral-100 shadow dark:bg-neutral-100 dark:text-neutral-900"
+    >
+      {text}
     </span>
   )
 }
@@ -466,7 +499,9 @@ function AgentCard({
                 >
                   <span className="truncate font-medium">{workflow.name}</span>
                   <span className="shrink-0 text-2xs text-neutral-500">
-                    {workflow.grantCount ? plural(workflow.grantCount, 'grant') : 'No grants'}
+                    {workflow.grantCount
+                      ? plural(workflow.grantCount, 'Connection')
+                      : 'No Connections'}
                   </span>
                 </li>
               )
@@ -776,6 +811,11 @@ export function AgentMesh({
   const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([])
   const [measuredRequestEdges, setMeasuredRequestEdges] = useState<MeasuredRequestEdge[]>([])
   const [focusKey, setFocusKey] = useState<string | null>(null)
+  // The connector under the pointer, the one the keyboard is on, and the one whose grant is open.
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null)
+  const [focusedEdgeKey, setFocusedEdgeKey] = useState<string | null>(null)
+  const activeEdgeKey = hoveredEdgeKey ?? focusedEdgeKey
+  const [managed, setManaged] = useState<{ edge: MeshEdge; opened: number } | null>(null)
   const [query, setQuery] = useState('')
   const [pendingOnly, setPendingOnly] = useState(false)
   const [harnessFilter, setHarnessFilter] = useState<Set<string>>(new Set())
@@ -921,6 +961,27 @@ export function AgentMesh({
     () => new Map(visibleModel.edges.map((edge) => [edge.key, edge.expiresAt])),
     [visibleModel]
   )
+  // What a connector joins, by name, for its label and its dialog.
+  const edgeEnds = useMemo(() => {
+    const workflows = new Map<string, { id: string; name: string; agentId: string }>()
+    for (const agent of model.agents)
+      for (const workflow of agent.workflows)
+        workflows.set(workflow.id, { id: workflow.id, name: workflow.name, agentId: agent.id })
+    const connections = new Map(
+      model.connections.map((connection) => [
+        connection.id,
+        { id: connection.id, name: connection.name },
+      ])
+    )
+    return (edge: MeshEdge) => {
+      const workflow = workflows.get(edge.workflowId)
+      const connection = connections.get(edge.connectionId)
+      return workflow && connection ? { workflow, connection } : null
+    }
+  }, [model])
+  const manageEdge = (edge: MeshEdge) =>
+    setManaged((current) => ({ edge, opened: (current?.opened ?? 0) + 1 }))
+  const managedEnds = managed ? edgeEnds(managed.edge) : null
   const shownRequestEdges = measuredRequestEdges.filter(
     ({ requestKey }) => showPendingOnly || focus?.has(requestKey)
   )
@@ -1024,18 +1085,20 @@ export function AgentMesh({
             {measuredEdges.map(({ edge, path, from, to }) => {
               const inFocus = !focus || (focus.has(edge.fromKey) && focus.has(edge.toKey))
               if (reviewedGrants.has(`${edge.fromKey}>${edge.toKey}`)) return null
+              // Thicker only where a click does something.
+              const active = !!permissions.canManageGrants && activeEdgeKey === edge.key
               return (
                 <g
                   key={edge.key}
                   className={clsx(
                     'transition-opacity duration-150',
-                    inFocus ? 'opacity-80' : 'opacity-10'
+                    active ? 'opacity-100' : inFocus ? 'opacity-80' : 'opacity-10'
                   )}
                 >
                   <path
                     d={path}
                     fill="none"
-                    strokeWidth={focus && inFocus ? 2 : 1.5}
+                    strokeWidth={active ? 3 : focus && inFocus ? 2 : 1.5}
                     strokeDasharray={edge.dashed ? '6 4' : undefined}
                     className={edgeStrokeClass(edge)}
                   >
@@ -1159,6 +1222,67 @@ export function AgentMesh({
                 ))}
             </MeshColumn>
           </div>
+          {/* Over the gap between the columns: a connector opens its grant. */}
+          {permissions.canManageGrants && (
+            <svg
+              role="group"
+              aria-label="Connection grants"
+              data-mesh-edge-controls
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              {measuredEdges.map(({ edge, path }) => {
+                const ends = edgeEnds(edge)
+                if (!ends) return null
+                return (
+                  <g key={edge.key}>
+                    {/* For the pointer: wider than the line, so it is easy to hit, and not
+                        focusable, so a closing dialog hands no focus back to a clicked line. */}
+                    <path
+                      d={path}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={14}
+                      aria-hidden="true"
+                      data-mesh-edge-pointer
+                      style={{ pointerEvents: 'stroke' }}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredEdgeKey(edge.key)}
+                      // Also on a move: the pointer may already be on the line when a dialog closes.
+                      onMouseMove={() => setHoveredEdgeKey(edge.key)}
+                      onMouseLeave={() => setHoveredEdgeKey(null)}
+                      onClick={() => {
+                        // The dialog covers the line before the pointer can leave it.
+                        setHoveredEdgeKey(null)
+                        manageEdge(edge)
+                      }}
+                    />
+                    {/* For the keyboard: the same line, out of the pointer's way. */}
+                    <path
+                      d={path}
+                      fill="none"
+                      stroke="transparent"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Manage ${ends.workflow.name}'s access to ${ends.connection.name}`}
+                      style={{ pointerEvents: 'none' }}
+                      className="focus:outline-none"
+                      // Lit as a focus ring is: not for focus handed back after a click elsewhere.
+                      onFocus={(event) => {
+                        if (event.currentTarget.matches(':focus-visible'))
+                          setFocusedEdgeKey(edge.key)
+                      }}
+                      onBlur={() => setFocusedEdgeKey(null)}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return
+                        event.preventDefault()
+                        manageEdge(edge)
+                      }}
+                    />
+                  </g>
+                )
+              })}
+            </svg>
+          )}
           {/* After the cards, so a clock in the gap between columns takes the hover. */}
           <div
             aria-hidden="true"
@@ -1167,18 +1291,53 @@ export function AgentMesh({
           >
             {measuredEdges.map(({ edge, from, to }) => {
               const expiresAt = edgeExpiry.get(edge.key)
-              if (!expiresAt) return null
+              const middle = meshEdgeMiddle(from, to)
               return (
-                <EdgeExpiry
-                  key={edge.key}
-                  at={meshEdgeMiddle(from, to)}
-                  expiresAt={expiresAt}
-                  now={now}
-                  dimmed={!!focus && !(focus.has(edge.fromKey) && focus.has(edge.toKey))}
-                />
+                <Fragment key={edge.key}>
+                  {expiresAt && (
+                    <EdgeExpiry
+                      at={middle}
+                      dimmed={!!focus && !(focus.has(edge.fromKey) && focus.has(edge.toKey))}
+                      onHover={(over) => setHoveredEdgeKey(over ? edge.key : null)}
+                      onManage={
+                        permissions.canManageGrants
+                          ? () => {
+                              setHoveredEdgeKey(null)
+                              manageEdge(edge)
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
+                  {activeEdgeKey === edge.key && (
+                    <EdgeHint
+                      at={middle}
+                      expiresAt={expiresAt}
+                      action={
+                        !permissions.canManageGrants
+                          ? ''
+                          : hoveredEdgeKey === edge.key
+                            ? 'Click to manage'
+                            : 'Press Enter to manage'
+                      }
+                    />
+                  )}
+                </Fragment>
               )
             })}
           </div>
+          {managed && managedEnds && (
+            <CanvasGrantDialog
+              key={managed.opened}
+              organisationId={organisationId}
+              agentId={managedEnds.workflow.agentId}
+              workflow={managedEnds.workflow}
+              connection={managedEnds.connection}
+              canReadCredentials={!!permissions.canReadCredentials}
+              workflowsHref={agentPath(team, managedEnds.workflow.agentId, 'workflows')}
+              onDone={onGraphChange}
+            />
+          )}
           {nothingMatches && (
             <div className="relative" data-mesh-empty>
               <EmptyState

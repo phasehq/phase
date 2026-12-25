@@ -42,6 +42,12 @@ from backend.graphene.mutations.syncing import (
     DeleteProviderCredentials,
     UpdateProviderCredentials,
 )
+from backend.graphene.queries.syncing import (
+    get_readable_credential,
+    resolve_provider_credential,
+    resolve_saved_credentials,
+)
+from backend.graphene.types import ProviderCredentialsType
 from backend.schema import schema
 from backend.graphene.agents import mutations
 from api.utils.agent_config import get_config_registry
@@ -1412,41 +1418,187 @@ def test_saving_a_bound_credential_moves_the_generation_only_after_it_commits(
     assert _generation(contract["workflow"]) == before + 1
 
 
-@pytest.mark.django_db
-def test_credential_editors_can_move_a_bound_postgres_credential(contract):
-    """Credential permissions govern every consumer, Agent Connections included."""
-    credential, live = _encrypted_postgres_credential(contract)
-    connection = _postgres_connection(contract, credential)
+def _credential_editor(contract, name, **also):
     role = Role.objects.create(
         organisation=contract["organisation"],
-        name="Credential editor",
+        name=name,
         permissions={
-            "permissions": {"IntegrationCredentials": _ACTIONS},
+            "permissions": {"IntegrationCredentials": _ACTIONS, **also},
             "app_permissions": {},
         },
     )
     user = CustomUser.objects.create_user(
-        username="credential-editor", email="credential-editor@example.com"
+        username=name.lower().replace(" ", "-"),
+        email=f"{name.lower().replace(' ', '-')}@example.com",
     )
-    editor = OrganisationMember.objects.create(
+    return OrganisationMember.objects.create(
         organisation=contract["organisation"], user=user, role=role
     )
+
+
+@pytest.mark.django_db
+def test_moving_a_bound_postgres_credential_needs_agent_connections_too(contract):
+    credential, live = _encrypted_postgres_credential(contract)
+    connection = _postgres_connection(contract, credential)
     encrypted, _ = _encrypted_postgres_values(
         **{**live, "host": "replica.internal.example"}
     )
+    move = {
+        "credential_id": credential.id,
+        "expected_revision": credential.revision,
+        "name": credential.name,
+        "credentials": encrypted,
+    }
 
-    UpdateProviderCredentials.mutate(
-        None,
-        _info(editor),
-        credential_id=credential.id,
-        expected_revision=credential.revision,
-        name=credential.name,
-        credentials=encrypted,
+    with pytest.raises(GraphQLError, match="permission to update"):
+        UpdateProviderCredentials.mutate(
+            None, _info(_credential_editor(contract, "Credential editor")), **move
+        )
+    connection.refresh_from_db()
+    assert connection.config["hosts"][0]["value"] != "replica.internal.example"
+
+    editor = _credential_editor(
+        contract, "Connection editor", AgentConnections=["read", "update"]
     )
+    UpdateProviderCredentials.mutate(None, _info(editor), **move)
 
     connection.refresh_from_db()
     assert connection.config["hosts"][0]["value"] == "replica.internal.example"
     assert str(connection.updated_by_id) == str(editor.id)
+
+
+def _integration_credential(contract):
+    return ProviderCredentials.objects.create(
+        organisation=contract["organisation"],
+        provider="aws",
+        name="AWS sync",
+        credentials={},
+    )
+
+
+@pytest.mark.django_db
+def test_a_connection_credential_is_shown_only_with_agent_connections_read(contract):
+    organisation = contract["organisation"]
+    credential, _ = _encrypted_aws_credential(contract)
+    for_syncs = _integration_credential(contract)
+    without = _info(_credential_editor(contract, "Credential editor"))
+    reader = _info(
+        _credential_editor(contract, "Connection reader", AgentConnections=["read"])
+    )
+
+    def listed(info, purpose=None):
+        found = resolve_saved_credentials(None, info, organisation.id, purpose)
+        return [str(each.id) for each in found]
+
+    def read(info, wanted):
+        return str(resolve_provider_credential(None, info, wanted.id).id)
+
+    assert listed(without) == [str(for_syncs.id)]
+    assert listed(without, "connection") == []
+    assert read(without, for_syncs) == str(for_syncs.id)
+    with pytest.raises(GraphQLError, match="permission to access"):
+        resolve_provider_credential(None, without, credential.id)
+    assert ProviderCredentialsType.resolve_credentials(credential, without) is None
+    assert (
+        ProviderCredentialsType.resolve_sealed_credentials(credential, without) is None
+    )
+
+    assert listed(reader, "connection") == [str(credential.id)]
+    assert read(reader, credential) == str(credential.id)
+    assert ProviderCredentialsType.resolve_credentials(credential, reader) == {
+        "access_key_id": "AKIAABCDEFGHIJKLMNOP",
+        "region": "us-east-2",
+    }
+
+
+@pytest.mark.django_db
+def test_deleting_a_connection_credential_needs_agent_connections_too(contract):
+    credential = _credential(contract)
+    for_syncs = _integration_credential(contract)
+    editor = _info(_credential_editor(contract, "Credential editor"))
+
+    with pytest.raises(GraphQLError, match="permission to delete"):
+        DeleteProviderCredentials.mutate(None, editor, credential_id=credential.id)
+    assert ProviderCredentials.objects.filter(pk=credential.pk).exists()
+
+    DeleteProviderCredentials.mutate(None, editor, credential_id=for_syncs.id)
+    DeleteProviderCredentials.mutate(
+        None,
+        _info(
+            _credential_editor(
+                contract, "Connection editor", AgentConnections=["read", "delete"]
+            )
+        ),
+        credential_id=credential.id,
+    )
+    assert not ProviderCredentials.objects.filter(
+        pk__in=[credential.pk, for_syncs.pk]
+    ).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("also", [None, ["read"], ["create"], ["update"]])
+def test_adding_a_connection_credential_needs_to_create_or_edit_connections(
+    contract, also
+):
+    encrypted, _ = _encrypted_postgres_values()
+    editor = _credential_editor(
+        contract, "Credential editor", **({"AgentConnections": also} if also else {})
+    )
+
+    def add(purpose):
+        return CreateProviderCredentials.mutate(
+            None,
+            _info(editor),
+            org_id=contract["organisation"].id,
+            provider="postgres",
+            name=f"PostgreSQL for a {purpose}",
+            credentials=encrypted,
+            purpose=purpose,
+        ).credential
+
+    assert add("integration").purpose == "integration"
+    if also in (["create"], ["update"]):
+        assert add("connection").purpose == "connection"
+    else:
+        with pytest.raises(GraphQLError, match="permission to create"):
+            add("connection")
+
+
+@pytest.mark.django_db
+def test_a_sync_lookup_never_takes_a_connection_credential(contract):
+    credential, _ = _encrypted_aws_credential(contract)
+    for_syncs = _integration_credential(contract)
+
+    found = get_readable_credential(contract["info"], for_syncs.id, ("aws",), "AWS")
+    assert str(found.id) == str(for_syncs.id)
+    with pytest.raises(GraphQLError, match="permission to access"):
+        get_readable_credential(contract["info"], credential.id, ("aws",), "AWS")
+
+
+@pytest.mark.django_db
+def test_a_connection_credential_names_the_agents_its_viewer_may_see(contract):
+    connection = _granted_aws_connection(contract)
+    credential = connection.authentication
+    outsider = _info(
+        _credential_editor(contract, "Connection reader", AgentConnections=["read"])
+    )
+
+    def use(info, of=credential):
+        return ProviderCredentialsType.resolve_agent_use(of, info)
+
+    assert use(contract["info"]) == {
+        "agents": [{"id": str(contract["agent"].id), "name": "AWS operator"}],
+        "hidden_count": 0,
+    }
+    assert use(outsider) == {"agents": [], "hidden_count": 1}
+    assert use(_info(_credential_editor(contract, "Credential editor"))) is None
+    assert use(contract["info"], _integration_credential(contract)) is None
+
+    AgentWorkflowGrant.objects.filter(connection=connection).update(
+        deleted_at=timezone.now()
+    )
+    assert use(contract["info"]) == {"agents": [], "hidden_count": 0}
 
 
 @pytest.mark.django_db

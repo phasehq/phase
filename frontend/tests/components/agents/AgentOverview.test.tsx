@@ -118,7 +118,10 @@ describe('AgentOverview', () => {
     await render({ pendingRequests: [request('setup-1', 'Deploys')] })
 
     expect(card('Workflows').querySelector('h3')!.textContent).toBe('Workflows2')
-    expect(rows(card('Workflows'))).toEqual(['Default1 grant', 'Deploys2 grants · 1 pending'])
+    expect(rows(card('Workflows'))).toEqual([
+      'Default1 Connection',
+      'Deploys2 Connections · 1 pending',
+    ])
     expect(rows(card('Tokens'))).toEqual([
       'newerDefaultNever used',
       expect.stringMatching(/^olderDefaultUsed /),

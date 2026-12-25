@@ -127,14 +127,12 @@ describe('reviewing requests for access, renewals and context', () => {
   let container: HTMLDivElement
   let root: Root
   let approve: jest.Mock
-  let maximum: number | undefined
   let fallback: number | undefined
 
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
-    maximum = 86400
     fallback = 28800
     approve = jest
       .fn()
@@ -143,14 +141,7 @@ describe('reviewing requests for access, renewals and context', () => {
     ;(useQuery as jest.Mock).mockImplementation((document) =>
       document === GetAgentSettings
         ? {
-            data: maximum
-              ? {
-                  agentSettings: {
-                    maxRequestDurationSeconds: maximum,
-                    defaultRequestDurationSeconds: fallback,
-                  },
-                }
-              : undefined,
+            data: { agentSettings: { defaultRequestDurationSeconds: fallback } },
           }
         : { data: { serverPublicKey: 'key' } }
     )
@@ -241,18 +232,29 @@ describe('reviewing requests for access, renewals and context', () => {
       expect(variables).not.toHaveProperty('action')
     })
 
-    test('a different duration is sent as chosen, within the organisation maximum', async () => {
-      await open(allowRequest())
-      await choose(select('-duration'), '24h')
-      expect((await approved('Approve and allow')).durationSeconds).toBe(86400)
-    })
-
-    test('refuses a duration beyond the organisation maximum', async () => {
+    test('a different duration is sent as chosen', async () => {
       await open(allowRequest())
       await choose(select('-duration'), '7d')
 
-      expect(container.textContent).toContain('Your organisation allows at most 1 day here')
+      expect(container.textContent).not.toContain('Your organisation')
+      expect((await approved('Approve and allow')).durationSeconds).toBe(7 * 86400)
+    })
+
+    test('a custom duration is held to 30 days', async () => {
+      await open(allowRequest())
+      await choose(select('-duration'), 'custom')
+      expect(container.textContent).toContain('A custom duration can be up to 30 days.')
+      await choose(select('-duration-unit'), 'days')
+      await type(field(container, 'Custom duration'), '31')
+
+      // An allow always ends, so until revoked is not suggested.
+      expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+        'Access lasts at most 30 days.'
+      )
       expect(buttonNamed(container, 'Approve and allow')!.disabled).toBe(true)
+
+      await type(field(container, 'Custom duration'), '30')
+      expect((await approved('Approve and allow')).durationSeconds).toBe(30 * 86400)
     })
 
     test('an allow with no duration starts at the organisation default and sends it', async () => {
@@ -536,6 +538,70 @@ describe('reviewing requests for access, renewals and context', () => {
       await open(renewRequest())
 
       expect(container.textContent).not.toContain('Environments')
+    })
+
+    const holding = (expiresAt: string | null) => {
+      const request = renewRequest()
+      request.actionReview = {
+        ...request.actionReview!,
+        current: { name: 'GitHub', state: 'active', expiresAt },
+      }
+      return request
+    }
+    const shorter = 'Approving for a shorter time does not shorten it'
+
+    test('starts at until revoked when the Workflow already has that, and says so', async () => {
+      // Asked for 1 day; the access it has never ends.
+      await open(holding(null))
+
+      expect(select('-duration').value).toBe('forever')
+      expect(container.textContent).toContain(
+        'This Workflow already has this access until revoked.'
+      )
+      expect(container.textContent).not.toContain(shorter)
+      // Approved as it stands, nothing is cut short.
+      const variables = await approved('Approve renewal')
+      expect(variables.untilRevoked).toBe(true)
+      expect(variables).not.toHaveProperty('durationSeconds')
+    })
+
+    test('starts at the end the Workflow already has when that is later than what was asked', async () => {
+      // Asked for 1 day; the access it has ends in 3.
+      await open(holding(new Date(Date.now() + 3 * 86400_000 + 60_000).toISOString()))
+
+      const duration = select('-duration')
+      expect(duration.value).toBe('keep')
+      expect(duration.options[0].textContent).toBe('Keep current end (in 3 days)')
+      expect(container.textContent).toMatch(
+        /This Workflow already has this access, ending in 3 days/
+      )
+      // Keeping it sends no duration: the server then changes nothing.
+      const variables = await approved('Approve renewal')
+      expect(variables).not.toHaveProperty('durationSeconds')
+      expect(variables).not.toHaveProperty('untilRevoked')
+    })
+
+    test('a longer end than the Workflow has is offered as usual, with no way to keep', async () => {
+      // Asked for 1 day; the access it has ends in an hour.
+      await open(holding(new Date(Date.now() + 3600_000).toISOString()))
+
+      expect(select('-duration').value).toBe('24h')
+      expect(options(select('-duration'))).not.toContain('keep')
+    })
+
+    test('says so when the reviewer picks less than the Workflow already has', async () => {
+      await open(holding(null))
+      await choose(select('-duration'), '1h')
+
+      expect(container.textContent).toContain(shorter)
+      await choose(select('-duration'), 'forever')
+      expect(container.textContent).not.toContain(shorter)
+    })
+
+    test('says nothing of the kind when the access has ended', async () => {
+      await open(renewRequest())
+
+      expect(container.textContent).not.toContain('already has this access')
     })
 
     test('shows access a member revoked as revoked, with when it was revoked', async () => {

@@ -597,6 +597,30 @@ def test_a_grant_of_another_workflow_does_not_count(lab):
     assert not SecretEvent.objects.exists()
 
 
+def test_a_create_cannot_put_a_second_secret_under_a_key_that_is_taken(lab):
+    # May read and create, not change what is there.
+    _give(lab, [lab.dev], policy=_policy(update="block", delete="block"))
+    url = _url(lab.app, "Development")
+    existing = _store(lab.dev, "DATABASE_URL", "postgres://dev")
+    again = sealed_secret(lab.dev, "DATABASE_URL", "postgres://elsewhere")
+
+    # Naming the row that holds the key does not take it out of the check.
+    for entry in (again, {**again, "id": str(existing.id)}):
+        refused = lab.client.post(url, {"secrets": [entry]}, format="json")
+        assert refused.status_code == 409, refused.content
+    # Nor does sending the key twice in one call.
+    twice = [sealed_secret(lab.dev, "API_KEY", "one"), sealed_secret(lab.dev, "API_KEY", "two")]
+    assert lab.client.post(url, {"secrets": twice}, format="json").status_code == 409
+
+    assert [str(row.id) for row in Secret.objects.filter(environment=lab.dev)] == [
+        str(existing.id)
+    ]
+    # A new key is created under an id of the server's own.
+    fresh = {**sealed_secret(lab.dev, "API_KEY", "one"), "id": str(existing.id)}
+    assert lab.client.post(url, {"secrets": [fresh]}, format="json").status_code == 200
+    assert Secret.objects.filter(environment=lab.dev).count() == 2
+
+
 def test_an_expired_grant_is_answered_with_the_renewal_to_ask_for(lab):
     connection, grant = _give(lab, [lab.dev])
     AgentWorkflowGrant.objects.filter(id=grant.id).update(

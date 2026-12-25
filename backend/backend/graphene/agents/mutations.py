@@ -39,6 +39,7 @@ from api.utils.access.permissions import (
 from api.utils.agent_access import (
     DurationError,
     access_record,
+    check_grant_expiry,
     connection_takes_policy,
     end_allows_on_moved_hosts,
     end_connection_access,
@@ -2281,6 +2282,10 @@ class GrantAgentWorkflowMutation(graphene.Mutation):
                         "Connection authentication is incompatible with its service"
                     )
             expires_at = _parse_expiry(options.get("expires_at"))
+            try:
+                check_grant_expiry(expires_at)
+            except DurationError as exc:
+                raise GraphQLError(str(exc)) from exc
             with _custom_connection_errors(), _app_access_errors():
                 grant, created = grant_connection_access(
                     workflow,

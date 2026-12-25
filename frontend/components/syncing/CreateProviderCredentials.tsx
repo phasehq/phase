@@ -392,7 +392,9 @@ export const CreateProviderCredentials = (props: {
           </div>
         )}
       </form>
-      {provider?.id === 'github' && authMethod === 'oauth' && <SetupGhAuth />}
+      {provider?.id === 'github' && authMethod === 'oauth' && (
+        <SetupGhAuth purpose={props.purpose} />
+      )}
     </>
   )
 }

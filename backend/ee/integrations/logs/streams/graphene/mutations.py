@@ -52,7 +52,7 @@ def _validate_stream_input(org, provider, credential_id, sources, max_attempts):
             raise GraphQLError(str(ex))
 
     try:
-        credential = ProviderCredentials.objects.get(
+        credential = ProviderCredentials.integrations.get(
             id=credential_id, deleted_at=None
         )
     except ProviderCredentials.DoesNotExist:
@@ -346,7 +346,7 @@ class TestLogStreamConnectionMutation(graphene.Mutation):
             raise GraphQLError(str(ex))
 
         try:
-            credential = ProviderCredentials.objects.get(
+            credential = ProviderCredentials.integrations.get(
                 id=credential_id, deleted_at=None
             )
         except ProviderCredentials.DoesNotExist:

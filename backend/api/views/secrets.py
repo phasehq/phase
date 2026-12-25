@@ -443,6 +443,19 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
         ip_address, user_agent = get_resolver_request_meta(request)
 
+        named = set()
+        for secret in request_body["secrets"]:
+            # A new row gets its own id: one sent here would exempt the row
+            # it names from the duplicate check.
+            secret.pop("id", None)
+            try:
+                path = normalize_path_string(secret["path"])
+            except:
+                path = "/"
+            if (path, secret["keyDigest"]) in named:
+                return JsonResponse({"error": "Duplicate secret found"}, status=409)
+            named.add((path, secret["keyDigest"]))
+
         if check_for_duplicates_blind(
             request_body["secrets"], env.id
         ):

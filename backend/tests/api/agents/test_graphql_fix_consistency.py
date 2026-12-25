@@ -419,7 +419,12 @@ def test_a_credential_edit_that_keeps_the_hosts_is_saved_when_the_host_author_is
     connection = _connection_without_its_host_author(space)
     version = connection.host_rules_version
     editor = add_member(
-        space.organisation, "editor", permissions={"IntegrationCredentials": ACTIONS}
+        space.organisation,
+        "editor",
+        permissions={
+            "IntegrationCredentials": ACTIONS,
+            "AgentConnections": ["read", "update"],
+        },
     )
     credential = connection.authentication
     # A new database on the same host; the stored password is kept.

@@ -1149,7 +1149,7 @@ export function GrantWorkflowDialog({
         refetchQueries: ['GetAgentDetail'],
         awaitRefetchQueries: true,
       })
-      toast.success('Connection granted to Workflow')
+      toast.success('Connection added to Workflow')
       onDone?.()
       reset()
       dialogRef.current?.closeModal()
@@ -1160,7 +1160,7 @@ export function GrantWorkflowDialog({
   return (
     <GenericDialog
       ref={dialogRef}
-      title="Grant Connection"
+      title="Add Connection"
       size="md"
       buttonVariant="secondary"
       buttonContent={triggerLabel}
@@ -1195,9 +1195,10 @@ export function GrantWorkflowDialog({
         {endToEnd && agent.serverSideKeyManagementEnabled && (
           <p className="text-xs text-neutral-500">{SERVER_READS_LINE}</p>
         )}
-        {(problem || failure) && (
+        {/* What is wrong with the chosen end is said by its field. */}
+        {failure && (
           <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-            {problem || failure}
+            {failure}
           </p>
         )}
         <div className="flex justify-end">
@@ -1207,7 +1208,7 @@ export function GrantWorkflowDialog({
             isLoading={loading || wrapping}
             disabled={!connectionId || !!problem}
           >
-            Grant access
+            Add Connection
           </Button>
         </div>
       </form>

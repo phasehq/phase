@@ -225,7 +225,9 @@ def _app_asset(request):
         return None
     from api.utils.agent_app_access import connection_environments
 
-    return connection.app, connection_environments(connection)
+    return connection.app, connection_environments(
+        connection, include_pending_deletion=True
+    )
 
 
 def _connection_name(connection, view, *, in_title=False):

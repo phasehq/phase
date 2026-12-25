@@ -7,7 +7,9 @@ import { COMMON_METHODS } from '@/utils/agents/accessPolicy'
 import {
   DURATION_CHOICES,
   DURATION_UNITS,
+  MAX_DURATION_SECONDS,
   accessEndsValue,
+  describeAccessEnd,
   describeDuration,
   toLocalInputValue,
   type AccessEnds,
@@ -123,16 +125,21 @@ export function AccessEndsField({
   value,
   onChange,
   label = 'Access ends',
+  hideLabel = false,
 }: {
   id: string
   value: AccessEnds
   onChange: (value: AccessEnds) => void
   label?: string
+  /** Where a heading above already names the field. */
+  hideLabel?: boolean
 }) {
   const { expiresAt, problem } = accessEndsValue(value)
+  // A custom time still to pick is not a mistake; one in the past or too far off is.
+  const mistake = !!problem && !(value.choice === 'custom' && !value.custom)
   return (
     <div className="space-y-2">
-      <label htmlFor={id} className="block text-xs text-neutral-500">
+      <label htmlFor={id} className={hideLabel ? 'sr-only' : 'block text-xs text-neutral-500'}>
         {label}
       </label>
       <AgentSelect
@@ -147,16 +154,22 @@ export function AccessEndsField({
           type="datetime-local"
           aria-label={`${label}, custom date and time`}
           min={toLocalInputValue(new Date())}
+          max={toLocalInputValue(new Date(Date.now() + MAX_DURATION_SECONDS * 1000))}
           value={value.custom}
           setValue={(custom) => onChange({ ...value, custom })}
         />
       )}
-      <p className="text-xs text-neutral-500" role={problem && value.custom ? 'alert' : undefined}>
+      <p
+        className={clsx('text-xs', mistake ? 'text-red-600 dark:text-red-400' : 'text-neutral-500')}
+        role={mistake ? 'alert' : undefined}
+      >
         {value.choice === 'forever'
           ? 'Access lasts until a member revokes it.'
           : expiresAt
-            ? `Access ends ${new Date(expiresAt).toLocaleString()}.`
-            : problem}
+            ? `Access ends ${describeAccessEnd(expiresAt)}.`
+            : value.choice === 'custom' && !value.custom
+              ? `Choose when access ends, in the next ${describeDuration(MAX_DURATION_SECONDS)}.`
+              : problem}
       </p>
     </div>
   )
@@ -174,6 +187,7 @@ export function GrantDurationField({
   allowUntilRevoked,
   problem,
   label = 'Grant access for',
+  keepLabel,
 }: {
   id: string
   label?: string
@@ -182,9 +196,12 @@ export function GrantDurationField({
   requestedSeconds: number | null | undefined
   allowUntilRevoked: boolean
   problem?: string
+  /** Offers keeping the end of access the Workflow already has, worded with that end. */
+  keepLabel?: string | null
 }) {
   const standard = DURATION_CHOICES.some((choice) => choice.seconds === requestedSeconds)
   const options = [
+    ...(keepLabel ? [{ value: 'keep', label: keepLabel }] : []),
     ...(typeof requestedSeconds === 'number' && !standard
       ? [{ value: 'requested', label: `As requested (${describeDuration(requestedSeconds)})` }]
       : []),
@@ -231,6 +248,9 @@ export function GrantDurationField({
             ? `The Agent asked for ${describeDuration(requestedSeconds)}. `
             : '',
           allowUntilRevoked ? '' : 'This access always ends. ',
+          value.choice === 'custom'
+            ? `A custom duration can be up to ${describeDuration(MAX_DURATION_SECONDS)}. `
+            : '',
           value.choice === 'forever' ? 'Access lasts until a member revokes it.' : '',
         ].join('')}
       </p>

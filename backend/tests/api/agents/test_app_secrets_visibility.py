@@ -12,7 +12,7 @@ import pytest
 from django.utils import timezone
 from graphql import GraphQLError
 
-from api.models import AgentEvent
+from api.models import AgentEvent, App
 from api.utils.agent_app_access import connection_name
 from backend.graphene.agents.mutations import (
     GrantAgentWorkflowMutation,
@@ -239,6 +239,18 @@ def test_a_member_with_some_environments_sees_only_those(scene):
     assert [env.name for env in row["environments"]] == ["Development"]
     assert row["hidden_environment_count"] == 1
     assert row["connection"]["name"] == f"{APP} secrets"
+
+
+def test_a_member_without_app_access_sees_no_name_while_the_app_is_being_deleted(scene):
+    # Pending deletion: left out of every ordinary lookup, its requests still listed.
+    App.all_objects.filter(id=scene.lab.app.id).update(deleted_at=timezone.now())
+
+    requests = _screens(scene, "none")["agentRequests"]
+
+    text = json.dumps(requests).lower()
+    for name in (APP, "Development", "Staging", "Production"):
+        assert name.lower() not in text, name
+    assert _by_id(requests, scene.app_access.id)["appRestricted"] is True
 
 
 @pytest.mark.parametrize("viewer", ["full", "owner"])

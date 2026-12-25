@@ -12,6 +12,7 @@ from django.utils.dateparse import parse_datetime
 from graphql import GraphQLError
 
 from api.models import AgentConnection, AgentRequest, AgentWorkflowGrant
+from api.utils.agent_access import iso_timestamp
 from api.utils.agent_app_access import DEFAULT_POLICY, connection_environments
 from api.utils.agent_config import APP_SERVICE_TYPE
 from backend.graphene.agents.mutations import (
@@ -332,6 +333,27 @@ def test_the_review_names_the_connection_approval_reuses(lab):
     assert current["connectionId"] == str(existing.id)
     assert current["name"] == "Orders dev and staging"
     assert current["policy"] == DEFAULT_POLICY
+    # The Workflow has no access through it yet.
+    assert "held" not in current
+
+
+def test_the_review_says_what_access_the_workflow_already_has_through_it(lab):
+    existing = app_connection(lab, [lab.staging, lab.dev], name="Orders dev and staging")
+    granted = grant_app(lab, existing)
+    agent_request = filed(_app_access(lab))
+
+    # Until revoked: approving for a time would not shorten it.
+    assert _review(lab, agent_request)["current"]["held"] == {"expiresAt": None}
+
+    ends = timezone.now() + timedelta(days=3)
+    AgentWorkflowGrant.objects.filter(id=granted.id).update(expires_at=ends)
+    assert _review(lab, agent_request)["current"]["held"] == {"expiresAt": iso_timestamp(ends)}
+
+    # Access that has ended is not held.
+    AgentWorkflowGrant.objects.filter(id=granted.id).update(
+        expires_at=timezone.now() - timedelta(minutes=1)
+    )
+    assert "held" not in _review(lab, agent_request)["current"]
 
 
 @pytest.mark.django_db

@@ -373,7 +373,12 @@ def test_create_requires_integrations_permission(monkeypatch):
 
 
 def _patch_credentials(monkeypatch, stored=None):
-    monkeypatch.setattr(mutations, "user_has_permission", MagicMock(return_value=True))
+    monkeypatch.setattr(
+        mutations, "user_can_create_credential", MagicMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        mutations, "user_has_credential_permission", MagicMock(return_value=True)
+    )
     monkeypatch.setattr(mutations, "require_credential_network_access", MagicMock())
     # Updates lock the row inside a transaction; there is no database here.
     monkeypatch.setattr(mutations, "transaction", MagicMock())
@@ -479,7 +484,9 @@ def test_credential_reads_leave_out_the_private_key(monkeypatch, server_keys):
             **{field: server_keys.seal(value) for field, value in identity.items()},
         },
     )
-    monkeypatch.setattr(types, "user_has_permission", MagicMock(return_value=True))
+    monkeypatch.setattr(
+        types, "user_has_credential_permission", MagicMock(return_value=True)
+    )
 
     read = types.ProviderCredentialsType.resolve_credentials(credential, _make_info())
 

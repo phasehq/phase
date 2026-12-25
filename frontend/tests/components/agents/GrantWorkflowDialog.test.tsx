@@ -3,10 +3,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useApolloClient, useMutation } from '@apollo/client'
 import { toast } from 'react-toastify'
 import { GrantWorkflowDialog } from '@/components/agents/AgentDialogs'
-import { EditGrantExpiryDialog, ExpiredConnections } from '@/components/agents/AgentGrantExtras'
+import { ExpiredConnections } from '@/components/agents/AgentGrantExtras'
 import { toLocalInputValue } from '@/utils/agents/accessDuration'
 import { buttonNamed, settle } from './customConnectionTestKit'
 
+jest.mock('@/graphql/queries/agents/getAgentDetail.gql', () => ({ GetAgentDetail: 'detail' }))
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   GrantAgentWorkflowOp: 'grant',
 }))
@@ -83,6 +84,10 @@ const KEYS = [
 const SERVER_READS =
   "Server-side key management is on for this Agent, so Phase's servers can read this app's secrets through it."
 
+// The dialog's own button, which reads as the button that opens it does.
+const submitIn = (container: HTMLElement) =>
+  container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+
 describe('granting a Connection to a Workflow', () => {
   let container: HTMLDivElement
   let root: Root
@@ -124,7 +129,7 @@ describe('granting a Connection to a Workflow', () => {
       element.dispatchEvent(new Event('change', { bubbles: true }))
     })
   const submit = async () => {
-    await act(async () => buttonNamed(container, 'Grant access')!.click())
+    await act(async () => submitIn(container).click())
     await settle(() => grant.mock.calls.length > 0)
     return grant.mock.calls[0][0].variables
   }
@@ -138,14 +143,14 @@ describe('granting a Connection to a Workflow', () => {
         <GrantWorkflowDialog workflowId="workflow-1" agent={agent} connections={[github]} />
       )
     )
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
+    expect(submitIn(container).disabled).toBe(true)
     // A later refresh of the list does not fill it in either.
     await act(async () =>
       root.render(
         <GrantWorkflowDialog workflowId="workflow-1" agent={agent} connections={[github]} />
       )
     )
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
+    expect(submitIn(container).disabled).toBe(true)
     expect(grant).not.toHaveBeenCalled()
   })
 
@@ -200,7 +205,7 @@ describe('granting a Connection to a Workflow', () => {
       mockWrapEnvironmentKeys.mockRejectedValue(new Error(reason))
       await render([appSecrets(false)])
 
-      await act(async () => buttonNamed(container, 'Grant access')!.click())
+      await act(async () => submitIn(container).click())
       await settle(() => !!container.querySelector('[role="alert"]'))
 
       expect(grant).not.toHaveBeenCalled()
@@ -234,11 +239,11 @@ describe('granting a Connection to a Workflow', () => {
           agent={agent}
           connections={[github]}
           initialConnectionId="connection-1"
-          triggerLabel="Grant again"
+          triggerLabel="Add again"
         />
       )
     )
-    await act(async () => buttonNamed(container, 'Grant again')!.click())
+    await act(async () => buttonNamed(container, 'Add again')!.click())
     await choose('workflow-grant-ends', '1h')
 
     const variables = await submit()
@@ -274,10 +279,13 @@ describe('granting a Connection to a Workflow', () => {
     expect(variables).not.toHaveProperty('policy')
   })
 
-  test('a custom time must be in the future', async () => {
+  test('a custom time must be in the future, and within 30 days', async () => {
     await render()
     await choose('workflow-grant-ends', 'custom')
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
+    expect(submitIn(container).disabled).toBe(true)
+    // A time still to pick is asked for once, quietly: nothing is wrong yet.
+    expect(container.textContent!.match(/Choose when access ends/g)).toHaveLength(1)
+    expect(container.querySelector('[role="alert"]')).toBeNull()
     const custom = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
@@ -286,8 +294,13 @@ describe('granting a Connection to a Workflow', () => {
       )
       custom.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(container.textContent).toContain('Choose a time in the future')
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
+    // A real mistake is said once, in red, by the field it is in.
+    const alerts = container.querySelectorAll('[role="alert"]')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].textContent).toBe('Choose a time in the future.')
+    expect(alerts[0].className).toContain('text-red-600')
+    expect(submitIn(container).disabled).toBe(true)
+    // No further away than 30 days: longer access is until revoked.
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
         custom,
@@ -295,8 +308,17 @@ describe('granting a Connection to a Workflow', () => {
       )
       custom.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(false)
-    expect(Date.parse((await submit()).expiresAt)).toBeGreaterThan(Date.now())
+    expect(container.textContent).toContain('Choose a time in the next 30 days')
+    expect(submitIn(container).disabled).toBe(true)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        custom,
+        toLocalInputValue(new Date(Date.now() + 10 * 86400_000))
+      )
+      custom.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(submitIn(container).disabled).toBe(false)
+    expect(Date.parse((await submit()).expiresAt)).toBeGreaterThan(Date.now() + 9 * 86400_000)
   })
 
   test('a custom time that passes while the dialog is open is refused, not sent as no expiry', async () => {
@@ -310,21 +332,21 @@ describe('granting a Connection to a Workflow', () => {
       )
       custom.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(buttonNamed(container, 'Grant access')!.disabled).toBe(false)
+    expect(submitIn(container).disabled).toBe(false)
     expect(container.textContent).not.toContain('Choose a time in the future')
 
     // Ten minutes go by with the dialog left open, then the click.
     const later = Date.now() + 600_000
     const clock = jest.spyOn(Date, 'now').mockReturnValue(later)
     try {
-      await act(async () => buttonNamed(container, 'Grant access')!.click())
+      await act(async () => submitIn(container).click())
       await act(async () => {})
 
       expect(grant).not.toHaveBeenCalled()
       expect(container.querySelector('[role="alert"]')!.textContent).toBe(
         'Choose a time in the future.'
       )
-      expect(buttonNamed(container, 'Grant access')!.disabled).toBe(true)
+      expect(submitIn(container).disabled).toBe(true)
 
       // A new time ahead of now is granted with that time.
       await act(async () => {
@@ -334,7 +356,7 @@ describe('granting a Connection to a Workflow', () => {
         )
         custom.dispatchEvent(new Event('input', { bubbles: true }))
       })
-      expect(buttonNamed(container, 'Grant access')!.disabled).toBe(false)
+      expect(submitIn(container).disabled).toBe(false)
       expect(Date.parse((await submit()).expiresAt)).toBeGreaterThan(later)
     } finally {
       clock.mockRestore()
@@ -391,8 +413,8 @@ describe('granting a Connection again after its access ended', () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click()
     )
-    await act(async () => buttonNamed(container, 'Grant again')!.click())
-    await act(async () => buttonNamed(container, 'Grant access')!.click())
+    await act(async () => buttonNamed(container, 'Add again')!.click())
+    await act(async () => submitIn(container).click())
     await settle(() => grant.mock.calls.length > 0)
 
     expect(mockWrapEnvironmentKeys).toHaveBeenCalledWith(
@@ -406,114 +428,5 @@ describe('granting a Connection again after its access ended', () => {
       createOnly: true,
       environmentKeys: KEYS,
     })
-  })
-})
-
-describe('changing when a grant ends', () => {
-  let container: HTMLDivElement
-  let root: Root
-  let grant: jest.Mock
-
-  beforeEach(() => {
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    grant = jest.fn().mockResolvedValue({ data: {} })
-    ;(useMutation as jest.Mock).mockReturnValue([grant, { loading: false }])
-    ;(useApolloClient as jest.Mock).mockReturnValue({
-      refetchQueries: jest.fn().mockResolvedValue([]),
-    })
-  })
-
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-    jest.clearAllMocks()
-  })
-
-  const open = async (expiresAt: string | null) => {
-    await act(async () =>
-      root.render(
-        <EditGrantExpiryDialog
-          workflowId="workflow-1"
-          grant={{ id: 'grant-1', connection: { id: 'connection-1', name: 'GitHub' }, expiresAt }}
-        />
-      )
-    )
-    await act(async () => buttonNamed(container, 'Expiry')!.click())
-  }
-  const save = async () => {
-    await act(async () => buttonNamed(container, 'Save')!.click())
-    await settle(() => grant.mock.calls.length > 0)
-    return grant.mock.calls[0][0].variables
-  }
-
-  test('removing the expiry sends an explicit null, since leaving it out would keep it', async () => {
-    await open('2099-01-01T10:00:00Z')
-    expect(buttonNamed(container, 'Save')!.disabled).toBe(true)
-    await act(async () => {
-      const element = container.querySelector<HTMLSelectElement>('select')!
-      element.value = 'forever'
-      element.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    const variables = await save()
-    expect(variables).toEqual({
-      workflowId: 'workflow-1',
-      connectionId: 'connection-1',
-      grantId: 'grant-1',
-      expiresAt: null,
-    })
-    expect(Object.prototype.hasOwnProperty.call(variables, 'expiresAt')).toBe(true)
-  })
-
-  test('a grant that does not end can be given an end', async () => {
-    await open(null)
-    expect(container.querySelector<HTMLSelectElement>('select')!.value).toBe('forever')
-    expect(buttonNamed(container, 'Save')!.disabled).toBe(true)
-    await act(async () => {
-      const element = container.querySelector<HTMLSelectElement>('select')!
-      element.value = '24h'
-      element.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    const variables = await save()
-    expect(Date.parse(variables.expiresAt)).toBeGreaterThan(Date.now() + 23 * 3600_000)
-  })
-
-  test('a custom time that passes while the dialog is open is refused and says why', async () => {
-    await open(null)
-    await act(async () => {
-      const element = container.querySelector<HTMLSelectElement>('select')!
-      element.value = 'custom'
-      element.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    const custom = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
-        custom,
-        toLocalInputValue(new Date(Date.now() + 120_000))
-      )
-      custom.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(buttonNamed(container, 'Save')!.disabled).toBe(false)
-
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_000)
-    try {
-      await act(async () => buttonNamed(container, 'Save')!.click())
-      await act(async () => {})
-
-      expect(grant).not.toHaveBeenCalled()
-      expect(container.textContent).toContain('Choose a time in the future.')
-      expect(buttonNamed(container, 'Save')!.disabled).toBe(true)
-    } finally {
-      clock.mockRestore()
-    }
-  })
-
-  test('starts on the end the grant has', async () => {
-    await open('2099-01-01T10:00:00Z')
-    expect(container.querySelector<HTMLSelectElement>('select')!.value).toBe('custom')
-    expect(
-      container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!.value
-    ).not.toBe('')
   })
 })

@@ -7,7 +7,7 @@ import {
   type AgentActionRequest,
 } from '@/components/agents/AgentActionRequest'
 import GetAgentSettings from '@/graphql/queries/agents/getAgentSettings.gql'
-import { buttonNamed, click, settle } from './customConnectionTestKit'
+import { buttonNamed, click, settle, type } from './customConnectionTestKit'
 
 jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   ApproveAgentRequestActionOp: 'approve',
@@ -135,10 +135,7 @@ describe('reviewing a request for app secrets', () => {
       document === GetAgentSettings
         ? {
             data: {
-              agentSettings: {
-                maxRequestDurationSeconds: 86400,
-                defaultRequestDurationSeconds: 28800,
-              },
+              agentSettings: { defaultRequestDurationSeconds: 28800 },
             },
           }
         : { data: undefined }
@@ -255,48 +252,29 @@ describe('reviewing a request for app secrets', () => {
     expect(variables.inputs).toEqual({ writeDurationSeconds: 3600 })
   })
 
-  test('write access longer than the organisation maximum cannot be approved', async () => {
+  test('write access may last as long as 7 days, and never names an organisation limit', async () => {
     await open(appRequest())
     await choose(select('-write-duration')!, '7d')
 
-    expect(container.textContent).toContain('Your organisation allows at most 1 day here')
-    expect(buttonNamed(container, 'Approve access')!.disabled).toBe(true)
+    expect(container.textContent).toContain('Write access never outlasts the access above.')
+    expect(container.textContent).not.toContain('Your organisation')
+    expect(buttonNamed(container, 'Approve access')!.disabled).toBe(false)
+    const variables = await approved()
+    expect(variables.inputs).toEqual({ writeDurationSeconds: 7 * 86400 })
   })
 
-  test.each([
-    ['7 days', 7 * 86400, 3 * 86400, '3', 'days'],
-    ['2 days', 2 * 86400, 12 * 3600, '12', 'hours'],
-  ])(
-    'a request for %s above an odd organisation maximum starts the write field at the maximum',
-    async (_name, asked, maximum, amount, unit) => {
-      ;(useQuery as jest.Mock).mockImplementation((document) =>
-        document === GetAgentSettings
-          ? {
-              data: {
-                agentSettings: {
-                  maxRequestDurationSeconds: maximum,
-                  defaultRequestDurationSeconds: 3600,
-                },
-              },
-            }
-          : { data: undefined }
-      )
-      const request = appRequest()
-      request.durationSeconds = asked
-      ;(request.actionReview as any).requested.durationSeconds = asked
-      await open(request)
+  test('custom write access longer than 30 days cannot be approved', async () => {
+    await open(appRequest())
+    await choose(select('-write-duration')!, 'custom')
+    await choose(select('-write-duration-unit')!, 'days')
+    await type(
+      container.querySelector<HTMLInputElement>('input[id$="-write-duration-amount"]')!,
+      '31'
+    )
 
-      expect(select('-write-duration')!.value).toBe('custom')
-      expect(
-        container.querySelector<HTMLInputElement>('input[id$="-write-duration-amount"]')!.value
-      ).toBe(amount)
-      expect(select('-write-duration-unit')!.value).toBe(unit)
-      expect(container.textContent).not.toMatch(/allows at most .* here/)
-      expect(buttonNamed(container, 'Approve access')!.disabled).toBe(false)
-      const variables = await approved()
-      expect(variables.inputs).toEqual({ writeDurationSeconds: maximum })
-    }
-  )
+    expect(container.textContent).toContain('Access lasts at most 30 days.')
+    expect(buttonNamed(container, 'Approve access')!.disabled).toBe(true)
+  })
 
   describe('for an end-to-end encrypted app', () => {
     const KEYS = [

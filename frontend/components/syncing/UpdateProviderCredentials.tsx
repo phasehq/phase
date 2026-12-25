@@ -11,7 +11,7 @@ import { toast } from 'react-toastify'
 import { Input } from '@/components/common/Input'
 import { encryptProviderCredentials, isCredentialSecret } from '@/utils/syncing/general'
 import { organisationContext } from '@/contexts/organisationContext'
-import { userHasPermission } from '@/utils/access/permissions'
+import { userCanOnCredential } from '@/utils/integrationCredentials'
 import { ProviderIcon } from './ProviderIcon'
 import { AWSExternalIdDetails } from './AWS/AWSExternalIdDetails'
 import { AWSRegionPicker } from './AWS/AWSRegionPicker'
@@ -189,17 +189,9 @@ export const UpdateProviderCredentials = (props: {
     }
   }
 
-  const allowEdit = userHasPermission(
-    organisation?.role?.permissions,
-    'IntegrationCredentials',
-    'update'
-  )
-
-  const allowDelete = userHasPermission(
-    organisation?.role?.permissions,
-    'IntegrationCredentials',
-    'delete'
-  )
+  const permissions = organisation?.role?.permissions
+  const allowEdit = userCanOnCredential(permissions, 'update', credential)
+  const allowDelete = userCanOnCredential(permissions, 'delete', credential)
 
   return (
     <div className="space-y-4 w-full pt-4">
@@ -252,6 +244,7 @@ export const UpdateProviderCredentials = (props: {
               }
               required={isRequired || mustReenter}
               secret={isSealed}
+              sealed={isStored}
               readOnly={!allowEdit}
               disabled={!allowEdit}
             />

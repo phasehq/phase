@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/common/EmptyState'
 import { AgentHarnessTile, agentHarnessMeta } from '@/components/agents/AgentBrandIcons'
 import { agentWordLabel, isAgentActive } from '@/components/agents/AgentEnums'
 import { agentRequestPath } from '@/utils/agents/routes'
+import { relativeEnd } from '@/utils/agents/accessDuration'
 import { relativeTimeFromDates } from '@/utils/time'
 
 export const humanizeAgentValue = (value?: string | null) => {
@@ -46,7 +47,7 @@ export function AgentTime({
 
 const HOUR = 60 * 60 * 1000
 
-/** A pending request's deadline, red in its last day. */
+/** A pending request's deadline, red in its last hour. Worded as the end of a grant is. */
 export function AgentRequestDeadline({
   request,
   now,
@@ -54,24 +55,27 @@ export function AgentRequestDeadline({
   request: { createdAt: string; expiresAt?: string | null }
   now: number
 }) {
-  const deadline = Date.parse(request.expiresAt || '')
-  if (Number.isNaN(deadline))
+  const end = relativeEnd(request.expiresAt, now)
+  if (!end)
     return (
       <>
         Requested <AgentTime value={request.createdAt} />
       </>
     )
-  if (deadline <= now)
-    return (
-      <>
-        Expired <AgentTime value={request.expiresAt} />
-      </>
-    )
+  const deadline = new Date(request.expiresAt as string)
+  const time = (
+    <time dateTime={deadline.toISOString()} title={deadline.toLocaleString()}>
+      {end.text}
+    </time>
+  )
+  if (end.past) return <>Expired {time}</>
   return (
     <span
-      className={clsx(deadline - now < 24 * HOUR && 'font-semibold text-red-600 dark:text-red-400')}
+      className={clsx(
+        deadline.valueOf() - now < HOUR && 'font-semibold text-red-600 dark:text-red-400'
+      )}
     >
-      Expires <AgentTime value={request.expiresAt} />
+      Expires {time}
     </span>
   )
 }

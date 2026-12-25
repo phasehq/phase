@@ -3,22 +3,20 @@
 import { useMutation } from '@apollo/client'
 import clsx from 'clsx'
 import Link from 'next/link'
-import { FaKey, FaLayerGroup, FaPlug, FaTerminal, FaTimes, FaTrashAlt } from 'react-icons/fa'
+import { FaPlug, FaTerminal, FaTrashAlt } from 'react-icons/fa'
 import { toast } from 'react-toastify'
-import { isCustomConnection } from '@/utils/agents/httpDefinition'
 import { isAppConnection } from '@/utils/agents/appAccess'
 import { agentsPath } from '@/utils/agents/routes'
-import {
-  DeleteAgentWorkflowOp,
-  RevokeAgentWorkflowGrantOp,
-} from '@/graphql/mutations/agents/manageAgents.gql'
+import { DeleteAgentWorkflowOp } from '@/graphql/mutations/agents/manageAgents.gql'
 import CopyButton from '@/components/common/CopyButton'
 import { agentServiceMeta } from '@/components/agents/AgentBrandIcons'
 import {
-  EditGrantExpiryDialog,
   ExpiredConnections,
   GrantExpiryText,
-  GrantTemporaryAllows,
+  GrantTarget,
+  ManageGrantDialog,
+  grantAllowsNote,
+  grantExpiryBlocker,
   readExpiredConnections,
 } from '@/components/agents/AgentGrantExtras'
 import { WorkflowContext } from '@/components/agents/AgentWorkflowContext'
@@ -40,7 +38,6 @@ import {
   agentRowActions,
   humanizeAgentValue,
 } from '@/components/agents/AgentUI'
-import { AppEnvironments, WithheldApp } from '@/components/agents/WithheldAsset'
 import { useAgentDetail, type AgentDetailGrant } from '@/components/agents/AgentDetailContext'
 import { THIRD_PARTY_PROMPT } from '@/utils/agents/tryPrompts'
 
@@ -55,7 +52,7 @@ function PendingRequestRow({
   now: number
 }) {
   return (
-    <li className="grid items-center gap-x-4 gap-y-1 bg-amber-500/10 px-4 py-1.5 text-xs sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_9rem_13rem]">
+    <li className="grid items-center gap-x-4 gap-y-1 bg-amber-500/10 px-4 py-1.5 text-xs sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_9rem_8rem]">
       <span className="flex min-w-0 items-center gap-2 font-medium">
         <AgentRequestKindIcon kind={request.kind} />
         <span className="truncate">{request.targetLabel}</span>
@@ -91,7 +88,6 @@ export default function AgentWorkflowsPage() {
       canDeleteWorkflow,
     },
   } = useAgentDetail()
-  const [revokeGrant] = useMutation(RevokeAgentWorkflowGrantOp)
   const [deleteWorkflow] = useMutation(DeleteAgentWorkflowOp)
   const requestsByWorkflow = new Map<string, MeshRequestChip[]>()
   for (const request of pendingRequests) {
@@ -129,7 +125,7 @@ export default function AgentWorkflowsPage() {
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-neutral-500">
-              Each Workflow has its own tokens and Connection grants.
+              Each Workflow has its own tokens and Connections.
             </p>
             {canCreateWorkflow && (
               <CreateWorkflowDialog agentId={agent.id} workflowCount={agent.workflowCount} />
@@ -223,44 +219,17 @@ export default function AgentWorkflowsPage() {
                         {/* Requests only need request access; grants need Connection access. */}
                         {(canReadAssets ? grants : []).map((grant) => {
                           const service = agentServiceMeta(grant.connection.serviceType)
-                          const credential = grant.connection.authentication
-                          const appSecrets = isAppConnection(grant.connection.serviceType)
-                          // Changing when a grant ends is checked as granting is: the
-                          // Connection is active, and the member can reach what it lends.
-                          const canChangeExpiry =
-                            canUpdateWorkflow &&
-                            normalizeAgentEnum(grant.connection.state) === 'ACTIVE' &&
-                            (appSecrets
-                              ? !grant.appRestricted && !grant.hiddenEnvironmentCount
-                              : isCustomConnection(grant.connection.serviceType) ||
-                                canReadCredentials)
-                          // Where other grants name the credential, an app grant names
-                          // the app and its environments, as far as the viewer may see them.
-                          const appTarget = appSecrets ? (
-                            grant.appRestricted ? (
-                              <WithheldApp />
-                            ) : grant.app ? (
-                              <span>
-                                {grant.app.name} ·{' '}
-                                <AppEnvironments
-                                  environments={grant.environments ?? []}
-                                  hiddenEnvironmentCount={grant.hiddenEnvironmentCount}
-                                />
-                              </span>
-                            ) : (
-                              'App deleted'
-                            )
-                          ) : null
+                          const allowsNote = grantAllowsNote(grant)
                           return (
                             <li
                               key={grant.id}
-                              className="group/grant grid items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_9rem_13rem]"
+                              className="group/grant grid items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_9rem_8rem]"
                             >
                               {/* The end sits under the name, so the rest of the row centres on both. */}
                               <span className="flex min-w-0 flex-col gap-0.5">
                                 <Link
                                   href={agentsPath(team, 'connections')}
-                                  title={`Manage ${grant.connection.name}`}
+                                  title={`Open ${grant.connection.name} in Connections`}
                                   className="flex min-w-0 items-center gap-2 font-medium hover:text-emerald-500"
                                 >
                                   <service.Icon
@@ -269,32 +238,17 @@ export default function AgentWorkflowsPage() {
                                   />
                                   <span className="truncate">{grant.connection.name}</span>
                                 </Link>
-                                {grant.expiresAt && (
-                                  <span className="pl-6">
+                                {(grant.expiresAt || allowsNote) && (
+                                  <span className="flex flex-wrap items-center gap-x-1.5 pl-6 text-2xs font-medium text-neutral-500">
                                     <GrantExpiryText expiresAt={grant.expiresAt} />
+                                    {grant.expiresAt && allowsNote && (
+                                      <span aria-hidden="true">·</span>
+                                    )}
+                                    {allowsNote && <span>{allowsNote}</span>}
                                   </span>
                                 )}
                               </span>
-                              {appSecrets ? (
-                                <span className="flex min-w-0 items-center gap-1.5 text-neutral-500">
-                                  <FaLayerGroup aria-hidden="true" className="shrink-0" />
-                                  <span className="truncate">{appTarget}</span>
-                                </span>
-                              ) : (
-                                <span
-                                  className="flex min-w-0 items-center gap-1.5 text-neutral-500"
-                                  title="Integration credentials"
-                                >
-                                  <FaKey aria-hidden="true" className="shrink-0" />
-                                  <span className="truncate">
-                                    {credential?.name ||
-                                      (isCustomConnection(grant.connection.serviceType)
-                                        ? 'Sealed secret'
-                                        : 'Credentials needed')}
-                                    {credential?.provider?.name && ` · ${credential.provider.name}`}
-                                  </span>
-                                </span>
-                              )}
+                              <GrantTarget grant={grant} />
                               <span>
                                 <AgentBadge
                                   tone={
@@ -312,25 +266,16 @@ export default function AgentWorkflowsPage() {
                                   agentRowActions.grant
                                 )}
                               >
-                                <GrantTemporaryAllows grant={grant} canRemove={canUpdateWorkflow} />
-                                {canChangeExpiry && (
-                                  <EditGrantExpiryDialog workflowId={workflow.id} grant={grant} />
-                                )}
-                                {canUpdateWorkflow && (
-                                  <ConfirmAgentAction
-                                    title="Revoke Workflow grant"
-                                    description="This Workflow will immediately lose access to this Connection."
-                                    actionLabel="Revoke"
-                                    triggerVariant="danger"
-                                    triggerProps={{ icon: FaTimes }}
-                                    onConfirm={async () => {
-                                      await revokeGrant({
-                                        variables: { grantId: grant.id },
-                                        refetchQueries: ['GetAgentDetail'],
-                                        awaitRefetchQueries: true,
-                                      })
-                                      toast.success('Workflow grant revoked')
-                                    }}
+                                {/* Without the permission, the dialog only shows what is in force. */}
+                                {(canUpdateWorkflow || allowsNote) && (
+                                  <ManageGrantDialog
+                                    workflow={workflow}
+                                    grant={grant}
+                                    canUpdate={canUpdateWorkflow}
+                                    expiryBlocker={grantExpiryBlocker(grant, {
+                                      canUpdateWorkflow,
+                                      canReadCredentials,
+                                    })}
                                   />
                                 )}
                               </span>

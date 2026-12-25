@@ -45,10 +45,11 @@ jest.mock('@/components/syncing/GCP/GCPWorkloadIdentityDetails', () => ({
   GCPWorkloadIdentityDetails: () => null,
 }))
 jest.mock('@/components/common/Input', () => ({
-  Input: ({ label, disabled, readOnly, secret, value, setValue, ...rest }: any) => (
+  Input: ({ label, disabled, readOnly, secret, sealed, value, setValue, ...rest }: any) => (
     <input
       {...rest}
       aria-label={label}
+      data-sealed={sealed ? 'true' : undefined}
       disabled={disabled}
       readOnly={readOnly}
       type={secret ? 'password' : 'text'}
@@ -115,7 +116,7 @@ describe('UpdateProviderCredentials', () => {
     jest.clearAllMocks()
   })
 
-  const renderEditable = (credential: any) =>
+  const renderEditable = (credential: any, also: Record<string, string[]> = {}) =>
     act(async () =>
       root.render(
         <organisationContext.Provider
@@ -125,7 +126,7 @@ describe('UpdateProviderCredentials', () => {
                 id: 'org-1',
                 role: {
                   permissions: JSON.stringify({
-                    permissions: { IntegrationCredentials: ['read', 'update'] },
+                    permissions: { IntegrationCredentials: ['read', 'update'], ...also },
                     app_permissions: {},
                     global_access: false,
                   }),
@@ -176,6 +177,9 @@ describe('UpdateProviderCredentials', () => {
     expect(field('SECRET ACCESS KEY').type).toBe('password')
     expect(field('SECRET ACCESS KEY').value).toBe('')
     expect(field('SECRET ACCESS KEY').placeholder).toBe('•'.repeat(40))
+    // Only the stored sealed value is marked as having nothing to reveal
+    expect(field('SECRET ACCESS KEY').dataset.sealed).toBe('true')
+    expect(field('ACCESS KEY ID').dataset.sealed).toBeUndefined()
 
     // A cleared sealed field keeps the stored value, so it is not an edit
     await typeInto(field('SECRET ACCESS KEY'), 'typed')
@@ -405,6 +409,38 @@ describe('UpdateProviderCredentials', () => {
     )
     expect(container.textContent).toContain('Delete')
     expect(container.textContent).not.toContain('Save')
+  })
+
+  test('a Connection credential also needs the Agent Connections permission', async () => {
+    const credential = {
+      id: 'credential-1',
+      revision: 'revision-1',
+      name: 'AWS for Agents',
+      purpose: 'connection',
+      credentials: JSON.stringify({ access_key_id: 'AKIAIOSFODNN7EXAMPLE', region: 'us-east-2' }),
+      sealedCredentials: ['secret_access_key'],
+      provider: {
+        id: 'aws',
+        name: 'AWS',
+        expectedCredentials: ['access_key_id', 'secret_access_key', 'region'],
+        optionalCredentials: [],
+        nonSensitiveCredentials: ['access_key_id', 'region'],
+        endpointCredentials: [],
+      },
+    }
+
+    await renderEditable(credential)
+    expect(field('ACCESS KEY ID').disabled).toBe(true)
+    expect(button('Save')).toBeUndefined()
+
+    await renderEditable(credential, { AgentConnections: ['read', 'update'] })
+    expect(field('ACCESS KEY ID').disabled).toBe(false)
+    expect(button('Save')).toBeDefined()
+    expect(button('Delete')).toBeUndefined()
+
+    // The same credential saved for syncs needs nothing more
+    await renderEditable({ ...credential, purpose: 'integration' })
+    expect(field('ACCESS KEY ID').disabled).toBe(false)
   })
 
   test('masks only the PostgreSQL password field', async () => {

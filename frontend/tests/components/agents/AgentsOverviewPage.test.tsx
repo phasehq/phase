@@ -34,6 +34,7 @@ jest.mock('@/contexts/organisationContext', () => {
     },
   }
   return {
+    mockActiveOrganisation: activeOrganisation,
     organisationContext: jest
       .requireActual<typeof React>('react')
       .createContext({ activeOrganisation }),
@@ -41,9 +42,17 @@ jest.mock('@/contexts/organisationContext', () => {
 })
 jest.mock('@/components/agents/AgentDialogs', () => ({ CreateAgentDialog: () => null }))
 let mockModel: MeshModel | undefined
+let mockPermissions: Record<string, boolean> | undefined
 jest.mock('@/components/agents/AgentMesh', () => ({
-  AgentMesh: ({ model }: { model: MeshModel }) => {
+  AgentMesh: ({
+    model,
+    permissions,
+  }: {
+    model: MeshModel
+    permissions: Record<string, boolean>
+  }) => {
     mockModel = model
+    mockPermissions = permissions
     return null
   },
 }))
@@ -124,5 +133,61 @@ describe('the Agents overview', () => {
       ['agent-1', true, 'a'.repeat(64), 'ph:v1:my-copy', false],
       ['agent-2', true, 'b'.repeat(64), null, true],
     ])
+  })
+
+  test('lets a connector open its grant only for a member who may update Workflows and read Connections', async () => {
+    const organisation = jest.requireMock('@/contexts/organisationContext').mockActiveOrganisation
+    const original = organisation.role.permissions
+    const agents = [
+      {
+        id: 'agent-1',
+        name: 'Deploy bot',
+        harnessType: 'CODEX',
+        status: 'ACTIVE',
+        lastSeenAt: null,
+        viewerWorkflowIds: [],
+        identityKey: null,
+      },
+    ]
+    ;(useQuery as jest.Mock).mockImplementation((document) =>
+      document === GetAgents
+        ? { data: { agents }, loading: false }
+        : { data: { agentWorkflows: [] }, loading: false }
+    )
+    const permissionsWith = async (
+      permissions: Record<string, string[]>,
+      agentPermissions: Record<string, string[]>
+    ) => {
+      organisation.role.permissions = JSON.stringify({
+        permissions: { Agents: ['read'], ...permissions },
+        app_permissions: {},
+        agent_permissions: agentPermissions,
+        global_access: false,
+      })
+      await act(async () => {
+        root.render(
+          <Suspense fallback={null}>
+            <AgentsOverviewPage params={Promise.resolve({ team: 'acme' })} />
+          </Suspense>
+        )
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      return mockPermissions!
+    }
+
+    try {
+      expect((await permissionsWith({}, {})).canManageGrants).toBe(false)
+      expect((await permissionsWith({}, { AgentWorkflows: ['update'] })).canManageGrants).toBe(
+        false
+      )
+      const full = await permissionsWith(
+        { AgentConnections: ['read'], IntegrationCredentials: ['read'] },
+        { AgentWorkflows: ['update'] }
+      )
+      expect(full.canManageGrants).toBe(true)
+      expect(full.canReadCredentials).toBe(true)
+    } finally {
+      organisation.role.permissions = original
+    }
   })
 })

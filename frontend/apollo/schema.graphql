@@ -590,10 +590,12 @@ type ProviderCredentialsType {
   provider: ProviderType
   credentials: JSONString
   revision: UUID!
+  purpose: String!
   createdAt: DateTime
   updatedAt: DateTime!
   syncCount: Int
   agentConnectionCount: Int
+  agentUse: CredentialAgentUseType
   sealedCredentials: [String!]
 }
 
@@ -612,6 +614,16 @@ Leverages the internal Python implementation of UUID (uuid.UUID) to provide nati
 in fields, resolvers and input.
 """
 scalar UUID
+
+type CredentialAgentUseType {
+  agents: [CredentialAgentType!]!
+  hiddenCount: Int!
+}
+
+type CredentialAgentType {
+  id: ID!
+  name: String!
+}
 
 """An enumeration."""
 enum ApiDynamicSecretProviderChoices {
@@ -2160,9 +2172,8 @@ type AgentConnectionPresetType {
   definition: GenericScalar!
 }
 
-"""Organisation-wide Agent settings, with the bounds a change must keep."""
+"""Organisation-wide Agent settings, with the platform's duration bounds."""
 type AgentSettingsType {
-  maxRequestDurationSeconds: Int!
   defaultRequestDurationSeconds: Int!
   minDurationSeconds: Int!
   maxDurationSeconds: Int!

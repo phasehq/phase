@@ -92,6 +92,8 @@ describe('Agent mesh model', () => {
       expect.objectContaining({
         fromKey: 'workflow:workflow-1',
         toKey: 'connection:connection-1',
+        workflowId: 'workflow-1',
+        connectionId: 'connection-1',
         kind: 'grant',
       }),
     ])

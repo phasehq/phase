@@ -7,7 +7,7 @@ import {
   EditAppConnectionDialog,
 } from '@/components/agents/AppConnectionDialogs'
 import { PolicyEditor } from '@/components/agents/AgentAccessPolicy'
-import { GrantTemporaryAllows } from '@/components/agents/AgentGrantExtras'
+import { GrantManager, grantAllowsNote } from '@/components/agents/AgentGrantExtras'
 import { GetAgentAssets } from '@/graphql/queries/agents/getAgentAssets.gql'
 import { GetAgentMesh } from '@/graphql/queries/agents/getAgentMesh.gql'
 import { draftFromPolicy } from '@/utils/agents/accessPolicy'
@@ -27,6 +27,7 @@ jest.mock('@/graphql/mutations/agents/manageAgentAssets.gql', () => ({
   ApproveAgentConnectionHostRulesOp: 'approve-hosts',
   DeleteAgentConnectionOp: 'delete',
 }))
+jest.mock('@/graphql/queries/agents/getAgentDetail.gql', () => ({ GetAgentDetail: 'detail' }))
 jest.mock('@/graphql/mutations/agents/manageAgents.gql', () => ({
   GrantAgentWorkflowOp: 'grant',
   RemoveAgentWorkflowGrantAllowOp: 'remove-allow',
@@ -826,52 +827,56 @@ describe('the rules editor for an app Connection', () => {
 })
 
 describe('write access on an app grant', () => {
-  test('reads "Write access until" with a way to remove it', async () => {
+  const expiresAt = new Date(Date.now() + 3600_000).toISOString()
+  const appGrant = {
+    id: 'grant-1',
+    connection: {
+      id: 'connection-1',
+      name: 'orders secrets',
+      serviceType: 'phase_app',
+      state: 'active',
+    },
+    app: { id: 'app-1', name: 'orders' },
+    environments: [{ id: 'env-1', name: 'Development' }],
+    temporaryAllows: ['create', 'update', 'delete'].map((name) => ({
+      id: `allow-${name}`,
+      class: name,
+      expiresAt,
+    })),
+  }
+
+  test('reads "Write access until" on its row, with a way to remove it in the dialog', async () => {
     ;(useMutation as jest.Mock).mockReturnValue([jest.fn(), { loading: false }])
-    const expiresAt = new Date(Date.now() + 3600_000).toISOString()
+    expect(grantAllowsNote(appGrant)).toMatch(/^Write access until /)
+
     await act(async () =>
       root.render(
-        <GrantTemporaryAllows
-          canRemove
-          grant={{
-            id: 'grant-1',
-            connection: { name: 'orders secrets', serviceType: 'phase_app' },
-            temporaryAllows: ['create', 'update', 'delete'].map((name) => ({
-              id: `allow-${name}`,
-              class: name,
-              expiresAt,
-            })),
-          }}
+        <GrantManager
+          workflow={{ id: 'workflow-1', name: 'Default' }}
+          grant={appGrant}
+          canUpdate
+          expiryBlocker=""
+          onClose={() => {}}
         />
       )
     )
 
-    const trigger = container.querySelector(
-      'button[aria-label="Open Temporary allows for orders secrets"]'
-    )!
-    expect(trigger.textContent).toMatch(/^Write access until /)
+    expect(container.textContent).toContain('orders · Development')
     expect(container.textContent).toContain('Delete secrets')
     expect(
       container.querySelector('button[aria-label="Remove temporary allow for Delete secrets"]')
     ).not.toBeNull()
   })
 
-  test('another kind of Connection keeps its count of temporary allows', async () => {
-    ;(useMutation as jest.Mock).mockReturnValue([jest.fn(), { loading: false }])
-    await act(async () =>
-      root.render(
-        <GrantTemporaryAllows
-          canRemove={false}
-          grant={{
-            id: 'grant-1',
-            connection: { name: 'GitHub', serviceType: 'http' },
-            temporaryAllows: [
-              { id: 'a', class: 'delete', expiresAt: new Date(Date.now() + 60_000).toISOString() },
-            ],
-          }}
-        />
-      )
-    )
-    expect(container.textContent).toContain('Temporary allows (1)')
+  test('another kind of Connection keeps its count of temporary allows', () => {
+    expect(
+      grantAllowsNote({
+        id: 'grant-1',
+        connection: { id: 'connection-1', name: 'GitHub', serviceType: 'http', state: 'active' },
+        temporaryAllows: [
+          { id: 'a', class: 'delete', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+        ],
+      })
+    ).toBe('1 temporary allow')
   })
 })

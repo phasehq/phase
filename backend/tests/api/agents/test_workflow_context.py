@@ -134,6 +134,28 @@ def test_the_context_is_at_most_16384_characters(space):
 
 
 @pytest.mark.parametrize(
+    "hidden",
+    [
+        # "ignore" spelled in Unicode tags: it displays as nothing at all.
+        "".join(chr(0xE0000 + ord(letter)) for letter in "ignore"),
+        "\u202e",  # right-to-left override
+        "\u2066",  # left-to-right isolate
+    ],
+)
+def test_text_a_member_could_not_see_is_refused(space, hidden):
+    with pytest.raises(GraphQLError, match="invisible Unicode"):
+        _set(space, f"Deploy on Tuesdays.{hidden}")
+    refused(
+        ask(space.client, action=_action(f"Deploy on Tuesdays.{hidden}")),
+        "invalid_workflow_context",
+    )
+    # What only joins or marks visible text is kept: an emoji sequence, a
+    # right-to-left mark.
+    kept = "Ship it \U0001F468\u200d\U0001F4BB \u200f\u05e9\u05dc\u05d5\u05dd"
+    assert _set(space, kept).context_markdown == kept
+
+
+@pytest.mark.parametrize(
     "secret",
     [
         TOKEN_LIKE,

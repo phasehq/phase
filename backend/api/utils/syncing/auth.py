@@ -4,7 +4,13 @@ from django.apps import apps
 
 
 def store_oauth_token(
-    provider_id, credential_name, access_token, host_url, api_url, org_id
+    provider_id,
+    credential_name,
+    access_token,
+    host_url,
+    api_url,
+    org_id,
+    purpose="integration",
 ):
     Organisation = apps.get_model("api", "Organisation")
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
@@ -30,6 +36,7 @@ def store_oauth_token(
         name=credential_name,
         provider=provider_id,
         credentials=credentials,
+        purpose=purpose,
     )
 
     return credential

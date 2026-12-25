@@ -438,6 +438,18 @@ def test_a_member_changes_or_removes_the_expiry_of_a_grant(space):
         _grant_mutation(space, expires_at="tomorrow")
 
 
+def test_a_member_grant_with_an_end_lasts_at_most_thirty_days(space):
+    month = timezone.now() + timedelta(days=30)
+
+    assert _grant_mutation(space, expires_at=month.isoformat()).expires_at == month
+    with pytest.raises(GraphQLError, match="at most 30 days"):
+        _grant_mutation(space, expires_at=(month + HOUR).isoformat())
+    space.grant.refresh_from_db()
+    assert space.grant.expires_at == month
+    # Longer than that is until revoked.
+    assert _grant_mutation(space, expires_at=None).expires_at is None
+
+
 def test_revoking_an_expired_grant_finds_nothing(space):
     _expire(space.grant)
 
@@ -465,6 +477,24 @@ def test_a_request_that_ends_in_access_asks_for_the_default_duration(space):
     assert review.duration_seconds == 3600
 
 
+def test_a_request_waits_a_day_for_an_answer(space):
+    started = timezone.now()
+    with_action = filed(ask(space.client, action=_create_action()))
+    packaged = filed(
+        ask(
+            space.client,
+            kind="setup",
+            serviceType="aws",
+            credentialProvider="aws",
+            credentialName="AWS deploy",
+            markdown="Connect AWS.",
+        )
+    )
+
+    for agent_request in (with_action, packaged):
+        assert _about(agent_request.expires_at, started + timedelta(hours=24))
+
+
 def test_a_request_names_its_own_duration_within_the_bounds(space):
     assert filed(
         ask(space.client, durationSeconds=300, action=_create_action())
@@ -472,16 +502,16 @@ def test_a_request_names_its_own_duration_within_the_bounds(space):
     assert filed(
         ask(
             space.client,
-            durationSeconds=86400,
+            durationSeconds=2592000,
             action=_create_action("Third API", "api.third.example"),
         )
-    ).duration_seconds == 86400
+    ).duration_seconds == 2592000
 
     too_long = refused(
-        ask(space.client, durationSeconds=86401, action=_create_action("Fourth", "api.4.example")),
+        ask(space.client, durationSeconds=2592001, action=_create_action("Fourth", "api.4.example")),
         "invalid_duration",
     )
-    assert "at most 86400" in too_long["message"]
+    assert "at most 2592000 (30 days)" in too_long["message"]
     too_short = refused(
         ask(space.client, durationSeconds=299, action=_create_action("Fifth", "api.5.example")),
         "invalid_duration",
@@ -506,7 +536,7 @@ def test_a_request_names_its_own_duration_within_the_bounds(space):
     )
 
 
-def test_the_organisation_settings_set_the_default_and_the_maximum(space):
+def test_the_organisation_settings_set_the_default_and_not_the_maximum(space):
     AgentOrganisationSettings.objects.create(
         organisation=space.organisation,
         max_request_duration_seconds=7200,
@@ -514,11 +544,10 @@ def test_the_organisation_settings_set_the_default_and_the_maximum(space):
     )
 
     assert filed(ask(space.client, action=_create_action())).duration_seconds == 900
-    error = refused(
-        ask(space.client, durationSeconds=7201, action=_create_action("Other", "api.o.example")),
-        "invalid_duration",
-    )
-    assert "7200" in error["message"]
+    # The maximum is the platform's, whatever an organisation has stored.
+    assert filed(
+        ask(space.client, durationSeconds=7201, action=_create_action("Other", "api.o.example"))
+    ).duration_seconds == 7201
 
 
 def test_a_duration_is_refused_on_a_request_that_does_not_end_in_access(space):
@@ -579,17 +608,25 @@ def test_the_requested_duration_is_granted_unless_the_approver_changes_it(space)
     assert parse_datetime(second["grantExpiresAt"]) == granted.expires_at
 
 
-def test_the_approver_may_grant_any_length_or_until_revoked(space):
+def test_the_approver_may_grant_up_to_the_maximum_or_until_revoked(space):
     longer = filed(ask(space.client, action=_create_action()))
     forever = filed(ask(space.client, action=_create_action("Third API", "api.third.example")))
     started = timezone.now()
 
-    # The organisation maximum limits only what an Agent may ask for.
+    with pytest.raises(GraphQLError, match="between 1 and 2592000"):
+        approve(
+            space,
+            longer,
+            inputs=_key_inputs(bearer_definition(host="api.second.example")),
+            duration_seconds=30 * 86400 + 1,
+        )
+    longer.refresh_from_db()
+    assert longer.status == AgentRequest.PENDING
     long_result = approve(
         space,
         longer,
         inputs=_key_inputs(bearer_definition(host="api.second.example")),
-        duration_seconds=90 * 86400,
+        duration_seconds=30 * 86400,
     )
     forever_result = approve(
         space,
@@ -598,8 +635,8 @@ def test_the_approver_may_grant_any_length_or_until_revoked(space):
         until_revoked=True,
     )
 
-    assert _about(long_result.request.grant.expires_at, started + timedelta(days=90))
-    assert long_result.request.applied_action["access"]["grantedDurationSeconds"] == 90 * 86400
+    assert _about(long_result.request.grant.expires_at, started + timedelta(days=30))
+    assert long_result.request.applied_action["access"]["grantedDurationSeconds"] == 30 * 86400
     assert forever_result.request.grant.expires_at is None
     assert forever_result.request.applied_action["access"] == {
         "requestedDurationSeconds": 3600,
@@ -915,7 +952,6 @@ def test_a_renewal_can_be_asked_for_again_once_the_earlier_one_was_approved(spac
 _SETTINGS_QUERY = """
 query Settings($organisationId: ID!) {
   agentSettings(organisationId: $organisationId) {
-    maxRequestDurationSeconds
     defaultRequestDurationSeconds
     minDurationSeconds
     maxDurationSeconds
@@ -931,7 +967,6 @@ def test_the_settings_have_defaults_until_some_are_stored(space):
 
     assert result.errors is None, result.errors
     assert result.data["agentSettings"] == {
-        "maxRequestDurationSeconds": 86400,
         "defaultRequestDurationSeconds": 3600,
         "minDurationSeconds": 300,
         "maxDurationSeconds": 2592000,
@@ -946,8 +981,8 @@ def test_the_settings_have_defaults_until_some_are_stored(space):
     )
 
     stored = graphql(space, _SETTINGS_QUERY, organisationId=str(space.organisation.id))
-    assert stored.data["agentSettings"]["maxRequestDurationSeconds"] == 7200
     assert stored.data["agentSettings"]["defaultRequestDurationSeconds"] == 600
+    assert stored.data["agentSettings"]["maxDurationSeconds"] == 2592000
 
 
 def test_reading_the_settings_takes_the_permission_to_read_requests(space):

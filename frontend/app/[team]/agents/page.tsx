@@ -39,6 +39,10 @@ export default function AgentsOverviewPage(props: { params: Promise<{ team: stri
   const canCreateAgent =
     !!organisation && userHasOrganisationAgentPermission(organisation, 'create')
   const canCreateTokens = !!permissions && userHasPermission(permissions, 'AgentTokens', 'create')
+  const canUpdateWorkflows =
+    !!permissions && userHasPermission(permissions, 'AgentWorkflows', 'update')
+  const canReadCredentials =
+    !!permissions && userHasPermission(permissions, 'IntegrationCredentials', 'read')
 
   const agentsQuery = useQuery(GetAgents, {
     variables: { organisationId: organisation?.id },
@@ -113,6 +117,9 @@ export default function AgentsOverviewPage(props: { params: Promise<{ team: stri
     canCreateAgent,
     canReadConnections,
     canCreateConnection,
+    // A grant names its Connection, so managing one from here takes reading Connections.
+    canManageGrants: canUpdateWorkflows && canReadConnections,
+    canReadCredentials,
   }
 
   const graphEmpty = model.agents.length === 0 && model.connections.length === 0
