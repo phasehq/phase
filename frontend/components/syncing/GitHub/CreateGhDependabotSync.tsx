@@ -27,7 +27,7 @@ import { toast } from 'react-toastify'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { SiGithub } from 'react-icons/si'
-import { Input } from '@/components/common/Input'
+import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
 export const CreateGhDependabotSync = (props: { appId: string; closeModal: () => void }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -219,7 +219,7 @@ export const CreateGhDependabotSync = (props: { appId: string; closeModal: () =>
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          {env.name}
+                          <span>{env.name}</span>
                         </div>
                       )}
                     </RadioGroup.Option>
@@ -227,7 +227,7 @@ export const CreateGhDependabotSync = (props: { appId: string; closeModal: () =>
                 </div>
               </RadioGroup>
 
-              <Input value={path} setValue={setPath} label="Path" />
+              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
             </div>
 
             <div className="flex justify-between items-center gap-4 py-4">
@@ -493,7 +493,7 @@ export const CreateGhDependabotSync = (props: { appId: string; closeModal: () =>
                                     ) : (
                                       <FaCircle />
                                     )}
-                                    {option.label}
+                                    <span>{option.label}</span>
                                   </div>
                                 )}
                               </RadioGroup.Option>

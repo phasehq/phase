@@ -4,16 +4,19 @@ import { Alert } from '@/components/common/Alert'
 import { Button } from '@/components/common/Button'
 import { ReferenceValidationError } from '@/utils/secretReferences'
 import { SecretReferenceHighlight } from '@/components/secrets/SecretReferenceHighlight'
+import { plural } from '@/utils/copy'
 
 interface BrokenReferencesDialogProps {
   warnings: ReferenceValidationError[]
   onSaveAnyway: () => void
+  /** Closed, whichever way, "Deploy anyway" included */
+  onClose?: () => void
 }
 
 export const BrokenReferencesDialog = forwardRef<
   { openModal: () => void; closeModal: () => void },
   BrokenReferencesDialogProps
->(({ warnings, onSaveAnyway }, ref) => {
+>(({ warnings, onSaveAnyway, onClose }, ref) => {
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
 
   useImperativeHandle(ref, () => ({
@@ -22,11 +25,10 @@ export const BrokenReferencesDialog = forwardRef<
   }))
 
   return (
-    <GenericDialog title="Broken Secret References" ref={dialogRef} size="md">
+    <GenericDialog title="Broken Secret References" ref={dialogRef} size="md" onClose={onClose}>
       <div className="pt-4 space-y-4">
         <Alert variant="warning" icon size="sm">
-          {warnings.length} broken reference{warnings.length !== 1 ? 's' : ''} found. These
-          references may not resolve correctly at runtime.
+          {`${plural(warnings.length, 'broken reference')} found. These references may not resolve correctly at runtime.`}
         </Alert>
         <ul className="max-h-60 overflow-y-auto space-y-1.5">
           {warnings.map((err, i) => (

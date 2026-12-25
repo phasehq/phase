@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { FaKey, FaLock, FaCog } from 'react-icons/fa'
 import { useRef, useEffect, useState, useCallback } from 'react'
 
-const SECRET_TYPES = [
+export const SECRET_TYPES = [
   { value: ApiSecretTypeChoices.Config, label: 'Config', icon: FaCog },
   { value: ApiSecretTypeChoices.Secret, label: 'Secret', icon: FaKey },
   { value: ApiSecretTypeChoices.Sealed, label: 'Sealed', icon: FaLock },
@@ -13,57 +13,85 @@ export const TypeSelector = ({
   currentType,
   onChange,
   disabled,
+  condensed,
+  labelled,
 }: {
   currentType: ApiSecretTypeChoices
   onChange: (type: ApiSecretTypeChoices) => void
   disabled?: boolean
+  /** Segments as tall as a menu item, icon-only unless labelled (e.g. in a value's menu) */
+  condensed?: boolean
+  /** Labels at every width, the segments sharing the width (e.g. in a menu) */
+  labelled?: boolean
 }) => {
   const isLocked = currentType === ApiSecretTypeChoices.Sealed && disabled
   const containerRef = useRef<HTMLDivElement>(null)
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([])
 
-  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null)
+  const [indicator, setIndicator] = useState<{
+    left: number
+    width: number
+    slide: boolean
+  } | null>(null)
 
-  const updateIndicator = useCallback(() => {
+  // The active segment's place; none while hidden (a closed menu), which would measure 0
+  const measure = useCallback(() => {
     const activeIndex = SECRET_TYPES.findIndex((t) => t.value === currentType)
     const btn = buttonRefs.current[activeIndex]
     const container = containerRef.current
-    if (btn && container) {
-      const containerRect = container.getBoundingClientRect()
-      const btnRect = btn.getBoundingClientRect()
-      setIndicator({
-        left: btnRect.left - containerRect.left,
-        width: btnRect.width,
-      })
-    }
+    if (!btn || !container) return null
+    const containerRect = container.getBoundingClientRect()
+    if (containerRect.width === 0) return null
+    const btnRect = btn.getBoundingClientRect()
+    return { left: btnRect.left - containerRect.left, width: btnRect.width }
   }, [currentType])
 
-  // Recompute on type change and whenever the control resizes — e.g. the labels
-  // collapse to icons at the 2xl breakpoint — so the active-pill stays aligned.
+  // A type picked in view slides the pill over
   useEffect(() => {
-    updateIndicator()
+    const place = measure()
+    if (place) setIndicator({ ...place, slide: true })
+  }, [measure])
+
+  // Shown again or resized (the labels collapse to icons below 2xl): the pill is put in place, not
+  // slid there. A place already held keeps its slide
+  useEffect(() => {
     const container = containerRef.current
     if (!container || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateIndicator)
+    const observer = new ResizeObserver(() => {
+      const place = measure()
+      if (!place) return
+      setIndicator((current) =>
+        current && current.left === place.left && current.width === place.width
+          ? current
+          : { ...place, slide: false }
+      )
+    })
     observer.observe(container)
     return () => observer.disconnect()
-  }, [updateIndicator])
+  }, [measure])
 
   const activeBgColor =
     currentType === ApiSecretTypeChoices.Sealed
       ? 'bg-red-500/20'
       : currentType === ApiSecretTypeChoices.Config
         ? 'bg-blue-500/20'
-        : 'bg-zinc-300 dark:bg-zinc-600'
+        : 'bg-zinc-100 dark:bg-zinc-600'
 
   return (
     <div
       ref={containerRef}
-      className="relative flex items-center gap-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 p-0.5 font-sans"
+      className={clsx(
+        'relative flex items-center gap-0.5 rounded-full bg-zinc-300/60 dark:bg-zinc-900/40 p-0.5 font-sans',
+        labelled && 'w-full'
+      )}
     >
       {indicator && (
         <div
-          className={clsx('absolute rounded-full transition-all duration-200 ease-in-out', activeBgColor)}
+          className={clsx(
+            'absolute rounded-full',
+            indicator.slide && 'transition-all duration-200 ease-in-out',
+            activeBgColor
+          )}
           style={{
             left: indicator.left,
             width: indicator.width,
@@ -89,7 +117,9 @@ export const TypeSelector = ({
                 : `Change secret type to ${label}`
             }
             className={clsx(
-              'relative z-[1] flex items-center gap-1 px-2 py-1 2xl:py-1.5 rounded-full text-2xs font-medium transition-colors duration-200',
+              'relative z-[1] flex items-center gap-1 rounded-full text-2xs font-medium transition-colors duration-200',
+              labelled && 'flex-1 justify-center',
+              condensed ? 'px-1.5' : 'px-2 py-1 2xl:py-1.5',
               isActive
                 ? value === ApiSecretTypeChoices.Sealed
                   ? 'text-red-600 dark:text-red-400'
@@ -100,8 +130,10 @@ export const TypeSelector = ({
               isDisabled && 'opacity-50 cursor-not-allowed'
             )}
           >
-            <Icon className="text-3xs" />
-            <span className="hidden 2xl:block">{label}</span>
+            <Icon className={condensed ? 'text-2xs' : 'text-3xs'} />
+            {(labelled || !condensed) && (
+              <span className={labelled ? undefined : 'hidden 2xl:block'}>{label}</span>
+            )}
           </button>
         )
       })}

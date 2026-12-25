@@ -7,9 +7,12 @@ import {
   selectFirstOccurrences,
   selectLastOccurrences,
   resolveEnvEntries,
+  readEnvFile,
   toggleBooleanKeepingCase,
   getSecretPermalink,
   sortSecrets,
+  sortAppSecrets,
+  SortOption,
   duplicateKeysExist,
   getDuplicateSecretKeys,
   sortEnvs,
@@ -28,8 +31,8 @@ import {
   hasRegularOnlyFacet,
   EMPTY_SECRET_FILTER,
   SecretFilter,
-  buildKeyPositionIndex,
-  getDuplicateKeyNumber,
+  FOLDER_NAME_REGEX,
+  isValidFolderName,
 } from '@/utils/secrets'
 import {
   ApiSecretTypeChoices,
@@ -345,7 +348,7 @@ describe('getSecretPermalink', () => {
     } as SecretType
 
     expect(getSecretPermalink(secret, 'my-org')).toBe(
-      '/my-org/apps/app-1/environments/env-1/backend?secret=secret-1'
+      '/my-org/apps/app-1/backend?envs=env-1&secret=secret-1'
     )
   })
 
@@ -360,7 +363,7 @@ describe('getSecretPermalink', () => {
     } as SecretType
 
     expect(getSecretPermalink(secret, 'org')).toBe(
-      '/org/apps/app-2/environments/env-2/?secret=secret-2'
+      '/org/apps/app-2?envs=env-2&secret=secret-2'
     )
   })
 })
@@ -429,6 +432,61 @@ describe('sortSecrets', () => {
     const sorted = sortSecrets(secrets, 'key' as any)
     // Just verify it returns same length — the actual sort is tested above
     expect(sorted).toHaveLength(secrets.length)
+  })
+})
+
+describe('sortAppSecrets', () => {
+  const dev = { id: 'dev' } as EnvironmentType
+  const prod = { id: 'prod' } as EnvironmentType
+  /** A key's row with its value in each env; null where the env has none */
+  const row = (
+    key: string,
+    inDev: Partial<SecretType> | null,
+    inProd: Partial<SecretType> | null
+  ): AppSecret => ({
+    id: key,
+    key,
+    envs: [
+      { env: dev, secret: inDev && ({ id: `dev-${key}`, key, ...inDev } as SecretType) },
+      { env: prod, secret: inProd && ({ id: `prod-${key}`, key, ...inProd } as SecretType) },
+    ],
+  })
+
+  // API is in both envs, and was made in dev first. WEB is in prod alone, DB in dev alone
+  const rows = [
+    row(
+      'API',
+      { value: 'x', createdAt: '2024-01-01', updatedAt: '2024-03-01' },
+      { value: 'b', createdAt: '2024-02-10', updatedAt: '2024-02-10' }
+    ),
+    row('WEB', null, { value: 'a', createdAt: '2024-02-01', updatedAt: '2024-02-01' }),
+    row('DB', { value: 'y', createdAt: '2024-03-01', updatedAt: '2024-03-02' }, null),
+  ]
+  const keys = (sorted: AppSecret[]) => sorted.map((s) => s.key)
+  const only = (envId: string) => new Set([envId])
+
+  test('dates read every env: the earliest created, the latest updated', () => {
+    expect(keys(sortAppSecrets(rows, 'created'))).toEqual(['API', 'WEB', 'DB'])
+    expect(keys(sortAppSecrets(rows, '-created'))).toEqual(['DB', 'WEB', 'API'])
+    expect(keys(sortAppSecrets(rows, 'updated'))).toEqual(['WEB', 'API', 'DB'])
+    expect(keys(sortAppSecrets(rows, '-updated'))).toEqual(['DB', 'API', 'WEB'])
+  })
+
+  test('a key keeps its place whichever envs are shown', () => {
+    const uniform: SortOption[] = ['key', '-key', 'created', '-created', 'updated', '-updated']
+    for (const sort of uniform) {
+      const all = keys(sortAppSecrets(rows, sort))
+      expect(keys(sortAppSecrets(rows, sort, only('dev')))).toEqual(all)
+      expect(keys(sortAppSecrets(rows, sort, only('prod')))).toEqual(all)
+    }
+  })
+
+  test('a value sort reads the values shown', () => {
+    // A key with no value in the shown env sorts as empty
+    expect(keys(sortAppSecrets(rows, 'value', only('prod')))).toEqual(['DB', 'WEB', 'API'])
+    expect(keys(sortAppSecrets(rows, 'value', only('dev')))).toEqual(['WEB', 'API', 'DB'])
+    // With every env shown, each key's first value
+    expect(keys(sortAppSecrets(rows, 'value'))).toEqual(['WEB', 'API', 'DB'])
   })
 })
 
@@ -632,6 +690,26 @@ describe('dotenv duplicate resolution', () => {
       path: '/test',
       environment: mockEnv,
     })
+  })
+})
+
+describe('readEnvFile', () => {
+  const file = (name: string, text: string) => new File([text], name)
+
+  test.each(['.env', '.env.local', 'staging.env'])('reads %s', async (name) => {
+    await expect(readEnvFile(file(name, 'A=1\n'))).resolves.toBe('A=1\n')
+  })
+
+  test('turns away a file that is not a .env', async () => {
+    await expect(readEnvFile(file('notes.txt', 'A=1'))).rejects.toThrow('Invalid file type')
+  })
+
+  test('turns away a file over 100KB', async () => {
+    await expect(readEnvFile(file('.env', 'A'.repeat(100 * 1024 + 1)))).rejects.toThrow('100KB')
+  })
+
+  test('turns away an empty file', async () => {
+    await expect(readEnvFile(file('.env', ' \n'))).rejects.toThrow('empty')
   })
 })
 
@@ -1094,3 +1172,26 @@ describe('collectSecretTags', () => {
     expect(collectSecretTags(secrets).map((t) => t.name)).toEqual(['alpha', 'zeta'])
   })
 })
+
+describe('isValidFolderName & FOLDER_NAME_REGEX', () => {
+  test('allows alphanumeric folder names', () => {
+    expect(isValidFolderName('backend')).toBe(true)
+    expect(isValidFolderName('v2')).toBe(true)
+    expect(isValidFolderName('123')).toBe(true)
+    expect(isValidFolderName('')).toBe(true)
+  })
+
+  test('allows kebab-case and snake_case folder names', () => {
+    expect(isValidFolderName('user-service')).toBe(true)
+    expect(isValidFolderName('api_gateway')).toBe(true)
+    expect(isValidFolderName('auth-v2_prod')).toBe(true)
+  })
+
+  test('rejects spaces, slashes, and special symbols', () => {
+    expect(isValidFolderName('user service')).toBe(false)
+    expect(isValidFolderName('user/service')).toBe(false)
+    expect(isValidFolderName('user@service')).toBe(false)
+    expect(isValidFolderName('app.config')).toBe(false)
+  })
+})
+

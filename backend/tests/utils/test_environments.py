@@ -2,6 +2,9 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch, PropertyMock
 
+from nacl.bindings import crypto_kx_seed_keypair
+
+from api.utils.resource_deletion import NAME_IN_USE, NAME_PENDING_DELETION
 from api.utils.environments import (
     _ed25519_pk_to_curve25519,
     _generate_env_salt,
@@ -110,18 +113,13 @@ def test_wrap_for_server(mock_keypair, mock_wrap):
 
 @patch("api.utils.environments._wrap_env_secrets_for_key")
 @patch("api.utils.environments._ed25519_pk_to_curve25519")
-@patch("api.utils.environments.decrypt_asymmetric")
 @patch("api.utils.environments.get_server_keypair")
-def test_wrap_for_service_account_ssk_enabled(
-    mock_keypair, mock_decrypt, mock_to_curve, mock_wrap
-):
-    mock_keypair.return_value = (b"\x01" * 32, b"\x02" * 32)
-    keyring = {"publicKey": "sa_ed25519_pub", "privateKey": "sa_ed25519_priv"}
-    mock_decrypt.return_value = json.dumps(keyring)
+def test_wrap_for_service_account_ssk_enabled(mock_keypair, mock_to_curve, mock_wrap):
     mock_to_curve.return_value = "sa_curve25519_pub"
     mock_wrap.return_value = ("sa_w_seed", "sa_w_salt")
 
     sa = MagicMock()
+    sa.identity_key = "sa_ed25519_pub"
     sa.server_wrapped_keyring = "encrypted_keyring"
 
     result = _wrap_for_service_account("seed", "salt", sa)
@@ -129,6 +127,48 @@ def test_wrap_for_service_account_ssk_enabled(
     assert result == ("sa_w_seed", "sa_w_salt")
     mock_to_curve.assert_called_once_with("sa_ed25519_pub")
     mock_wrap.assert_called_once_with("seed", "salt", "sa_curve25519_pub")
+    mock_keypair.assert_not_called()
+
+
+@pytest.mark.parametrize("blob", ["foreign-keyring", "ph:v1:zz:zz"])
+@patch("api.utils.environments.get_server_keypair")
+def test_wrap_for_service_account_binds_to_identity_key_not_blob(
+    mock_keypair, blob
+):
+    # A planted or corrupt server_wrapped_keyring must not steer env keys
+    # anywhere but the SA's own identity key
+    from nacl.bindings import crypto_sign_keypair
+
+    from api.utils.crypto import decrypt_asymmetric, ed25519_to_kx, encrypt_asymmetric
+
+    own_pub, own_priv = crypto_sign_keypair()
+    foreign_pub, foreign_priv = crypto_sign_keypair()
+    server_pk, server_sk = crypto_kx_seed_keypair(b"\x01" * 32)
+    mock_keypair.return_value = (server_pk, server_sk)
+    if blob == "foreign-keyring":
+        blob = encrypt_asymmetric(
+            json.dumps(
+                {"publicKey": foreign_pub.hex(), "privateKey": foreign_priv.hex()}
+            ),
+            server_pk.hex(),
+        )
+
+    sa = MagicMock()
+    sa.identity_key = own_pub.hex()
+    sa.server_wrapped_keyring = blob
+
+    wrapped_seed, wrapped_salt = _wrap_for_service_account("seed", "salt", sa)
+
+    own_kx_pub, own_kx_priv = ed25519_to_kx(own_pub.hex(), own_priv.hex())
+    assert decrypt_asymmetric(wrapped_seed, own_kx_priv, own_kx_pub) == "seed"
+    assert decrypt_asymmetric(wrapped_salt, own_kx_priv, own_kx_pub) == "salt"
+
+    foreign_kx_pub, foreign_kx_priv = ed25519_to_kx(
+        foreign_pub.hex(), foreign_priv.hex()
+    )
+    with pytest.raises(Exception):
+        decrypt_asymmetric(wrapped_seed, foreign_kx_priv, foreign_kx_pub)
+    mock_keypair.assert_not_called()
 
 
 def test_wrap_for_service_account_ssk_not_enabled():
@@ -204,6 +244,13 @@ def test_get_ssk_service_accounts_for_app():
 
 
 class TestCreateEnvironment:
+    @pytest.fixture(autouse=True)
+    def name_is_free(self):
+        with patch(
+            "api.utils.environments.environment_name_conflict", return_value=None
+        ) as conflict:
+            yield conflict
+
     @patch("api.utils.environments.transaction")
     @patch("api.utils.environments.ServerEnvironmentKey")
     @patch("api.utils.environments.EnvironmentKey")
@@ -261,8 +308,7 @@ class TestCreateEnvironment:
         app.organisation = MagicMock()
 
         mock_env_instance = MagicMock()
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": 2
         }
         mock_env_model.objects.create.return_value = mock_env_instance
@@ -300,13 +346,26 @@ class TestCreateEnvironment:
         with pytest.raises(ValueError, match="invalid"):
             create_environment(app, "has space!")
 
+    @pytest.mark.parametrize(
+        "conflict, message",
+        [
+            (NAME_IN_USE, "already exists"),
+            # The name stays reserved, so restoring that environment can't collide.
+            (NAME_PENDING_DELETION, "scheduled for deletion"),
+        ],
+    )
     @patch("api.utils.environments.Environment")
-    def test_rejects_duplicate_name(self, mock_env_model):
-        mock_env_model.objects.filter.return_value.exists.return_value = True
+    def test_rejects_duplicate_name(
+        self, mock_env_model, name_is_free, conflict, message
+    ):
+        name_is_free.return_value = conflict
 
         app = MagicMock()
-        with pytest.raises(ValueError, match="already exists"):
+        with pytest.raises(ValueError, match=message):
             create_environment(app, "staging")
+
+        name_is_free.assert_called_once_with(app, "staging")
+        mock_env_model.objects.create.assert_not_called()
 
     @patch("api.utils.environments.Environment")
     @patch("api.utils.environments.get_global_access_members")
@@ -328,8 +387,7 @@ class TestCreateEnvironment:
         mock_keypair.return_value = ("pub", "priv")
         mock_wrap_server.return_value = ("ws", "wsa", "pk")
         mock_get_members.return_value = []
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": None
         }
 
@@ -384,8 +442,7 @@ class TestCreateEnvironment:
         mock_wrap_sa.return_value = ("sa_ws", "sa_wsa")
 
         mock_env_instance = MagicMock()
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": None
         }
         mock_env_model.objects.create.return_value = mock_env_instance
@@ -449,8 +506,7 @@ class TestCreateEnvironment:
         ]
 
         mock_env_instance = MagicMock()
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": None
         }
         mock_env_model.objects.create.return_value = mock_env_instance
@@ -505,8 +561,7 @@ class TestCreateEnvironment:
         mock_wrap_user.return_value = ("owner_ws", "owner_wsa")
 
         mock_env_instance = MagicMock()
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": None
         }
         mock_env_model.objects.create.return_value = mock_env_instance
@@ -572,8 +627,7 @@ class TestCreateEnvironment:
         mock_wrap_key.return_value = ("sa_ws", "sa_wsa")
 
         mock_env_instance = MagicMock()
-        mock_env_model.objects.filter.return_value.exists.return_value = False
-        mock_env_model.objects.filter.return_value.aggregate.return_value = {
+        mock_env_model.all_objects.filter.return_value.aggregate.return_value = {
             "index__max": None
         }
         mock_env_model.objects.create.return_value = mock_env_instance
@@ -629,7 +683,6 @@ class TestCreateEnvironment:
         app = MagicMock()
 
         for env_type, expected_index in [("dev", 0), ("staging", 1), ("prod", 2)]:
-            mock_env_model.objects.filter.return_value.exists.return_value = False
             mock_env_model.objects.create.return_value = MagicMock()
 
             create_environment(app, f"env-{env_type}", env_type)

@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 from io import StringIO
 from urllib.parse import urlparse
 import fnmatch
@@ -10,11 +11,15 @@ from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
 
+from api.utils import safe_requests
 from api.utils.identity.common import (
     resolve_service_account,
     mint_service_account_token,
 )
+from api.utils.service_accounts import INVALID_SA_KEYRING
 from api.throttling import PlanBasedRateThrottle
+
+logger = logging.getLogger(__name__)
 
 
 def get_normalized_host(uri):
@@ -54,6 +59,8 @@ def aws_iam_auth(request):
         headers_json = base64.b64decode(aws_iam["httpRequestHeaders"]).decode("utf-8")
         body = base64.b64decode(aws_iam.get("httpRequestBody") or b"").decode("utf-8")
         headers = json.loads(headers_json)
+        if not isinstance(headers, dict):
+            raise ValueError("httpRequestHeaders must be an object")
     except Exception:
         return JsonResponse({"error": "Invalid awsIam request encoding"}, status=400)
 
@@ -103,12 +110,23 @@ def aws_iam_auth(request):
             identities[0],
         )
 
-    try:
-        max_skew = int(identity.config.get("signatureTtlSeconds", 60))
-    except Exception:
-        max_skew = 60
-    now = timezone.now()
-    if abs((now - dt).total_seconds()) > max_skew:
+    # Others with the same endpoint may be the one trusting the ARN AWS returns
+    candidates = [
+        candidate
+        for candidate in identities
+        if candidate.config.get("stsEndpoint") == identity.config.get("stsEndpoint")
+    ]
+    age = abs((timezone.now() - dt).total_seconds())
+
+    def is_stale(candidate):
+        try:
+            return age > int(candidate.config.get("signatureTtlSeconds", 60))
+        except Exception:
+            return age > 60
+
+    candidates.sort(key=is_stale)
+    identity = candidates[0]
+    if is_stale(identity):
         return JsonResponse({"error": "Signature expired"}, status=401)
 
     # Enforce that the signed request targets the identity's configured STS endpoint
@@ -121,9 +139,14 @@ def aws_iam_auth(request):
         validate_url_is_safe(configured)
 
         cfg_host = get_normalized_host(configured)
-        header_host = (headers.get("Host") or headers.get("host") or "").lower()
+        # Header names are case-insensitive: check Host however it is spelled
+        header_hosts = [
+            str(value).lower()
+            for name, value in headers.items()
+            if name.lower() == "host"
+        ]
 
-        if req_host != cfg_host or (header_host and header_host != cfg_host):
+        if req_host != cfg_host or any(host != cfg_host for host in header_hosts):
             return JsonResponse(
                 {
                     "error": "STS endpoint mismatch. Please sign the request for the configured STS endpoint.",
@@ -137,8 +160,14 @@ def aws_iam_auth(request):
 
     # Forward the signed request to AWS STS
     try:
-        resp = requests.request(
-            method, configured, headers=headers, data=body, timeout=10
+        # STS never redirects; following one would bypass the endpoint check above
+        resp = safe_requests.request(
+            method,
+            configured,
+            headers=headers,
+            data=body,
+            timeout=10,
+            allow_redirects=False,
         )
     except requests.exceptions.Timeout:
         return JsonResponse({"error": "AWS STS request timed out"}, status=504)
@@ -170,14 +199,6 @@ def aws_iam_auth(request):
     if arn is None:
         return JsonResponse({"error": "Unable to parse AWS identity"}, status=500)
 
-    # Trust check
-    trusted = identity.get_trusted_list()
-    if any(p == "*" for p in trusted):
-        return JsonResponse(
-            {"error": "Invalid trusted principal pattern '*' is not allowed"},
-            status=400,
-        )
-
     def arn_matches_patterns(value: str, patterns: list[str]) -> bool:
         for pattern in patterns:
             if not pattern or pattern == "*":
@@ -185,6 +206,22 @@ def aws_iam_auth(request):
             if fnmatch.fnmatch(value, pattern):
                 return True
         return False
+
+    for candidate in candidates:
+        trusted = candidate.get_trusted_list()
+        if "*" not in trusted and arn_matches_patterns(arn, trusted):
+            identity = candidate
+            break
+    if is_stale(identity):
+        return JsonResponse({"error": "Signature expired"}, status=401)
+
+    # Trust check
+    trusted = identity.get_trusted_list()
+    if any(p == "*" for p in trusted):
+        return JsonResponse(
+            {"error": "Invalid trusted principal pattern '*' is not allowed"},
+            status=400,
+        )
 
     if not arn_matches_patterns(arn, trusted):
         return JsonResponse({"error": "Untrusted principal"}, status=403)
@@ -215,6 +252,11 @@ def aws_iam_auth(request):
             requested_ttl,
             token_name_fallback="aws-iam",
         )
+    except ValueError as e:
+        logger.warning(
+            "Refused token for service account %s: %s", service_account.id, e
+        )
+        return JsonResponse({"error": INVALID_SA_KEYRING}, status=403)
     except Exception:
         return JsonResponse({"error": "Failed to mint token"}, status=500)
 

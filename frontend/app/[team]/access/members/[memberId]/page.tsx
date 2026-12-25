@@ -39,6 +39,7 @@ import CopyButton from '@/components/common/CopyButton'
 import { AddAppToMemberButton } from '../_components/AddAppToMemberButton'
 import { IPChip } from '../../network/_components/IPChip'
 import { UpdateAccountNetworkPolicies } from '@/components/access/UpdateAccountNetworkPolicies'
+import { plural } from '@/utils/copy'
 
 export default function MemberDetail(props: {
   params: Promise<{ team: string; memberId: string }>
@@ -187,10 +188,10 @@ export default function MemberDetail(props: {
         <div>
           <div className="flex items-center gap-3">
             <Avatar member={member} size="xl" />
-            <div className="flex flex-col gap-0.5">
+            <div className="flex min-w-0 flex-col gap-0.5">
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-medium">
-                  {member.fullName || 'User'} {member.self && ' (You)'}
+                  {`${member.fullName || 'User'}${member.self ? ' (You)' : ''}`}
                 </h3>
                 {member.scimManaged && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium bg-blue-500/10 text-blue-500 ring-1 ring-inset ring-blue-500/20">
@@ -198,7 +199,7 @@ export default function MemberDetail(props: {
                   </span>
                 )}
               </div>
-              <span className="text-neutral-500 text-xs">{member.email}</span>
+              <span className="text-neutral-500 text-xs break-all">{member.email}</span>
               {!member.identityKey && (
                 <span className="text-amber-500 text-xs flex items-center gap-1">
                   <FaExclamationTriangle /> Key ceremony pending — user has not logged in yet
@@ -279,10 +280,9 @@ export default function MemberDetail(props: {
                         </div>
                       )}
                       <div className="text-2xs text-neutral-500">
-                        {team.apps?.length || 0} app{team.apps?.length !== 1 ? 's' : ''}
-                        {team.apps && team.apps.length > 0 && (
-                          <> ({team.apps.map((a) => a!.name).join(', ')})</>
-                        )}
+                        {`${plural(team.apps?.length || 0, 'app')}${
+                          team.apps?.length ? ` (${team.apps.map((a) => a!.name).join(', ')})` : ''
+                        }`}
                       </div>
                     </div>
                     <Link
@@ -341,9 +341,12 @@ export default function MemberDetail(props: {
                     key={app?.id}
                     className="grid grid-cols-1 md:grid-cols-4 gap-4 items-center py-1.5 px-2 group"
                   >
-                    <div className="space-y-0.5">
+                    <div className="space-y-0.5 min-w-0">
                       <div className="flex items-center gap-2">
-                        <div className="font-medium text-sm text-zinc-900 dark:text-zinc-100">
+                        <div
+                          title={app?.name}
+                          className="font-medium text-sm text-zinc-900 dark:text-zinc-100 truncate"
+                        >
                           {app?.name}
                         </div>
                         <SseLabel sseEnabled={Boolean(app?.sseEnabled)} />

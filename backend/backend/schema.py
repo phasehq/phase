@@ -6,9 +6,17 @@ from api.utils.syncing.gitlab.main import GitLabGroupType, GitLabProjectType
 from api.utils.syncing.railway.main import RailwayProjectType
 from api.utils.syncing.render.main import RenderEnvGroupType, RenderServiceType
 from api.utils.syncing.supabase.main import SupabaseProjectType
+from api.utils.syncing.coolify.main import CoolifyApplicationType
 from api.models import AuditEvent
 from api.utils.syncing.azure.key_vault import AzureKeyVaultSecretType
+from api.utils.syncing.gcp.secret_manager import GCPSecretType
 from api.utils.database import get_approximate_count
+from api.utils.secret_read_log import (
+    count_reads,
+    event_time,
+    newest_reads,
+    page_after,
+)
 from ee.integrations.secrets.dynamic.graphene.mutations import (
     DeleteDynamicSecretMutation,
     LeaseDynamicSecret,
@@ -96,13 +104,20 @@ from backend.graphene.mutations.service_accounts import (
     UpdateServiceAccountMutation,
 )
 from api.utils.syncing.vercel.main import VercelTeamProjectsType
+from api.utils.syncing.netlify.main import NetlifyTeamType
 from .graphene.queries.syncing import (
     resolve_vercel_projects,
+    resolve_netlify_sites,
 )
 from .graphene.mutations.syncing import (
     CreateAzureKeyVaultSync,
+    CreateGCPSecretManagerSync,
     CreateRenderSync,
     CreateVercelSync,
+    CreateNetlifySync,
+    GenerateGCPWorkloadIdentityKey,
+    GenerateAWSExternalId,
+    ValidateGCPWorkloadIdentity,
 )
 from .graphene.mutations.access import (
     CreateCustomRoleMutation,
@@ -127,8 +142,11 @@ from ee.billing.graphene.queries.stripe import (
     StripeCheckoutDetails,
     StripeSubscriptionDetails,
     StripePlanEstimate,
+    OrganisationBillingIssueType,
     resolve_stripe_checkout_details,
     resolve_stripe_subscription_details,
+    resolve_organisation_has_pending_invoices,
+    resolve_organisation_billing_issue,
     resolve_stripe_customer_portal_url,
     resolve_estimate_stripe_subscription,
 )
@@ -151,6 +169,8 @@ from .graphene.queries.syncing import (
     resolve_github_environments,
     resolve_gitlab_projects,
     resolve_gitlab_groups,
+    resolve_gitlab_environments,
+    resolve_gitlab_group_environment_scopes,
     resolve_server_public_key,
     resolve_providers,
     resolve_services,
@@ -166,9 +186,11 @@ from .graphene.queries.syncing import (
     resolve_render_services,
     resolve_render_envgroups,
     resolve_supabase_projects,
+    resolve_coolify_applications,
     resolve_azure_kv_secrets,
-    resolve_validate_aws_assume_role_auth,
+    resolve_gcp_secret_manager_secrets,
     resolve_validate_aws_assume_role_credentials,
+    resolve_aws_parameter_store_access,
 )
 from .graphene.queries.identity import (
     resolve_aws_sts_endpoints,
@@ -227,23 +249,24 @@ from .graphene.mutations.environment import (
     CreateEnvironmentTokenMutation,
     CreatePersonalSecretMutation,
     CreateSecretFolderMutation,
-    CreateSecretMutation,
     CreateSecretTagMutation,
     CreateUserTokenMutation,
     DeleteEnvironmentMutation,
+    DeleteEnvironmentNowMutation,
     DeletePersonalSecretMutation,
     DeleteSecretFolderMutation,
-    DeleteSecretMutation,
     DeleteUserTokenMutation,
-    EditSecretMutation,
     ReadSecretMutation,
     RenameEnvironmentMutation,
+    UpdateSecretFolderMutation,
+    RestoreEnvironmentMutation,
     UpdateEnvironmentOrderMutation,
     UpdateMemberEnvScopeMutation,
 )
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
     CreateAWSSecretsManagerSync,
+    CreateAWSParameterStoreSync,
     CreateCloudflarePagesSync,
     CreateGitHubActionsSync,
     CreateGitHubDependabotSync,
@@ -252,6 +275,7 @@ from .graphene.mutations.syncing import (
     CreateProviderCredentials,
     CreateRailwaySync,
     CreateSupabaseSync,
+    CreateCoolifySync,
     CreateVaultSync,
     DeleteProviderCredentials,
     DeleteSync,
@@ -261,6 +285,7 @@ from .graphene.mutations.syncing import (
     UpdateProviderCredentials,
     UpdateSyncAuthentication,
 )
+from api.utils.resource_deletion import pending_deletion
 from api.utils.access.permissions import (
     role_has_global_access,
     user_can_access_app,
@@ -273,9 +298,10 @@ from .graphene.mutations.app import (
     BulkAddAppMembersMutation,
     CreateAppMutation,
     DeleteAppMutation,
+    DeleteAppNowMutation,
     MemberType,
     RemoveAppMemberMutation,
-    RotateAppKeysMutation,
+    RestoreAppMutation,
     UpdateAppInfoMutation,
 )
 from .graphene.mutations.account import (
@@ -287,8 +313,13 @@ from .graphene.mutations.account import (
 )
 from .graphene.mutations.mfa import (
     ActivateMfaMutation,
+    BeginPasskeyRegistrationMutation,
+    BeginPasskeyVerificationMutation,
+    DeletePasskeyMutation,
     DisableMfaMutation,
     EnrollMfaMutation,
+    FinishPasskeyRegistrationMutation,
+    InspectPasskeyRegistrationMutation,
     RegenerateRecoveryCodesMutation,
 )
 from .graphene.mutations.organisation import (
@@ -300,6 +331,8 @@ from .graphene.mutations.organisation import (
     DeleteOrganisationMemberMutation,
     RecoverAccountKeyringMutation,
     TransferOrganisationOwnershipMutation,
+    DeleteOrganisationMutation,
+    RestoreOrganisationMutation,
     UpdateOrganisationMemberRole,
     UpdateUserWrappedSecretsMutation,
 )
@@ -316,12 +349,12 @@ from .graphene.types import (
     AppType,
     AuditEventType,
     AuditLogsResponseType,
-    ChartDataPointType,
+    DeletedAppType,
+    DeletedEnvironmentType,
     EnvironmentKeyType,
     EnvironmentSyncType,
     EnvironmentTokenType,
     EnvironmentType,
-    KMSLogsResponseType,
     NetworkAccessPolicyType,
     OrganisationMemberInviteType,
     OrganisationMemberType,
@@ -334,17 +367,22 @@ from .graphene.types import (
     IdentityProviderType,
     RoleType,
     SecretEventType,
+    attach_keys_when_read,
     SecretFolderType,
+    SecretPathCountType,
     SecretTagType,
     SecretType,
     SecretLogsResponseType,
+    ReadEventSecretType,
+    log_entry_order,
+    read_event_secrets,
+    read_log_entries,
     ServiceAccountHandlerType,
     ServiceAccountType,
     ServiceType,
     TeamType,
     SCIMTokenType,
     SCIMEventsResponseType,
-    TimeRange,
     UserTokenType,
     AWSValidationResultType,
     IdentityType,
@@ -364,27 +402,23 @@ from api.models import (
     Secret,
     SecretEvent,
     SecretFolder,
+    SecretReadEvent,
     SecretTag,
     ServiceAccount,
     TeamAppEnvironment,
     TeamMembership,
     UserToken,
 )
-from logs.queries import get_app_log_count, get_app_log_count_range, get_app_logs
 from datetime import datetime, timedelta, timezone as dt_timezone
-from django.conf import settings
-from logs.models import KMSDBLog
 from django.utils import timezone
 from itertools import chain
 import time
 import logging
 import heapq
-from django.db.models import Exists, OuterRef, Q, prefetch_related_objects
+from django.db import DatabaseError
+from django.db.models import Count, Exists, OuterRef, Q
 
 logger = logging.getLogger(__name__)
-
-CLOUD_HOSTED = settings.APP_HOST == "cloud"
-
 
 class Query(graphene.ObjectType):
     client_ip = graphene.String()
@@ -458,12 +492,8 @@ class Query(graphene.ObjectType):
     apps = graphene.List(
         AppType, organisation_id=graphene.ID(), app_id=graphene.ID(required=False)
     )
-
-    kms_logs = graphene.Field(
-        KMSLogsResponseType,
-        app_id=graphene.ID(),
-        start=graphene.BigInt(),
-        end=graphene.BigInt(),
+    deleted_apps = graphene.List(
+        graphene.NonNull(DeletedAppType), organisation_id=graphene.ID(required=True)
     )
 
     secret_logs = graphene.Field(
@@ -475,6 +505,16 @@ class Query(graphene.ObjectType):
         member_id=graphene.ID(),
         member_type=MemberType(),
         environment_id=graphene.ID(),
+        # Timestamp and id of the last entry shown: the next page follows it
+        before=graphene.DateTime(),
+        before_id=graphene.ID(),
+    )
+
+    secret_read_event_secrets = graphene.List(
+        graphene.NonNull(ReadEventSecretType),
+        app_id=graphene.ID(required=True),
+        environment_id=graphene.ID(required=True),
+        log_id=graphene.ID(required=True),
     )
 
     audit_logs = graphene.Field(
@@ -491,18 +531,15 @@ class Query(graphene.ObjectType):
         limit=graphene.Int(),
     )
 
-    app_activity_chart = graphene.List(
-        ChartDataPointType,
-        app_id=graphene.ID(),
-        period=graphene.Argument(graphene.Enum.from_enum(TimeRange)),
-    )
-
     app_environments = graphene.List(
         EnvironmentType,
         app_id=graphene.ID(),
         environment_id=graphene.ID(required=False),
         member_id=graphene.ID(required=False),
         member_type=MemberType(),
+    )
+    deleted_environments = graphene.List(
+        graphene.NonNull(DeletedEnvironmentType), app_id=graphene.ID(required=True)
     )
     app_users = graphene.List(OrganisationMemberType, app_id=graphene.ID())
 
@@ -517,6 +554,15 @@ class Query(graphene.ObjectType):
 
     folders = graphene.List(
         SecretFolderType, env_id=graphene.ID(), path=graphene.String(required=False)
+    )
+    secret_counts_by_path = graphene.List(
+        graphene.NonNull(SecretPathCountType),
+        env_id=graphene.ID(required=True),
+        description=(
+            "The number of secrets stored directly at each path in an environment, "
+            "counting only static secrets that haven't been deleted: the secrets a "
+            "sync from that path sends."
+        ),
     )
     secret_history = graphene.List(SecretEventType, secret_id=graphene.ID())
     secret_tags = graphene.List(SecretTagType, org_id=graphene.ID())
@@ -578,6 +624,11 @@ class Query(graphene.ObjectType):
         credential_id=graphene.ID(),
     )
 
+    aws_parameter_store_access = graphene.Boolean(
+        credential_id=graphene.ID(required=True),
+        region=graphene.String(required=True),
+    )
+
     github_repos = graphene.List(
         GitHubRepoType,
         credential_id=graphene.ID(),
@@ -595,12 +646,23 @@ class Query(graphene.ObjectType):
 
     gitlab_projects = graphene.List(GitLabProjectType, credential_id=graphene.ID())
     gitlab_groups = graphene.List(GitLabGroupType, credential_id=graphene.ID())
+    gitlab_environments = graphene.List(
+        graphene.String, credential_id=graphene.ID(), project_id=graphene.ID()
+    )
+    gitlab_group_environment_scopes = graphene.List(
+        graphene.String, credential_id=graphene.ID(), group_path=graphene.String()
+    )
 
     railway_projects = graphene.List(RailwayProjectType, credential_id=graphene.ID())
 
     supabase_projects = graphene.List(SupabaseProjectType, credential_id=graphene.ID())
 
+    coolify_applications = graphene.List(
+        CoolifyApplicationType, credential_id=graphene.ID()
+    )
+
     vercel_projects = graphene.List(VercelTeamProjectsType, credential_id=graphene.ID())
+    netlify_sites = graphene.List(NetlifyTeamType, credential_id=graphene.ID())
 
     render_services = graphene.List(RenderServiceType, credential_id=graphene.ID())
     render_envgroups = graphene.List(RenderEnvGroupType, credential_id=graphene.ID())
@@ -611,27 +673,43 @@ class Query(graphene.ObjectType):
         vault_uri=graphene.String(),
     )
 
+    gcp_secret_manager_secrets = graphene.List(
+        GCPSecretType,
+        credential_id=graphene.ID(),
+        project_id=graphene.String(),
+        location=graphene.String(),
+    )
+
     test_vercel_creds = graphene.Field(graphene.Boolean, credential_id=graphene.ID())
 
     test_vault_creds = graphene.Field(graphene.Boolean, credential_id=graphene.ID())
 
     test_nomad_creds = graphene.Field(graphene.Boolean, credential_id=graphene.ID())
 
-    validate_aws_assume_role_auth = graphene.Field(AWSValidationResultType)
-
     validate_aws_assume_role_credentials = graphene.Field(
         AWSValidationResultType,
+        organisation_id=graphene.ID(required=True),
         role_arn=graphene.String(required=True),
         region=graphene.String(),
-        external_id=graphene.String(),
+        sealed_external_id=graphene.String(required=True),
     )
 
     stripe_checkout_details = graphene.Field(
-        StripeCheckoutDetails, stripe_session_id=graphene.String(required=True)
+        StripeCheckoutDetails,
+        stripe_session_id=graphene.String(required=True),
+        organisation_id=graphene.ID(required=True),
     )
 
     stripe_subscription_details = graphene.Field(
         StripeSubscriptionDetails, organisation_id=graphene.ID()
+    )
+
+    organisation_has_pending_invoices = graphene.Boolean(
+        organisation_id=graphene.ID(required=True)
+    )
+
+    organisation_billing_issue = graphene.Field(
+        OrganisationBillingIssueType, organisation_id=graphene.ID(required=True)
     )
 
     stripe_customer_portal_url = graphene.String(
@@ -725,29 +803,36 @@ class Query(graphene.ObjectType):
 
     resolve_aws_secrets = resolve_aws_secret_manager_secrets
 
+    resolve_aws_parameter_store_access = resolve_aws_parameter_store_access
+
     resolve_github_repos = resolve_gh_repos
     resolve_github_orgs = resolve_gh_orgs
     resolve_github_environments = resolve_github_environments
 
     resolve_gitlab_projects = resolve_gitlab_projects
     resolve_gitlab_groups = resolve_gitlab_groups
+    resolve_gitlab_environments = resolve_gitlab_environments
+    resolve_gitlab_group_environment_scopes = resolve_gitlab_group_environment_scopes
 
     resolve_railway_projects = resolve_railway_projects
 
     resolve_supabase_projects = resolve_supabase_projects
 
+    resolve_coolify_applications = resolve_coolify_applications
+
     resolve_vercel_projects = resolve_vercel_projects
+    resolve_netlify_sites = resolve_netlify_sites
 
     resolve_render_services = resolve_render_services
     resolve_render_envgroups = resolve_render_envgroups
 
     resolve_azure_kv_secrets = resolve_azure_kv_secrets
 
+    resolve_gcp_secret_manager_secrets = resolve_gcp_secret_manager_secrets
+
     resolve_test_vault_creds = resolve_test_vault_creds
 
     resolve_test_nomad_creds = resolve_test_nomad_creds
-
-    resolve_validate_aws_assume_role_auth = resolve_validate_aws_assume_role_auth
 
     resolve_validate_aws_assume_role_credentials = (
         resolve_validate_aws_assume_role_credentials
@@ -883,7 +968,8 @@ class Query(graphene.ObjectType):
         # Individual app IDs
         individual_ids = set(org_member.apps.values_list("id", flat=True))
 
-        # Team app IDs
+        # Team app IDs. An environment pending deletion still counts: the
+        # team's members open the app to restore it.
         team_ids = set(
             TeamAppEnvironment.objects.filter(
                 team__memberships__org_member=org_member,
@@ -902,6 +988,57 @@ class Query(graphene.ObjectType):
         if app_id:
             filter["id"] = app_id
         return App.objects.filter(**filter)
+
+    def resolve_deleted_apps(root, info, organisation_id):
+        """Apps pending deletion that the caller could access before."""
+        org_member = OrganisationMember.objects.get(
+            organisation_id=organisation_id,
+            user_id=info.context.user.userId,
+            deleted_at=None,
+        )
+
+        if not user_has_permission(
+            info.context.user, "read", "Apps", org_member.organisation
+        ):
+            return []
+
+        team_app_ids = TeamAppEnvironment.objects.filter(
+            team__memberships__org_member=org_member,
+            team__deleted_at__isnull=True,
+        ).values_list("app_id", flat=True)
+
+        return (
+            pending_deletion(App.all_objects.filter(organisation_id=organisation_id))
+            .filter(Q(members=org_member) | Q(id__in=team_app_ids))
+            # For viewerCanDelete, which checks the caller's role for each app.
+            .select_related("organisation")
+            .distinct()
+            .order_by("deleted_at")
+        )
+
+    def resolve_deleted_environments(root, info, app_id):
+        """Environments pending deletion, in an app that isn't, that the
+        caller could access before."""
+        app = App.objects.get(id=app_id)
+
+        if not user_has_permission(
+            info.context.user, "read", "Environments", app.organisation, True, app=app
+        ):
+            return []
+
+        if not user_can_access_app(info.context.user.userId, app_id):
+            raise GraphQLError("You don't have access to this app")
+
+        accessible_env_ids = EnvironmentKey.objects.filter(
+            environment__app=app,
+            user__user_id=info.context.user.userId,
+            user__deleted_at=None,
+            deleted_at__isnull=True,
+        ).values_list("environment_id", flat=True)
+
+        return pending_deletion(
+            Environment.all_objects.filter(app=app, id__in=accessible_env_ids)
+        ).order_by("deleted_at")
 
     def resolve_app_environments(
         root, info, app_id, environment_id, member_id=None, member_type=MemberType.USER
@@ -1003,6 +1140,22 @@ class Query(graphene.ObjectType):
 
         return SecretFolder.objects.filter(**filter).order_by("created_at")
 
+    def resolve_secret_counts_by_path(root, info, env_id):
+        if not user_can_access_environment(info.context.user.userId, env_id):
+            raise GraphQLError("You don't have access to this environment")
+
+        # One grouped query, matching the secrets get_environment_secrets syncs
+        counts = (
+            Secret.objects.filter(environment_id=env_id, deleted_at=None)
+            .values("path")
+            .annotate(secret_count=Count("id"))
+            .order_by("path")
+        )
+        return [
+            SecretPathCountType(path=row["path"], secret_count=row["secret_count"])
+            for row in counts
+        ]
+
     def resolve_secret_history(root, info, secret_id):
         user = info.context.user
 
@@ -1027,13 +1180,14 @@ class Query(graphene.ObjectType):
 
         # select_related("secret") avoids a per-event query in
         # resolve_actor_deleted's rotating-secret check.
-        qs = (
+        events = list(
             SecretEvent.objects.filter(secret_id=secret_id)
             .select_related("secret")
             .order_by("-timestamp")
         )
+        attach_keys_when_read(events)
 
-        return qs
+        return events
 
     def resolve_secret_tags(root, info, org_id):
         if not user_is_org_member(info.context.user.userId, org_id):
@@ -1059,7 +1213,11 @@ class Query(graphene.ObjectType):
         if not user_can_access_app(info.context.user.userId, app.id):
             raise GraphQLError("You don't have access to this app")
 
-        filter = {"environment__app": app, "deleted_at": None}
+        filter = {
+            "environment__app": app,
+            "environment__deleted_at": None,
+            "deleted_at": None,
+        }
 
         if environment_id:
             filter["environment_id"] = environment_id
@@ -1105,43 +1263,6 @@ class Query(graphene.ObjectType):
     resolve_service_accounts = resolve_service_accounts
     resolve_service_account_handlers = resolve_service_account_handlers
 
-    def resolve_kms_logs(root, info, app_id, start=0, end=0):
-        if not user_can_access_app(info.context.user.userId, app_id):
-            raise GraphQLError("You don't have access to this app")
-
-        app = App.objects.get(id=app_id)
-
-        if end == 0:
-            end = datetime.now().timestamp() * 1000
-
-        if CLOUD_HOSTED:
-            try:
-                kms_logs = get_app_logs(
-                    f"phApp:v{app.app_version}:{app.identity_key}", start, end, 25
-                )
-                count = get_app_log_count(
-                    f"phApp:v{app.app_version}:{app.identity_key}"
-                )
-            except:
-                print("Error fetching KMS logs")
-                kms_logs = []
-                count = 0
-
-        else:
-            kms_logs = list(
-                KMSDBLog.objects.filter(
-                    app_id=f"phApp:v{app.app_version}:{app.identity_key}",
-                    timestamp__lte=end,
-                    timestamp__gte=start,
-                )
-                .order_by("-timestamp")[:25]
-                .values()
-            )
-            count = KMSDBLog.objects.filter(
-                app_id=f"phApp:v{app.app_version}:{app.identity_key}"
-            ).count()
-
-        return SecretLogsResponseType(logs=kms_logs, count=count)
 
     def resolve_audit_logs(
         root,
@@ -1209,9 +1330,13 @@ class Query(graphene.ObjectType):
                 org_member.apps.values_list("id", flat=True)
             )
             accessible_app_id_strs = {str(a) for a in accessible_app_ids}
+            # Pending deletion is treated as deleted, as for apps above.
             accessible_env_ids = set(
                 EnvironmentKey.objects.filter(
-                    user=org_member, deleted_at=None
+                    user=org_member,
+                    deleted_at=None,
+                    environment__deleted_at=None,
+                    environment__app__deleted_at=None,
                 ).values_list("environment_id", flat=True)
             )
             # Visible SAs = SAs the caller can reach (via app membership
@@ -1276,6 +1401,8 @@ class Query(graphene.ObjectType):
         member_id=None,
         member_type=None,
         environment_id=None,
+        before=None,
+        before_id=None,
     ):
         PAGE_SIZE = 25
         start_time = time.time()
@@ -1299,6 +1426,7 @@ class Query(graphene.ObjectType):
 
         env_keys_filter = {
             "environment__app": app,
+            "environment__deleted_at": None,
             "user": org_member,
             "deleted_at": None,
         }
@@ -1342,34 +1470,54 @@ class Query(graphene.ObjectType):
             elif member_type == MemberType.SERVICE:
                 base_filter["service_account_id"] = member_id
 
-        if len(env_ids) == 1:
-            # Single environment → simple fast path
-            logs_qs = (
-                SecretEvent.objects.filter(environment_id=env_ids[0], **base_filter)
-                .select_related("secret")
-                .order_by("-timestamp", "-id")
-                .prefetch_related("tags")[:PAGE_SIZE]
-            )
+        after_events, after_reads = (
+            page_after(before, before_id) if before is not None else (Q(), Q())
+        )
 
-        else:
-            # Multiple environments — always do per-env small scans + merge
-            per_env_qs = [
-                SecretEvent.objects.filter(environment_id=env_id, **base_filter)
-                .select_related("secret")
-                .order_by("-timestamp", "-id")[:PAGE_SIZE]
-                for env_id in env_ids
-            ]
-            combined = list(
-                chain.from_iterable(per_env_qs)
-            )  # Flatten all per-env querysets into one list of events (evaluate them)
-            logs_qs = heapq.nlargest(
-                PAGE_SIZE, combined, key=lambda e: e.timestamp
-            )  # Efficiently select the newest 25 events overall
-            prefetch_related_objects(logs_qs, "tags")
+        # Per-env small scans + merge
+        per_env_qs = [
+            SecretEvent.objects.filter(
+                after_events, environment_id=env_id, **base_filter
+            )
+            .select_related("secret")
+            .order_by("-timestamp", "-id")[:PAGE_SIZE]
+            for env_id in env_ids
+        ]
+        # Flatten all per-env querysets into one list of events (evaluate them)
+        combined = list(chain.from_iterable(per_env_qs))
 
         # Approximate count (on combined filter)
         count_qs = SecretEvent.objects.filter(environment_id__in=env_ids, **base_filter)
         count = get_approximate_count(count_qs)
+
+        # Reads logged per fetch
+        if not event_types or SecretEvent.READ in event_types:
+            by_actor = Q(
+                **{
+                    key: value
+                    for key, value in base_filter.items()
+                    if key in ("user_id", "service_account_id")
+                }
+            )
+            try:
+                newest = end_dt
+                if before is not None and timezone.is_aware(before):
+                    newest = min(end_dt, before)
+                combined += read_log_entries(
+                    newest_reads(
+                        env_ids, after_reads & by_actor, start_dt, newest, PAGE_SIZE
+                    )
+                )
+                count += count_reads(env_ids, by_actor, start_dt, end_dt)
+            except DatabaseError:
+                # The page still shows what SecretEvent holds
+                logger.exception("Could not read the secret read log")
+
+        # Efficiently select the newest 25 events overall. At one instant a
+        # fetch comes first, as page_after assumes.
+        logs_qs = heapq.nlargest(PAGE_SIZE, combined, key=log_entry_order)
+
+        attach_keys_when_read(logs_qs)
 
         # --- Timing log ---
         elapsed = (time.time() - start_time) * 1000
@@ -1382,94 +1530,44 @@ class Query(graphene.ObjectType):
 
         return SecretLogsResponseType(logs=logs_qs, count=count)
 
-    def resolve_app_activity_chart(root, info, app_id, period=TimeRange.DAY):
-        """
-        Converts app log activity for the chosen time period into time series data that can be used to draw a chart
-        Args:
-            app_id (string): app uuid
-            period (TimeRange, optional): The desired time period. Defaults to 'day'.
-        Raises:
-            GraphQLError: If the requesting user does not have access to this app
-        Returns:
-            List[ChartDataPointType]: Time series decrypt count data
-        """
 
-        app = App.objects.get(id=app_id)
-        if not user_can_access_app(info.context.user.userId, app_id):
+    def resolve_secret_read_event_secrets(root, info, app_id, environment_id, log_id):
+        user = info.context.user
+
+        if not user_can_access_app(user.userId, app_id):
             raise GraphQLError("You don't have access to this app")
 
-        end_date = datetime.now()  # current time
+        app = App.objects.get(id=app_id)
+        org_member = OrganisationMember.objects.get(
+            user=user, organisation=app.organisation, deleted_at=None
+        )
+        can_read_environment = EnvironmentKey.objects.filter(
+            environment_id=environment_id,
+            environment__app=app,
+            environment__deleted_at=None,
+            user=org_member,
+            deleted_at=None,
+        ).exists()
+        if not can_read_environment or not user_has_permission(
+            user, "read", "Logs", app.organisation, True, app=app
+        ):
+            return []
 
-        # default values for period='day'
-        # 24 hours before current time
-        start_date = end_date - timedelta(hours=24)
-        time_iteration = timedelta(hours=1)
-
-        match period:
-            case TimeRange.HOUR:
-                # 7 days before current time
-                start_date = end_date - timedelta(hours=1)
-                time_iteration = timedelta(minutes=5)
-            case TimeRange.WEEK:
-                # 7 days before current time
-                start_date = end_date - timedelta(days=7)
-                time_iteration = timedelta(days=1)
-            case TimeRange.MONTH:
-                # 30 days before current time
-                start_date = end_date - timedelta(days=30)
-                time_iteration = timedelta(days=1)
-            case TimeRange.YEAR:
-                # 365 days before current time
-                start_date = end_date - timedelta(days=365)
-                time_iteration = timedelta(days=5)
-            case TimeRange.ALL_TIME:
-                # 365 days before current time
-                start_date = end_date - timedelta(days=365)
-                time_iteration = timedelta(days=7)
-
-        time_series_logs = []
-
-        # initialize the iterators
-        current_date = start_date
-        index = 0
-
-        # loop through each iteration in the period and calculate the number of decrypts per time_iteration
-        while current_date <= end_date:
-            # Get the start and end of the current measurement period as datetime objects
-            start_of_measurement_period = current_date.replace(second=0, microsecond=0)
-            if (current_date + time_iteration) > end_date:
-                end_of_measurement_period = end_date
-            else:
-                end_of_measurement_period = start_of_measurement_period + time_iteration
-
-            # Convert the start and end of the measurement period to unix timestamps
-            start_unix = int(start_of_measurement_period.timestamp() * 1000)
-            end_unix = int(end_of_measurement_period.timestamp() * 1000)
-
-            # Get the count of decrypts in the measurement period
-            if CLOUD_HOSTED:
-                decrypts = get_app_log_count_range(
-                    f"phApp:v{app.app_version}:{app.identity_key}", start_unix, end_unix
-                )
-            else:
-                decrypts = KMSDBLog.objects.filter(
-                    app_id=f"phApp:v{app.app_version}:{app.identity_key}",
-                    timestamp__lte=end_unix,
-                    timestamp__gte=start_unix,
-                ).count()
-
-            time_series_logs.append(
-                ChartDataPointType(index=str(index), date=end_unix, data=decrypts)
-            )
-
-            # Increment current_date by one time iteration
-            current_date += time_iteration
-            index += 1
-
-        return time_series_logs
+        # The id holds the timestamp, which finds the event's partition
+        timestamp = event_time(log_id)
+        if timestamp is None:
+            return []
+        event = SecretReadEvent.objects.filter(
+            environment_id=environment_id, timestamp=timestamp, id=log_id
+        ).first()
+        if event is None:
+            return []
+        return read_event_secrets(event) or []
 
     resolve_stripe_checkout_details = resolve_stripe_checkout_details
     resolve_stripe_subscription_details = resolve_stripe_subscription_details
+    resolve_organisation_has_pending_invoices = resolve_organisation_has_pending_invoices
+    resolve_organisation_billing_issue = resolve_organisation_billing_issue
     resolve_stripe_customer_portal_url = resolve_stripe_customer_portal_url
     resolve_estimate_stripe_subscription = resolve_estimate_stripe_subscription
 
@@ -1481,6 +1579,8 @@ class Mutation(graphene.ObjectType):
     delete_organisation_member = DeleteOrganisationMemberMutation.Field()
     update_organisation_member_role = UpdateOrganisationMemberRole.Field()
     transfer_organisation_ownership = TransferOrganisationOwnershipMutation.Field()
+    delete_organisation = DeleteOrganisationMutation.Field()
+    restore_organisation = RestoreOrganisationMutation.Field()
     update_member_wrapped_secrets = UpdateUserWrappedSecretsMutation.Field()
     recover_account_keyring = RecoverAccountKeyringMutation.Field()
     change_account_password = ChangeAccountPasswordMutation.Field()
@@ -1493,12 +1593,18 @@ class Mutation(graphene.ObjectType):
     activate_mfa = ActivateMfaMutation.Field()
     disable_mfa = DisableMfaMutation.Field()
     regenerate_recovery_codes = RegenerateRecoveryCodesMutation.Field()
+    begin_passkey_registration = BeginPasskeyRegistrationMutation.Field()
+    inspect_passkey_registration = InspectPasskeyRegistrationMutation.Field()
+    finish_passkey_registration = FinishPasskeyRegistrationMutation.Field()
+    begin_passkey_verification = BeginPasskeyVerificationMutation.Field()
+    delete_passkey = DeletePasskeyMutation.Field()
 
     delete_invitation = DeleteInviteMutation.Field()
 
     create_app = CreateAppMutation.Field()
-    rotate_app_keys = RotateAppKeysMutation.Field()
     delete_app = DeleteAppMutation.Field()
+    delete_app_now = DeleteAppNowMutation.Field()
+    restore_app = RestoreAppMutation.Field()
     update_app_info = UpdateAppInfoMutation.Field()
     add_app_member = AddAppMemberMutation.Field()
     bulk_add_app_members = BulkAddAppMembersMutation.Field()
@@ -1507,6 +1613,8 @@ class Mutation(graphene.ObjectType):
 
     create_environment = CreateEnvironmentMutation.Field()
     delete_environment = DeleteEnvironmentMutation.Field()
+    delete_environment_now = DeleteEnvironmentNowMutation.Field()
+    restore_environment = RestoreEnvironmentMutation.Field()
     rename_environment = RenameEnvironmentMutation.Field()
     update_environment_order = UpdateEnvironmentOrderMutation.Field()
     create_environment_token = CreateEnvironmentTokenMutation.Field()
@@ -1585,6 +1693,7 @@ class Mutation(graphene.ObjectType):
 
     # AWS
     create_aws_secret_sync = CreateAWSSecretsManagerSync.Field()
+    create_aws_parameter_store_sync = CreateAWSParameterStoreSync.Field()
 
     # GitHub
     create_gh_actions_sync = CreateGitHubActionsSync.Field()
@@ -1605,8 +1714,12 @@ class Mutation(graphene.ObjectType):
     # Supabase
     create_supabase_sync = CreateSupabaseSync.Field()
 
+    # Coolify
+    create_coolify_sync = CreateCoolifySync.Field()
+
     # Vercel
     create_vercel_sync = CreateVercelSync.Field()
+    create_netlify_sync = CreateNetlifySync.Field()
 
     # Render
     create_render_sync = CreateRenderSync.Field()
@@ -1614,18 +1727,22 @@ class Mutation(graphene.ObjectType):
     # Azure Key Vault
     create_azure_key_vault_sync = CreateAzureKeyVaultSync.Field()
 
+    # GCP Secret Manager
+    generate_gcp_workload_identity_key = GenerateGCPWorkloadIdentityKey.Field()
+    generate_aws_external_id = GenerateAWSExternalId.Field()
+    validate_gcp_workload_identity = ValidateGCPWorkloadIdentity.Field()
+    create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
+
     create_user_token = CreateUserTokenMutation.Field()
     delete_user_token = DeleteUserTokenMutation.Field()
 
 
     create_secret_folder = CreateSecretFolderMutation.Field()
+    update_secret_folder = UpdateSecretFolderMutation.Field()
     delete_secret_folder = DeleteSecretFolderMutation.Field()
 
     create_secret_tag = CreateSecretTagMutation.Field()
 
-    create_secret = CreateSecretMutation.Field()
-    edit_secret = EditSecretMutation.Field()
-    delete_secret = DeleteSecretMutation.Field()
     read_secret = ReadSecretMutation.Field()
 
     create_secrets = BulkCreateSecretMutation.Field()

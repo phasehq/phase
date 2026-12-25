@@ -14,8 +14,10 @@ from api.models import (
     TeamMembership,
 )
 from api.utils.access.permissions import (
+    role_assignment_error,
     role_has_global_access,
     user_can_access_app,
+    user_can_access_environment,
     user_has_permission,
     user_is_org_member,
     user_is_team_member,
@@ -51,6 +53,24 @@ def _is_team_owner(user, team):
     if team.owner is None:
         return False
     return team.owner.user_id == user.userId
+
+
+def _check_override_ceiling(org_member, role):
+    """A role override must be within the setter's own grant ceiling."""
+    assignment_error = role_assignment_error([org_member.role], role)
+    if assignment_error:
+        raise GraphQLError(assignment_error)
+
+
+def _check_env_grant_access(user, org_member, app, env_ids):
+    """The server wraps team env keys, so callers may only grant envs they hold."""
+    if role_has_global_access(org_member.role):
+        return
+    for env_id in env_ids:
+        if not user_can_access_environment(user.userId, env_id):
+            raise GraphQLError(
+                f"You don't have access to one or more environments in app '{app.name}'"
+            )
 
 
 class CreateTeamMutation(graphene.Mutation):
@@ -106,6 +126,10 @@ class CreateTeamMutation(graphene.Mutation):
             sa_role = Role.objects.get(id=service_account_role_id, organisation=org)
 
         org_member = _get_org_member(user, org)
+
+        for override in (member_role, sa_role):
+            if override is not None:
+                _check_override_ceiling(org_member, override)
 
         team = Team.objects.create(
             name=name.strip(),
@@ -185,6 +209,8 @@ class UpdateTeamMutation(graphene.Mutation):
                 "Name and description of SCIM-managed teams cannot be changed from the console"
             )
 
+        org_member = _get_org_member(user, org)
+
         old_values = {}
         new_values = {}
 
@@ -214,6 +240,8 @@ class UpdateTeamMutation(graphene.Mutation):
                 else Role.objects.get(id=member_role_id, organisation=org)
             )
             if (team.member_role_id or None) != (new_role.id if new_role else None):
+                if new_role is not None:
+                    _check_override_ceiling(org_member, new_role)
                 old_values["member_role"] = (
                     team.member_role.name if team.member_role else None
                 )
@@ -229,6 +257,8 @@ class UpdateTeamMutation(graphene.Mutation):
             if (team.service_account_role_id or None) != (
                 new_sa_role.id if new_sa_role else None
             ):
+                if new_sa_role is not None:
+                    _check_override_ceiling(org_member, new_sa_role)
                 old_values["service_account_role"] = (
                     team.service_account_role.name
                     if team.service_account_role
@@ -471,10 +501,9 @@ class AddTeamMembersMutation(graphene.Mutation):
                 .values_list("app_id", flat=True)
                 .distinct()
             )
-            for app_id in app_ids:
-                app = App.objects.get(id=app_id)
-                if app.sse_enabled:
-                    provision_team_environment_keys(team, app, members=new_memberships)
+            # A filter, not a get per ID: apps pending deletion are left out.
+            for app in App.objects.filter(id__in=app_ids, sse_enabled=True):
+                provision_team_environment_keys(team, app, members=new_memberships)
 
         if added_detail:
             actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org)
@@ -604,6 +633,8 @@ class AddTeamAppsMutation(graphene.Mutation):
 
         _check_team_membership(user, team)
 
+        org_member = _get_org_member(user, org)
+
         apps_added = []
         for app_env in app_envs:
             app = App.objects.get(id=app_env.app_id, organisation=org)
@@ -627,9 +658,16 @@ class AddTeamAppsMutation(graphene.Mutation):
                     "Team-based access requires SSE."
                 )
 
+            environments = [
+                Environment.objects.get(id=env_id, app=app)
+                for env_id in app_env.env_ids
+            ]
+            _check_env_grant_access(
+                user, org_member, app, [env.id for env in environments]
+            )
+
             env_names = []
-            for env_id in app_env.env_ids:
-                env = Environment.objects.get(id=env_id, app=app)
+            for env in environments:
                 TeamAppEnvironment.objects.get_or_create(
                     team=team, app=app, environment=env
                 )
@@ -786,7 +824,9 @@ class UpdateTeamAppEnvironmentsMutation(graphene.Mutation):
         if not app.sse_enabled:
             raise GraphQLError("Team-based access requires server-side encryption.")
 
-        # Determine which environments to add/remove
+        # Determine which environments to add/remove. Those pending deletion
+        # count as current: they can't be in the new scope, and access
+        # dropped here must not come back with a restore.
         current_env_ids = set(
             TeamAppEnvironment.objects.filter(team=team, app=app).values_list(
                 "environment_id", flat=True
@@ -804,18 +844,20 @@ class UpdateTeamAppEnvironmentsMutation(graphene.Mutation):
         if invalid:
             raise GraphQLError("Some environment IDs do not belong to this app")
 
+        _check_env_grant_access(user, _get_org_member(user, org), app, valid_env_ids)
+
         to_remove = current_env_ids - new_env_ids
         to_add = new_env_ids - current_env_ids
 
         old_env_names = sorted(
-            Environment.objects.filter(id__in=current_env_ids).values_list(
+            Environment.all_objects.filter(id__in=current_env_ids).values_list(
                 "name", flat=True
             )
         )
 
         # Remove environments no longer in scope
         if to_remove:
-            envs_to_remove = Environment.objects.filter(id__in=to_remove)
+            envs_to_remove = Environment.all_objects.filter(id__in=to_remove)
             revoke_team_environment_keys(team, app=app, environments=envs_to_remove)
             TeamAppEnvironment.objects.filter(
                 team=team, app=app, environment_id__in=to_remove

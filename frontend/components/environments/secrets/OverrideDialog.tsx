@@ -1,5 +1,5 @@
 import { Switch } from '@headlessui/react'
-import { Button } from '../../common/Button'
+import { Button, ButtonSize } from '../../common/Button'
 import { EnvironmentType, Maybe, PersonalSecretType } from '@/apollo/graphql'
 import { encryptAsymmetric } from '@/utils/crypto'
 import { useMutation } from '@apollo/client'
@@ -10,14 +10,18 @@ import { toast } from 'react-toastify'
 import { CreateNewPersonalSecret } from '@/graphql/mutations/environments/createPersonalSecret.gql'
 import { RemovePersonalSecret } from '@/graphql/mutations/environments/removePersonalSecret.gql'
 import GenericDialog from '@/components/common/GenericDialog'
+import { LabelFrom, iconBoxClass, labelClass } from './menuLabels'
 
 export const OverrideDialog = (props: {
   secretId: string
   secretName: string
   environment: EnvironmentType
   override: Maybe<PersonalSecretType>
+  /** Breakpoint from which the button shows its text label */
+  labelFrom?: LabelFrom
+  size?: ButtonSize
 }) => {
-  const { secretId, secretName, environment, override } = props
+  const { secretId, secretName, environment, override, labelFrom = '2xl', size } = props
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
@@ -113,18 +117,18 @@ export const OverrideDialog = (props: {
           </div>
         </div>
       }
-      buttonVariant="outline"
+      buttonVariant="menu"
       buttonContent={
         <>
-          <span className="py-0.5 2xl:py-1">
+          <span className={iconBoxClass(size)}>
             <FaUserEdit className={clsx('shrink-0', activeOverride && 'text-amber-500')} />
           </span>
-          <span className={clsx('hidden 2xl:block text-xs', activeOverride && 'text-amber-500')}>
+          <span className={clsx(labelClass(labelFrom, size), activeOverride && 'text-amber-500')}>
             Override
           </span>
         </>
       }
-      buttonProps={{ tabIndex: -1 }}
+      buttonProps={{ tabIndex: -1, size }}
       onClose={() => {
         if (saveRequired && !saved) reset()
       }}
@@ -170,9 +174,9 @@ export const OverrideDialog = (props: {
             <Button
               variant="danger"
               onClick={handleDeleteOverride}
+              icon={FaTrash}
               isLoading={removeLoading}
             >
-              <FaTrash />
               Remove
             </Button>
           )}

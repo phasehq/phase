@@ -21,15 +21,21 @@ type Query {
   pendingInvitesForUser: [OrganisationMemberInviteType]
   validateInvite(inviteId: ID): OrganisationMemberInviteType
   apps(organisationId: ID, appId: ID): [AppType]
-  kmsLogs(appId: ID, start: BigInt, end: BigInt): KMSLogsResponseType
-  secretLogs(appId: ID, start: BigInt, end: BigInt, eventTypes: [String], memberId: ID, memberType: MemberType, environmentId: ID): SecretLogsResponseType
+  deletedApps(organisationId: ID!): [DeletedAppType!]
+  secretLogs(appId: ID, start: BigInt, end: BigInt, eventTypes: [String], memberId: ID, memberType: MemberType, environmentId: ID, before: DateTime, beforeId: ID): SecretLogsResponseType
+  secretReadEventSecrets(appId: ID!, environmentId: ID!, logId: ID!): [ReadEventSecretType!]
   auditLogs(organisationId: ID!, start: BigInt, end: BigInt, resourceType: String, resourceTypes: [String], resourceId: ID, eventTypes: [String], actorId: ID, offset: Int, limit: Int): AuditLogsResponseType
-  appActivityChart(appId: ID, period: TimeRange): [ChartDataPointType]
   appEnvironments(appId: ID, environmentId: ID, memberId: ID, memberType: MemberType): [EnvironmentType]
+  deletedEnvironments(appId: ID!): [DeletedEnvironmentType!]
   appUsers(appId: ID): [OrganisationMemberType]
   appServiceAccounts(appId: ID): [ServiceAccountType]
   secrets(envId: ID, path: String, id: ID): [SecretType]
   folders(envId: ID, path: String): [SecretFolderType]
+
+  """
+  The number of secrets stored directly at each path in an environment, counting only static secrets that haven't been deleted: the secrets a sync from that path sends.
+  """
+  secretCountsByPath(envId: ID!): [SecretPathCountType!]
   secretHistory(secretId: ID): [SecretEventType]
   secretTags(orgId: ID): [SecretTagType]
   environmentKeys(appId: ID, environmentId: ID, memberId: ID, memberType: MemberType): [EnvironmentKeyType]
@@ -49,24 +55,31 @@ type Query {
   cloudflarePagesProjects(credentialId: ID): [CloudFlarePagesType]
   cloudflareWorkers(credentialId: ID): [CloudflareWorkerType]
   awsSecrets(credentialId: ID): [AWSSecretType]
+  awsParameterStoreAccess(credentialId: ID!, region: String!): Boolean
   githubRepos(credentialId: ID): [GitHubRepoType]
   githubOrgs(credentialId: ID): [GitHubOrgType]
   githubEnvironments(credentialId: ID, owner: String, repoName: String): [String]
   gitlabProjects(credentialId: ID): [GitLabProjectType]
   gitlabGroups(credentialId: ID): [GitLabGroupType]
+  gitlabEnvironments(credentialId: ID, projectId: ID): [String]
+  gitlabGroupEnvironmentScopes(credentialId: ID, groupPath: String): [String]
   railwayProjects(credentialId: ID): [RailwayProjectType]
   supabaseProjects(credentialId: ID): [SupabaseProjectType]
+  coolifyApplications(credentialId: ID): [CoolifyApplicationType]
   vercelProjects(credentialId: ID): [VercelTeamProjectsType]
+  netlifySites(credentialId: ID): [NetlifyTeamType]
   renderServices(credentialId: ID): [RenderServiceType]
   renderEnvgroups(credentialId: ID): [RenderEnvGroupType]
   azureKvSecrets(credentialId: ID, vaultUri: String): [AzureKeyVaultSecretType]
+  gcpSecretManagerSecrets(credentialId: ID, projectId: String, location: String): [GCPSecretType]
   testVercelCreds(credentialId: ID): Boolean
   testVaultCreds(credentialId: ID): Boolean
   testNomadCreds(credentialId: ID): Boolean
-  validateAwsAssumeRoleAuth: AWSValidationResultType
-  validateAwsAssumeRoleCredentials(roleArn: String!, region: String, externalId: String): AWSValidationResultType
-  stripeCheckoutDetails(stripeSessionId: String!): StripeCheckoutDetails
+  validateAwsAssumeRoleCredentials(organisationId: ID!, roleArn: String!, region: String, sealedExternalId: String!): AWSValidationResultType
+  stripeCheckoutDetails(stripeSessionId: String!, organisationId: ID!): StripeCheckoutDetails
   stripeSubscriptionDetails(organisationId: ID): StripeSubscriptionDetails
+  organisationHasPendingInvoices(organisationId: ID!): Boolean
+  organisationBillingIssue(organisationId: ID!): OrganisationBillingIssueType
   stripeCustomerPortalUrl(organisationId: ID!): String
   estimateStripeSubscription(organisationId: ID!, planType: PlanTypeEnum!, billingPeriod: BillingPeriodEnum!, previewV2: Boolean = false): StripePlanEstimate
   dynamicSecretProviders: [DynamicSecretProviderType]
@@ -92,13 +105,17 @@ type OrganisationType {
   pricingVersion: Int!
   requireSso: Boolean!
   scimEnabled: Boolean!
+  deletedAt: DateTime
   role: RoleType
   memberId: ID
   memberScimManaged: Boolean
+  individualAppIds: [ID!]
   keyring: String
   recovery: String
   planDetail: OrganisationPlanType
   ssoProviders: [OrganisationSSOProviderType]
+  deletionScheduledFor: DateTime
+  deletionDelayed: Boolean
 }
 
 """
@@ -178,7 +195,6 @@ type OrganisationMemberType {
   id: String!
   role: RoleType
   identityKey: String
-  wrappedKeyring: String!
   createdAt: DateTime
   updatedAt: DateTime!
   email: String
@@ -205,13 +221,14 @@ type EnvironmentType {
   app: AppMembershipType!
   name: String!
   envType: ApiEnvironmentEnvTypeChoices!
+  color: String
   index: Int!
   identityKey: String!
   wrappedSeed: String
   wrappedSalt: String
   createdAt: DateTime
   updatedAt: DateTime!
-  folders: [SecretFolderType]!
+  folders(path: String): [SecretFolderType]!
   secrets(path: String): [SecretType]!
   dynamicSecrets(path: String): [DynamicSecretType]!
   folderCount: Int
@@ -330,6 +347,7 @@ type ServiceAccountType {
   appMemberships: [AppMembershipType!]
   networkPolicies: [NetworkAccessPolicyType!]
   identities: [IdentityType!]
+  accessBeyondCaller: [String!]
 }
 
 type TeamType {
@@ -363,17 +381,17 @@ type AppType {
   id: String!
   name: String!
   description: String
-  identityKey: String!
-  appVersion: Int!
-  appToken: String!
-  appSeed: String!
-  wrappedKeyShare: String!
   createdAt: DateTime
   updatedAt: DateTime!
   sseEnabled: Boolean!
   serviceAccounts: [ServiceAccountType]!
   environments: [EnvironmentType]!
   members: [OrganisationMemberType]!
+  identityKey: String! @deprecated(reason: "Legacy KMS is retired; always empty.")
+  appToken: String! @deprecated(reason: "Legacy KMS is retired; always empty.")
+  appSeed: String! @deprecated(reason: "Legacy KMS is retired; always empty.")
+  wrappedKeyShare: String! @deprecated(reason: "Legacy KMS is retired; always empty.")
+  appVersion: Int! @deprecated(reason: "Legacy KMS is retired; always 1.")
 }
 
 type TeamAppEnvironmentType {
@@ -410,7 +428,6 @@ type ServiceAccountTokenType {
 type NetworkAccessPolicyType {
   id: String!
   name: String!
-  organisation: OrganisationType!
 
   """
   Comma-separated list of IP addresses or CIDR ranges (e.g. 192.168.1.1, 10.0.0.0/24)
@@ -421,9 +438,6 @@ type NetworkAccessPolicyType {
   createdBy: OrganisationMemberType
   updatedAt: DateTime!
   updatedBy: OrganisationMemberType
-  members: [OrganisationMemberType!]!
-  serviceAccounts: [ServiceAccountType!]
-  organisationMembers: [OrganisationMemberType!]
 }
 
 type IdentityType {
@@ -529,6 +543,8 @@ type ProviderType {
   name: String!
   expectedCredentials: [String!]!
   optionalCredentials: [String!]!
+  nonSensitiveCredentials: [String!]
+  endpointCredentials: [String!]
   authScheme: String
 }
 
@@ -863,8 +879,28 @@ type AvailableOrgProviderType {
 
 type MfaStatusType {
   enabled: Boolean!
+  totpEnabled: Boolean!
   activatedAt: DateTime
   recoveryCodesRemaining: Int!
+  passkeys: [PasskeyType!]!
+  passkeyRpId: String!
+}
+
+type PasskeyType {
+  id: ID!
+  name: String!
+  credentialId: String!
+  createdAt: DateTime
+  lastUsedAt: DateTime
+  synced: Boolean!
+  kind: String!
+  aaguid: String
+  authenticatorName: String
+  transports: [String!]!
+  backedUp: Boolean!
+  prfEnabled: Boolean!
+  signCount: Float!
+  publicKey: JSONString
 }
 
 type PhaseLicenseType {
@@ -939,42 +975,59 @@ type OrganisationMemberInviteType {
   expiresAt: DateTime!
 }
 
-type KMSLogsResponseType {
-  logs: [KMSLogType]
-  count: Int
-}
-
-type KMSLogType implements Node {
+"""
+An app pending deletion: what listing and restoring it needs, and
+nothing of its contents.
+"""
+type DeletedAppType {
   id: ID!
-  timestamp: BigInt
-  appId: String
-  phaseNode: String
-  eventType: String
-  ipAddress: String
-  phSize: Int
-  asn: Int
-  isp: String
-  edgeLocation: String
-  country: String
-  city: String
-  latitude: Float
-  longitude: Float
-}
-
-"""An object with an ID"""
-interface Node {
-  """The ID of the object"""
-  id: ID!
+  name: String!
+  deletedAt: DateTime!
+  deletionScheduledFor: DateTime!
+  deletionDelayed: Boolean!
+  canRestore: Boolean!
+  viewerCanDelete: Boolean!
 }
 
 type SecretLogsResponseType {
-  logs: [SecretEventType]
+  logs: [SecretLogEntryType]
   count: Int
+}
+
+"""An entry of an app's secret logs: a SecretEvent, or a ReadLogEntry."""
+type SecretLogEntryType {
+  id: String!
+  secret: SecretType
+  environment: EnvironmentType!
+  path: String
+  user: OrganisationMemberType
+  serviceToken: LegacyServiceTokenActorType
+  serviceAccount: ServiceAccountType
+  serviceAccountToken: ServiceAccountTokenType
+  key: String!
+  value: String!
+  version: Int
+  comment: String!
+  eventType: ApiSecretEventEventTypeChoices!
+  timestamp: DateTime!
+  ipAddress: String
+  userAgent: String
+  actorDeleted: Boolean
+  secretCount: Int!
 }
 
 enum MemberType {
   USER
   SERVICE
+}
+
+"""A secret that a fetch returned."""
+type ReadEventSecretType {
+  secretId: ID!
+  key: String!
+  path: String
+  version: Int!
+  deleted: Boolean!
 }
 
 type AuditLogsResponseType {
@@ -1058,6 +1111,9 @@ enum ApiAuditEventResourceTypeChoices {
 
   """LogStream"""
   STREAM
+
+  """Organisation"""
+  ORG
 }
 
 """An enumeration."""
@@ -1069,19 +1125,24 @@ enum ApiAuditEventActorTypeChoices {
   SA
 }
 
-type ChartDataPointType {
-  index: Int
-  date: BigInt
-  data: Int
+"""
+An environment pending deletion: what listing and restoring it needs,
+and nothing of its contents.
+"""
+type DeletedEnvironmentType {
+  id: ID!
+  name: String!
+  envType: String!
+  index: Int!
+  deletedAt: DateTime!
+  deletionScheduledFor: DateTime!
+  deletionDelayed: Boolean!
+  canRestore: Boolean!
 }
 
-enum TimeRange {
-  HOUR
-  DAY
-  WEEK
-  MONTH
-  YEAR
-  ALL_TIME
+type SecretPathCountType {
+  path: String!
+  secretCount: Int!
 }
 
 type EnvironmentKeyType {
@@ -1235,6 +1296,12 @@ type SupabaseProjectType {
   region: String
 }
 
+type CoolifyApplicationType {
+  id: ID!
+  name: String!
+  fqdn: String
+}
+
 type VercelTeamProjectsType {
   id: String!
   teamName: String!
@@ -1253,6 +1320,19 @@ type VercelEnvironmentType {
   description: String
   slug: String!
   type: String
+}
+
+type NetlifyTeamType {
+  id: String!
+  name: String!
+  slug: String
+  sites: [NetlifySiteType]
+}
+
+type NetlifySiteType {
+  id: String!
+  name: String!
+  url: String
 }
 
 type RenderServiceType {
@@ -1277,12 +1357,18 @@ type AzureKeyVaultSecretType {
   contentType: String
 }
 
+type GCPSecretType {
+  name: String
+  managedByPhase: Boolean
+}
+
 type AWSValidationResultType {
   valid: Boolean!
   message: String!
   method: String
   error: String
   assumedRoleArn: String
+  roleIgnoresExternalId: Boolean
 }
 
 type StripeCheckoutDetails {
@@ -1326,6 +1412,19 @@ enum BillingPeriodEnum {
 enum PlanTypeEnum {
   PRO
   ENTERPRISE
+}
+
+type OrganisationBillingIssueType {
+  status: BillingIssueEnum!
+  invoiceUrl: String
+}
+
+"""The Stripe status of a paid subscription that is awaiting payment."""
+enum BillingIssueEnum {
+  PAST_DUE
+  UNPAID
+  INCOMPLETE
+  PAUSED
 }
 
 type StripePlanEstimate {
@@ -1651,7 +1750,7 @@ type LogStreamSourceType {
 }
 
 type Mutation {
-  createOrganisation(id: ID!, identityKey: String!, name: String!, wrappedKeyring: String!, wrappedRecovery: String!): CreateOrganisationMutation
+  createOrganisation(humanCheckToken: String, id: ID!, identityKey: String!, name: String!, wrappedKeyring: String!, wrappedRecovery: String!): CreateOrganisationMutation
   bulkInviteOrganisationMembers(invites: [InviteInput]!, orgId: ID!): BulkInviteOrganisationMembersMutation
   createOrganisationMember(identityKey: String!, inviteId: ID!, orgId: ID!, wrappedKeyring: String, wrappedRecovery: String): CreateOrganisationMemberMutation
   deleteOrganisationMember(memberId: ID!): DeleteOrganisationMemberMutation
@@ -1662,6 +1761,18 @@ type Mutation {
   The new owner must have global access (Admin role) to ensure they have all necessary keys.
   """
   transferOrganisationOwnership(billingEmail: String, newOwnerId: ID!, organisationId: ID!): TransferOrganisationOwnershipMutation
+
+  """
+  Schedule the organisation for deletion. It is locked straight away and
+  purged by a background job once the grace period ends, unless restored.
+  """
+  deleteOrganisation(organisationId: ID!): DeleteOrganisationMutation
+
+  """
+  Cancel a pending deletion before the grace period ends, or later while
+  a credential that can't be revoked blocks the purge.
+  """
+  restoreOrganisation(organisationId: ID!): RestoreOrganisationMutation
 
   """
   Re-wrap this member's keyring (SSO recovery) or establish it on
@@ -1731,21 +1842,83 @@ type Mutation {
   Nothing is enabled until a code verifies via activateMfa.
   """
   enrollMfa: EnrollMfaMutation
-  activateMfa(code: String!): ActivateMfaMutation
-  disableMfa(code: String, recoveryCode: String): DisableMfaMutation
-  regenerateRecoveryCodes(code: String, recoveryCode: String): RegenerateRecoveryCodesMutation
+  activateMfa(code: String!, passkeyCredential: String, recoveryCode: String): ActivateMfaMutation
+
+  """Remove TOTP. Recovery codes go too only if no passkey remains."""
+  disableMfa(code: String, passkeyCredential: String, recoveryCode: String): DisableMfaMutation
+  regenerateRecoveryCodes(code: String, passkeyCredential: String, recoveryCode: String): RegenerateRecoveryCodesMutation
+
+  """
+  Creation options for navigator.credentials.create(). Nothing is stored
+  until finishPasskeyRegistration verifies the browser's response.
+  """
+  beginPasskeyRegistration: BeginPasskeyRegistrationMutation
+
+  """
+  Verify a new passkey and describe it, without storing it or using its
+  challenge up, so the user can review it (and name it) before adding.
+  """
+  inspectPasskeyRegistration(credential: String!): InspectPasskeyRegistrationMutation
+  finishPasskeyRegistration(code: String, credential: String!, name: String!, passkeyCredential: String, recoveryCode: String): FinishPasskeyRegistrationMutation
+
+  """
+  Request options for proving an existing passkey ahead of a 2FA change
+  (passed back as `passkeyCredential`).
+  """
+  beginPasskeyVerification: BeginPasskeyVerificationMutation
+
+  """
+  Remove a passkey. Removing the last factor turns 2FA off and deletes
+  the recovery codes.
+  """
+  deletePasskey(code: String, passkeyCredential: String, passkeyId: ID!, recoveryCode: String): DeletePasskeyMutation
   deleteInvitation(inviteId: ID!): DeleteInviteMutation
-  createApp(appSeed: String!, appToken: String!, appVersion: Int!, id: ID!, identityKey: String!, name: String!, organisationId: ID!, wrappedKeyShare: String!): CreateAppMutation
-  rotateAppKeys(appToken: String!, id: ID!, wrappedKeyShare: String!): RotateAppKeysMutation
-  deleteApp(id: ID!): DeleteAppMutation
+  createApp(appSeed: String @deprecated(reason: "Legacy KMS is retired; ignored."), appToken: String @deprecated(reason: "Legacy KMS is retired; ignored."), appVersion: Int @deprecated(reason: "Legacy KMS is retired; ignored."), id: ID!, identityKey: String @deprecated(reason: "Legacy KMS is retired; ignored."), name: String!, organisationId: ID!, wrappedKeyShare: String @deprecated(reason: "Legacy KMS is retired; ignored.")): CreateAppMutation
+
+  """
+  Schedule the app for deletion. It is locked straight away and purged by
+  a background job once the grace period ends, unless restored. With
+  `immediately`, there is no grace period and no restore.
+  """
+  deleteApp(id: ID!, immediately: Boolean = false): DeleteAppMutation
+
+  """
+  Delete an app that is scheduled for deletion without waiting for the
+  rest of its grace period. It can no longer be restored.
+  """
+  deleteAppNow(id: ID!): DeleteAppNowMutation
+
+  """
+  Cancel an app's pending deletion before the grace period ends, or later
+  while a credential that can't be revoked blocks the purge.
+  """
+  restoreApp(id: ID!): RestoreAppMutation
   updateAppInfo(description: String, id: ID!, name: String): UpdateAppInfoMutation
   addAppMember(appId: ID, envKeys: [EnvironmentKeyInput], memberId: ID, memberType: MemberType): AddAppMemberMutation
   bulkAddAppMembers(appId: ID!, members: [AppMemberInputType]!): BulkAddAppMembersMutation
   removeAppMember(appId: ID, memberId: ID, memberType: MemberType): RemoveAppMemberMutation
   updateMemberEnvironmentScope(appId: ID, envKeys: [EnvironmentKeyInput], memberId: ID, memberType: MemberType): UpdateMemberEnvScopeMutation
   createEnvironment(adminKeys: [EnvironmentKeyInput], environmentData: EnvironmentInput!, wrappedSalt: String, wrappedSeed: String): CreateEnvironmentMutation
-  deleteEnvironment(environmentId: ID!): DeleteEnvironmentMutation
-  renameEnvironment(environmentId: ID!, name: String!): RenameEnvironmentMutation
+
+  """
+  Schedule the environment for deletion. It is locked straight away and
+  purged by a background job once the grace period ends, unless restored.
+  With `immediately`, there is no grace period and no restore.
+  """
+  deleteEnvironment(environmentId: ID!, immediately: Boolean = false): DeleteEnvironmentMutation
+
+  """
+  Delete an environment that is scheduled for deletion without waiting
+  for the rest of its grace period. It can no longer be restored.
+  """
+  deleteEnvironmentNow(environmentId: ID!): DeleteEnvironmentNowMutation
+
+  """
+  Cancel an environment's pending deletion before the grace period ends,
+  or later while a credential that can't be revoked blocks the purge.
+  """
+  restoreEnvironment(environmentId: ID!): RestoreEnvironmentMutation
+  renameEnvironment(color: String, environmentId: ID!, name: String!): RenameEnvironmentMutation
   updateEnvironmentOrder(appId: ID!, environmentOrder: [ID]!): UpdateEnvironmentOrderMutation
   createEnvironmentToken(envId: ID!, identityKey: String!, name: String!, token: String!, wrappedKeyShare: String!): CreateEnvironmentTokenMutation
   createCustomRole(color: String, description: String, name: String, organisationId: ID!, permissions: JSONString): CreateCustomRoleMutation
@@ -1786,7 +1959,7 @@ type Mutation {
   updateServiceAccountHandlers(handlers: [ServiceAccountHandlerInput], organisationId: ID): UpdateServiceAccountHandlersMutation
   updateServiceAccount(identityIds: [ID!], name: String, roleId: ID, serviceAccountId: ID): UpdateServiceAccountMutation
   deleteServiceAccount(serviceAccountId: ID): DeleteServiceAccountMutation
-  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, serviceAccountId: ID, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
+  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
 
   """
   Create a service account token using server-side key management.
@@ -1808,24 +1981,54 @@ type Mutation {
   createCloudflarePagesSync(credentialId: ID, deploymentId: ID, envId: ID, path: String, projectEnv: String, projectName: String): CreateCloudflarePagesSync
   createCloudflareWorkersSync(credentialId: ID, envId: ID, path: String, workerName: String): CreateCloudflareWorkersSync
   createAwsSecretSync(credentialId: ID, envId: ID, kmsId: String, path: String, secretName: String): CreateAWSSecretsManagerSync
+  createAwsParameterStoreSync(configAsString: Boolean, credentialId: ID, envId: ID, kmsKeyId: String, parameterPath: String, path: String, region: String): CreateAWSParameterStoreSync
   createGhActionsSync(credentialId: ID, envId: ID, environmentName: String, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubActionsSync
   createGhDependabotSync(credentialId: ID, envId: ID, orgSync: Boolean, owner: String, path: String, repoName: String, repoVisibility: String): CreateGitHubDependabotSync
   createVaultSync(credentialId: ID, engine: String, envId: ID, path: String, vaultPath: String): CreateVaultSync
   createNomadSync(credentialId: ID, envId: ID, nomadNamespace: String, nomadPath: String, path: String): CreateNomadSync
-  createGitlabCiSync(credentialId: ID, envId: ID, isGroup: Boolean, masked: Boolean, path: String, protected: Boolean, resourceId: String, resourcePath: String): CreateGitLabCISync
+  createGitlabCiSync(credentialId: ID, envId: ID, environmentScope: String, isGroup: Boolean, masked: Boolean, path: String, protected: Boolean, resourceId: String, resourcePath: String): CreateGitLabCISync
   createRailwaySync(credentialId: ID, envId: ID, path: String, railwayEnvironment: RailwayResourceInput, railwayProject: RailwayResourceInput, railwayService: RailwayResourceInput): CreateRailwaySync
   createSupabaseSync(credentialId: ID, envId: ID, path: String, projectName: String, projectRef: String): CreateSupabaseSync
+  createCoolifySync(applicationName: String, applicationUuid: String, credentialId: ID, envId: ID, path: String, syncPreview: Boolean): CreateCoolifySync
   createVercelSync(credentialId: ID, envId: ID, environment: String, path: String, projectId: String, projectName: String, secretType: String, teamId: String, teamName: String): CreateVercelSync
+  createNetlifySync(branch: String, context: String, credentialId: ID, envId: ID, path: String, secret: Boolean, siteId: String): CreateNetlifySync
   createRenderSync(credentialId: ID, envId: ID, path: String, resourceId: String, resourceName: String, resourceType: RenderResourceType, secretFileName: String): CreateRenderSync
   createAzureKeyVaultSync(credentialId: ID, envId: ID, path: String, secretName: String, syncMode: String, vaultUri: String): CreateAzureKeyVaultSync
+
+  """
+  Mint the signing identity for a new Google Cloud credential.
+  
+  Nothing is stored here. The identity goes to the browser in a package only
+  this server can open, and comes back with createProviderCredentials, so
+  the private key is never readable there.
+  """
+  generateGcpWorkloadIdentityKey(organisationId: ID!): GenerateGCPWorkloadIdentityKey
+
+  """
+  Make the External ID for an AWS role. Nothing is stored here: the ID
+  comes back with createProviderCredentials or updateProviderCredentials.
+  """
+  generateAwsExternalId(organisationId: ID!): GenerateAWSExternalId
+
+  """
+  Exchange a token with Google using credentials that aren't saved yet:
+  the identity package and provider name createProviderCredentials takes.
+  
+  Google doesn't check an uploaded JWKS, so this is where a wrong key,
+  issuer, subject or provider name first shows up.
+  """
+  validateGcpWorkloadIdentity(credentials: JSONString!, organisationId: ID!): ValidateGCPWorkloadIdentity
+  createGcpSecretManagerSync(credentialId: ID, envId: ID, kmsKeyName: String, location: String, path: String, prefix: String, projectId: String, secretName: String, syncMode: String): CreateGCPSecretManagerSync
   createUserToken(expiry: BigInt, identityKey: String!, name: String!, orgId: ID!, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
   deleteUserToken(tokenId: ID!): DeleteUserTokenMutation
   createSecretFolder(envId: ID, name: String, path: String): CreateSecretFolderMutation
+
+  """
+  Renames a folder, or moves it under another, with everything inside it.
+  """
+  updateSecretFolder(folderId: ID!, name: String, path: String): UpdateSecretFolderMutation
   deleteSecretFolder(folderId: ID): DeleteSecretFolderMutation
   createSecretTag(color: String!, name: String!, orgId: ID!): CreateSecretTagMutation
-  createSecret(secretData: SecretInput): CreateSecretMutation
-  editSecret(id: ID!, secretData: SecretInput): EditSecretMutation
-  deleteSecret(id: ID!): DeleteSecretMutation
   readSecret(ids: [ID]): ReadSecretMutation
   createSecrets(secretsData: [SecretInput]!): BulkCreateSecretMutation
   editSecrets(secretsData: [SecretInput]!): BulkEditSecretMutation
@@ -1904,6 +2107,22 @@ The new owner must have global access (Admin role) to ensure they have all neces
 """
 type TransferOrganisationOwnershipMutation {
   ok: Boolean
+}
+
+"""
+Schedule the organisation for deletion. It is locked straight away and
+purged by a background job once the grace period ends, unless restored.
+"""
+type DeleteOrganisationMutation {
+  organisation: OrganisationType
+}
+
+"""
+Cancel a pending deletion before the grace period ends, or later while
+a credential that can't be revoked blocks the purge.
+"""
+type RestoreOrganisationMutation {
+  organisation: OrganisationType
 }
 
 """
@@ -2011,12 +2230,63 @@ type ActivateMfaMutation {
   recoveryCodes: [String]
 }
 
+"""Remove TOTP. Recovery codes go too only if no passkey remains."""
 type DisableMfaMutation {
   ok: Boolean
 }
 
 type RegenerateRecoveryCodesMutation {
   recoveryCodes: [String]
+}
+
+"""
+Creation options for navigator.credentials.create(). Nothing is stored
+until finishPasskeyRegistration verifies the browser's response.
+"""
+type BeginPasskeyRegistrationMutation {
+  options: JSONString
+}
+
+"""
+Verify a new passkey and describe it, without storing it or using its
+challenge up, so the user can review it (and name it) before adding.
+"""
+type InspectPasskeyRegistrationMutation {
+  passkey: PasskeyCandidateType
+}
+
+"""A verified but not yet stored passkey, for the user to review."""
+type PasskeyCandidateType {
+  credentialId: String!
+  suggestedName: String!
+  kind: String!
+  aaguid: String
+  authenticatorName: String
+  transports: [String!]!
+  synced: Boolean!
+  prfEnabled: Boolean!
+  publicKey: JSONString
+}
+
+type FinishPasskeyRegistrationMutation {
+  passkey: PasskeyType
+  recoveryCodes: [String]
+}
+
+"""
+Request options for proving an existing passkey ahead of a 2FA change
+(passed back as `passkeyCredential`).
+"""
+type BeginPasskeyVerificationMutation {
+  options: JSONString
+}
+
+"""
+Remove a passkey. Removing the last factor turns 2FA off and deletes
+the recovery codes.
+"""
+type DeletePasskeyMutation {
+  ok: Boolean
 }
 
 type DeleteInviteMutation {
@@ -2027,12 +2297,30 @@ type CreateAppMutation {
   app: AppType
 }
 
-type RotateAppKeysMutation {
-  app: AppType
-}
-
+"""
+Schedule the app for deletion. It is locked straight away and purged by
+a background job once the grace period ends, unless restored. With
+`immediately`, there is no grace period and no restore.
+"""
 type DeleteAppMutation {
   ok: Boolean
+  app: DeletedAppType
+}
+
+"""
+Delete an app that is scheduled for deletion without waiting for the
+rest of its grace period. It can no longer be restored.
+"""
+type DeleteAppNowMutation {
+  app: DeletedAppType
+}
+
+"""
+Cancel an app's pending deletion before the grace period ends, or later
+while a credential that can't be revoked blocks the purge.
+"""
+type RestoreAppMutation {
+  app: AppType
 }
 
 type UpdateAppInfoMutation {
@@ -2080,10 +2368,33 @@ input EnvironmentInput {
   wrappedSeed: String!
   wrappedSalt: String!
   identityKey: String!
+  color: String
 }
 
+"""
+Schedule the environment for deletion. It is locked straight away and
+purged by a background job once the grace period ends, unless restored.
+With `immediately`, there is no grace period and no restore.
+"""
 type DeleteEnvironmentMutation {
   ok: Boolean
+  environment: DeletedEnvironmentType
+}
+
+"""
+Delete an environment that is scheduled for deletion without waiting
+for the rest of its grace period. It can no longer be restored.
+"""
+type DeleteEnvironmentNowMutation {
+  environment: DeletedEnvironmentType
+}
+
+"""
+Cancel an environment's pending deletion before the grace period ends,
+or later while a credential that can't be revoked blocks the purge.
+"""
+type RestoreEnvironmentMutation {
+  environment: EnvironmentType
 }
 
 type RenameEnvironmentMutation {
@@ -2333,6 +2644,10 @@ type CreateAWSSecretsManagerSync {
   sync: EnvironmentSyncType
 }
 
+type CreateAWSParameterStoreSync {
+  sync: EnvironmentSyncType
+}
+
 type CreateGitHubActionsSync {
   sync: EnvironmentSyncType
 }
@@ -2366,7 +2681,15 @@ type CreateSupabaseSync {
   sync: EnvironmentSyncType
 }
 
+type CreateCoolifySync {
+  sync: EnvironmentSyncType
+}
+
 type CreateVercelSync {
+  sync: EnvironmentSyncType
+}
+
+type CreateNetlifySync {
   sync: EnvironmentSyncType
 }
 
@@ -2383,6 +2706,55 @@ type CreateAzureKeyVaultSync {
   sync: EnvironmentSyncType
 }
 
+"""
+Mint the signing identity for a new Google Cloud credential.
+
+Nothing is stored here. The identity goes to the browser in a package only
+this server can open, and comes back with createProviderCredentials, so
+the private key is never readable there.
+"""
+type GenerateGCPWorkloadIdentityKey {
+  key: GCPWorkloadIdentityKeyType
+}
+
+type GCPWorkloadIdentityKeyType {
+  issuer: String
+  subject: String
+  keyId: String
+  jwks: String
+  sealedIdentity: String
+}
+
+"""
+Make the External ID for an AWS role. Nothing is stored here: the ID
+comes back with createProviderCredentials or updateProviderCredentials.
+"""
+type GenerateAWSExternalId {
+  externalId: AWSExternalIdType
+}
+
+type AWSExternalIdType {
+  externalId: String
+  sealedExternalId: String
+  principalArn: String
+}
+
+"""
+Exchange a token with Google using credentials that aren't saved yet:
+the identity package and provider name createProviderCredentials takes.
+
+Google doesn't check an uploaded JWKS, so this is where a wrong key,
+issuer, subject or provider name first shows up.
+"""
+type ValidateGCPWorkloadIdentity {
+  valid: Boolean
+  error: String
+}
+
+type CreateGCPSecretManagerSync {
+  sync: EnvironmentSyncType
+}
+
 type CreateUserTokenMutation {
   ok: Boolean
   userToken: UserTokenType
@@ -2396,6 +2768,13 @@ type CreateSecretFolderMutation {
   folder: SecretFolderType
 }
 
+"""
+Renames a folder, or moves it under another, with everything inside it.
+"""
+type UpdateSecretFolderMutation {
+  folder: SecretFolderType
+}
+
 type DeleteSecretFolderMutation {
   ok: Boolean
 }
@@ -2404,8 +2783,12 @@ type CreateSecretTagMutation {
   tag: SecretTagType
 }
 
-type CreateSecretMutation {
-  secret: SecretType
+type ReadSecretMutation {
+  ok: Boolean
+}
+
+type BulkCreateSecretMutation {
+  secrets: [SecretType]
 }
 
 input SecretInput {
@@ -2418,22 +2801,6 @@ input SecretInput {
   tags: [String]
   comment: String
   type: String
-}
-
-type EditSecretMutation {
-  secret: SecretType
-}
-
-type DeleteSecretMutation {
-  secret: SecretType
-}
-
-type ReadSecretMutation {
-  ok: Boolean
-}
-
-type BulkCreateSecretMutation {
-  secrets: [SecretType]
 }
 
 type BulkEditSecretMutation {

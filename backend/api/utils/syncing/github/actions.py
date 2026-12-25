@@ -9,7 +9,9 @@ import base64
 import datetime
 from django.apps import apps
 from django.conf import settings
+from api.utils import safe_requests
 from api.utils.network import validate_url_is_safe
+from api.utils.safe_requests import describe_error, describe_response
 
 GITHUB_CLOUD_API_URL = "https://api.github.com"
 
@@ -43,6 +45,14 @@ def normalize_api_host(api_host):
         return stripped_host
 
 
+def response_error(response, api_host):
+    """What an error message says about a failed response: GitHub's own answer,
+    or for a self-hosted GitHub whatever describe_response allows."""
+    if api_host == GITHUB_CLOUD_API_URL:
+        return response.text
+    return describe_response(response)
+
+
 def list_repos(credential_id):
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
 
@@ -63,7 +73,7 @@ def list_repos(credential_id):
 
     def fetch_repos(url, token):
         headers = {"Authorization": f"Bearer {token}"}
-        response = requests.get(url, headers=headers)
+        response = safe_requests.get(url, headers=headers)
         return response
 
     def serialize_repos(repos):
@@ -92,7 +102,7 @@ def list_repos(credential_id):
             page += 1
         else:
             raise Exception(
-                f"Error fetching user repositories: {user_repos_response.text}"
+                f"Error fetching user repositories: {response_error(user_repos_response, api_host)}"
             )
 
     return all_repos
@@ -109,7 +119,7 @@ def list_orgs(credential_id):
     )
 
     api_host = GITHUB_CLOUD_API_URL
-    if "host" in credential.credentials:
+    if "host_url" in credential.credentials:
         api_host = decrypt_asymmetric(
             credential.credentials["api_url"], sk.hex(), pk.hex()
         )
@@ -125,11 +135,11 @@ def list_orgs(credential_id):
     page = 1
 
     while True:
-        response = requests.get(
+        response = safe_requests.get(
             f"{api_host}/user/orgs?per_page=100&page={page}", headers=headers
         )
         if response.status_code != 200:
-            raise Exception(f"Error fetching organizations: {response.text}")
+            raise Exception(f"Error fetching organizations: {response_error(response, api_host)}")
 
         orgs_on_page = response.json()
         if not orgs_on_page:
@@ -193,11 +203,13 @@ def list_environments(credential_id, owner, repo_name):
     page = 1
     while True:
         url = f"{api_host}/repos/{owner}/{repo_name}/environments?per_page=100&page={page}"
-        response = requests.get(url, headers=headers)
+        response = safe_requests.get(url, headers=headers)
         if response.status_code != 200:
-            raise Exception(
-                f"Error fetching environments: {response.status_code} {response.text}"
-            )
+            detail = response_error(response, api_host)
+            if detail == response.text:
+                # The body alone doesn't say what the status was
+                detail = f"{response.status_code} {detail}"
+            raise Exception(f"Error fetching environments: {detail}")
 
         payload = response.json()
         items = payload.get("environments", [])
@@ -219,7 +231,7 @@ def encrypt_secret(public_key: str, secret_value: str) -> str:
 def check_rate_limit(access_token, api_host=GITHUB_CLOUD_API_URL):
     api_host = normalize_api_host(api_host)
     headers = {"Authorization": f"token {access_token}"}
-    response = requests.get(f"{api_host}/rate_limit", headers=headers)
+    response = safe_requests.get(f"{api_host}/rate_limit", headers=headers)
     rate_limit = response.json().get("resources", {}).get("core", {})
     if rate_limit.get("remaining", 1) == 0:
         print(
@@ -234,7 +246,7 @@ def get_all_secrets(repo, owner, headers, api_host=GITHUB_CLOUD_API_URL):
     all_secrets = []
     page = 1
     while True:
-        response = requests.get(
+        response = safe_requests.get(
             f"{api_host}/repos/{owner}/{repo}/actions/secrets?page={page}",
             headers=headers,
         )
@@ -252,7 +264,7 @@ def get_all_env_secrets(
     all_secrets = []
     page = 1
     while True:
-        response = requests.get(
+        response = safe_requests.get(
             f"{api_host}/repos/{owner}/{repo}/environments/{environment_name}/secrets?page={page}",
             headers=headers,
         )
@@ -289,7 +301,7 @@ def sync_github_secrets(
                 f"{api_host}/repos/{owner}/{repo}/actions/secrets/public-key"
             )
 
-        public_key_response = requests.get(public_key_url, headers=headers)
+        public_key_response = safe_requests.get(public_key_url, headers=headers)
         if public_key_response.status_code != 200:
             if public_key_response.status_code == 404:
                 return False, {
@@ -298,7 +310,7 @@ def sync_github_secrets(
                 }
             return False, {
                 "response_code": public_key_response.status_code,
-                "message": f"Failed to fetch repository public key: {public_key_response.text}",
+                "message": f"Failed to fetch repository public key: {response_error(public_key_response, api_host)}",
             }
 
         public_key = public_key_response.json()
@@ -327,12 +339,12 @@ def sync_github_secrets(
                 secret_url = f"{api_host}/repos/{owner}/{repo}/environments/{environment_name}/secrets/{key}"
             else:
                 secret_url = f"{api_host}/repos/{owner}/{repo}/actions/secrets/{key}"
-            response = requests.put(secret_url, headers=headers, json=secret_data)
+            response = safe_requests.put(secret_url, headers=headers, json=secret_data)
 
             if response.status_code not in [201, 204]:
                 return False, {
                     "response_code": response.status_code,
-                    "message": f"Error syncing secret '{key}': {response.text}",
+                    "message": f"Error syncing secret '{key}': {response_error(response, api_host)}",
                 }
 
         for secret_name in existing_secret_names:
@@ -343,17 +355,17 @@ def sync_github_secrets(
                     delete_url = (
                         f"{api_host}/repos/{owner}/{repo}/actions/secrets/{secret_name}"
                     )
-                delete_response = requests.delete(delete_url, headers=headers)
+                delete_response = safe_requests.delete(delete_url, headers=headers)
                 if delete_response.status_code != 204:
                     return False, {
                         "response_code": delete_response.status_code,
-                        "message": f"Error deleting secret '{secret_name}': {delete_response.text}",
+                        "message": f"Error deleting secret '{secret_name}': {response_error(delete_response, api_host)}",
                     }
 
         return True, {"message": "Secrets synced successfully"}
 
     except requests.RequestException as e:
-        return False, {"message": f"HTTP request error: {str(e)}"}
+        return False, {"message": f"HTTP request error: {describe_error(e)}"}
     except json.JSONDecodeError:
         return False, {"message": "Error decoding JSON response"}
     except Exception as e:
@@ -368,7 +380,7 @@ def get_all_org_secrets(org, headers, api_host=GITHUB_CLOUD_API_URL):
     all_secrets = []
     page = 1
     while True:
-        response = requests.get(
+        response = safe_requests.get(
             f"{api_host}/orgs/{org}/actions/secrets?page={page}",
             headers=headers,
         )
@@ -405,7 +417,7 @@ def sync_github_org_secrets(
 
         public_key_url = f"{api_host}/orgs/{org}/actions/secrets/public-key"
 
-        public_key_response = requests.get(public_key_url, headers=headers)
+        public_key_response = safe_requests.get(public_key_url, headers=headers)
         if public_key_response.status_code != 200:
             if public_key_response.status_code == 404:
                 return False, {
@@ -414,7 +426,7 @@ def sync_github_org_secrets(
                 }
             return False, {
                 "response_code": public_key_response.status_code,
-                "message": f"Failed to fetch organization public key: {public_key_response.text}",
+                "message": f"Failed to fetch organization public key: {response_error(public_key_response, api_host)}",
             }
 
         public_key = public_key_response.json()
@@ -439,28 +451,28 @@ def sync_github_org_secrets(
                 "visibility": visibility,
             }
             secret_url = f"{api_host}/orgs/{org}/actions/secrets/{key}"
-            response = requests.put(secret_url, headers=headers, json=secret_data)
+            response = safe_requests.put(secret_url, headers=headers, json=secret_data)
 
             if response.status_code not in [201, 204]:
                 return False, {
                     "response_code": response.status_code,
-                    "message": f"Error syncing secret '{key}': {response.text}",
+                    "message": f"Error syncing secret '{key}': {response_error(response, api_host)}",
                 }
 
         for secret_name in existing_secret_names:
             if secret_name not in local_secrets:
                 delete_url = f"{api_host}/orgs/{org}/actions/secrets/{secret_name}"
-                delete_response = requests.delete(delete_url, headers=headers)
+                delete_response = safe_requests.delete(delete_url, headers=headers)
                 if delete_response.status_code != 204:
                     return False, {
                         "response_code": delete_response.status_code,
-                        "message": f"Error deleting secret '{secret_name}': {delete_response.text}",
+                        "message": f"Error deleting secret '{secret_name}': {response_error(delete_response, api_host)}",
                     }
 
         return True, {"message": "Organization secrets synced successfully"}
 
     except requests.RequestException as e:
-        return False, {"message": f"HTTP request error: {str(e)}"}
+        return False, {"message": f"HTTP request error: {describe_error(e)}"}
     except json.JSONDecodeError:
         return False, {"message": "Error decoding JSON response"}
     except Exception as e:

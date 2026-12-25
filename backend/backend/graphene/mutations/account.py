@@ -77,43 +77,15 @@ def revoke_lease_now(lease):
     deletes the row leaves the scheduled job re-fetching a gone id, leaking
     the provider credential forever.
     """
-    import django_rq
-
-    from ee.integrations.secrets.dynamic.exceptions import LeaseAlreadyRevokedError
-
-    if lease.secret.provider != "aws":
-        logger.warning(
-            "Unknown dynamic secret provider %s for lease %s — skipping revoke",
-            lease.secret.provider,
-            lease.id,
-        )
-        return
-
-    from ee.integrations.secrets.dynamic.aws.utils import (
-        revoke_aws_dynamic_secret_lease,
-    )
+    from ee.integrations.secrets.dynamic.utils import revoke_lease_now as revoke
 
     try:
-        revoke_aws_dynamic_secret_lease(lease.id, manual=True)
-    except LeaseAlreadyRevokedError:
-        pass  # idempotent retry
+        revoke(lease)
     except Exception:
         logger.exception("Failed to revoke dynamic secret lease %s", lease.id)
         raise GraphQLError(
             "Failed to revoke active dynamic credentials. Please try again."
         )
-
-    if lease.cleanup_job_id:
-        try:
-            scheduler = django_rq.get_scheduler("scheduled-jobs")
-            scheduler.cancel(lease.cleanup_job_id)
-        except Exception:
-            # Best-effort: the orphaned job no-ops against a revoked lease.
-            logger.warning(
-                "Failed to cancel cleanup job %s for lease %s",
-                lease.cleanup_job_id,
-                lease.id,
-            )
 
 
 class DeleteAccountMutation(graphene.Mutation):
@@ -403,8 +375,10 @@ class RequestEmailChangeMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, new_email):
         from api.emails import send_email_change_code
+        from api.utils.disposable_email import is_disposable_email
         from api.views.auth_password import (
             _check_email_domain_allowed,
+            _is_valid_email,
             _skip_email_verification,
             _smtp_configured,
         )
@@ -422,12 +396,17 @@ class RequestEmailChangeMutation(graphene.Mutation):
             )
 
         new_email = (new_email or "").lower().strip()
-        if "@" not in new_email or "." not in new_email.split("@")[-1]:
+        if not _is_valid_email(new_email):
             raise GraphQLError("Invalid email address.")
         if new_email == (user.email or "").lower().strip():
             raise GraphQLError("That is already your account email.")
         if not _check_email_domain_allowed(new_email):
             raise GraphQLError("This email domain is not allowed on this instance.")
+        if settings.APP_HOST == "cloud" and is_disposable_email(new_email):
+            raise GraphQLError(
+                "This email domain is not supported. "
+                "Please use a different email address."
+            )
 
         User = get_user_model()
         if User.objects.filter(email__iexact=new_email).exclude(pk=user.pk).exists():

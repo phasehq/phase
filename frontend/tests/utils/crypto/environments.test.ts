@@ -5,7 +5,7 @@ import {
   newEnvWrapKey,
   encryptedEnvSeed,
   envKeyring,
-  decryptAppSeed,
+  decryptedEnvSeed,
 } from '@/utils/crypto'
 
 describe('New Environment Key Generation Tests', () => {
@@ -73,23 +73,23 @@ describe('Environment Seed Encryption and Decryption Tests', () => {
     expect(encryptedSeed).toMatch(/^[a-f0-9]+$/)
   })
 
-  test('decryptedAppSeed retrieves original seed', async () => {
+  test('decryptedEnvSeed retrieves original seed', async () => {
     const encryptedSeed = await encryptedEnvSeed(exampleSeed, encryptionKey)
-    const decryptedSeed = await decryptAppSeed(encryptedSeed, encryptionKey)
+    const decryptedSeed = await decryptedEnvSeed(encryptedSeed, encryptionKey)
     expect(decryptedSeed).toBe(exampleSeed)
   })
 
-  test('decryptedAppSeed with incorrect key fails', async () => {
+  test('decryptedEnvSeed with incorrect key fails', async () => {
     const encryptedSeed = await encryptedEnvSeed(exampleSeed, encryptionKey)
     const wrongKey = 'f1e2d3c4b5a697887766554433221100ffeeddccbbaa99887766554433221100'
 
-    await expect(decryptAppSeed(encryptedSeed, wrongKey)).rejects.toThrow()
+    await expect(decryptedEnvSeed(encryptedSeed, wrongKey)).rejects.toThrow()
   })
 
-  test('decryptedAppSeed with incorrect encrypted seed fails', async () => {
+  test('decryptedEnvSeed with incorrect encrypted seed fails', async () => {
     const incorrectEncryptedSeed = 'abcdef'
 
-    await expect(decryptAppSeed(incorrectEncryptedSeed, encryptionKey)).rejects.toThrow()
+    await expect(decryptedEnvSeed(incorrectEncryptedSeed, encryptionKey)).rejects.toThrow()
   })
 })
 
@@ -108,4 +108,34 @@ describe('Environment Keyring Tests', () => {
     expect(keyring.privateKey).toMatch(/^[a-f0-9]+$/)
   })
 
+})
+
+describe('encryptSecretsForEnv', () => {
+  test('a secret encrypted for an env reads back with its keys, and its digest uses its salt', async () => {
+    const { ApiSecretTypeChoices } = await import('@/apollo/graphql')
+    const { decryptAsymmetric, digest, encryptSecretsForEnv } = await import('@/utils/crypto')
+    const keys = await envKeyring(await newEnvSeed())
+    const salt = await newEnvSalt()
+
+    const [input] = await encryptSecretsForEnv(
+      [
+        {
+          key: 'DATABASE_URL',
+          value: 'postgres://localhost',
+          comment: 'primary',
+          path: '/workers',
+          type: ApiSecretTypeChoices.Sealed,
+          tags: [{ id: 'tag-1', name: 'db', color: '#000' }],
+        },
+      ],
+      { id: 'env-1', identityKey: keys.publicKey, salt }
+    )
+
+    const read = (ciphertext: string) => decryptAsymmetric(ciphertext, keys.privateKey, keys.publicKey)
+    expect(await read(input.key)).toBe('DATABASE_URL')
+    expect(await read(input.value)).toBe('postgres://localhost')
+    expect(await read(input.comment!)).toBe('primary')
+    expect(input.keyDigest).toBe(await digest('DATABASE_URL', salt))
+    expect(input).toMatchObject({ envId: 'env-1', path: '/workers', type: 'sealed', tags: ['tag-1'] })
+  })
 })

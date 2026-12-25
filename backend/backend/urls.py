@@ -34,6 +34,7 @@ from api.views.auth import (
     logout_view,
     health_check,
     csrf_token,
+    auth_config,
     github_integration_authorize,
     github_integration_callback,
     SecretsTokensView,
@@ -53,10 +54,9 @@ from api.views.auth_password import (
     email_check,
     invite_lookup,
 )
-from api.views.auth_mfa import mfa_verify
+from api.views.auth_mfa import mfa_options, mfa_verify
 from api.views.identities.aws.iam import aws_iam_auth
 from api.views.identities.azure.entra import azure_entra_auth
-from api.views.kms import kms
 
 CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
@@ -72,6 +72,7 @@ urlpatterns = [
     # Auth endpoints
     path("auth/me/", auth_me),
     path("auth/csrf/", csrf_token),
+    path("auth/config/", auth_config),
     path("auth/sso/org/<str:config_id>/authorize/", OrgSSOAuthorizeView.as_view()),
     path("auth/sso/<str:provider>/authorize/", SSOAuthorizeView.as_view()),
     path("auth/sso/<str:provider>/callback/", SSOCallbackView.as_view()),
@@ -82,9 +83,10 @@ urlpatterns = [
     path("auth/verify-email/<str:token>/", verify_email),
     path("auth/email/check/", email_check),
     path("auth/invite/<str:invite_id>/", invite_lookup),
-    # TOTP login completion — pre-login (no session auth), so it can't ride
+    # 2FA login completion — pre-login (no session auth), so it can't ride
     # the private GraphQL view; identity/MFA management lives in GraphQL.
     # CSRF is enforced in-view (DRF views bypass the middleware).
+    path("auth/mfa/options/", mfa_options),
     path("auth/mfa/verify/", mfa_verify),
     # GraphQL API — CSRF-enforced (session-authenticated mutations)
     path("graphql/", PrivateGraphQLView.as_view(graphiql=True)),
@@ -156,7 +158,6 @@ if CLOUD_HOSTED:
     from ee.billing.webhooks.stripe import stripe_webhook
 
     cloud_urls = [
-        path("kms/<app_id>", kms),
         path("stripe/webhook/", stripe_webhook, name="stripe-webhook"),
     ]
     urlpatterns.extend(cloud_urls)
@@ -167,3 +168,5 @@ try:
         urlpatterns.append(path("admin/", admin.site.urls))
 except Exception as e:
     pass
+
+handler500 = "backend.exceptions.server_error"

@@ -116,14 +116,9 @@ const CreateServiceAccountTokenDialog = forwardRef(
               serviceAccountKeyringString
             ) as OrganisationKeyring
 
-            const saKxKeys = {
-              publicKey: await getUserKxPublicKey(serviceAccountKeys.publicKey),
-              privateKey: await getUserKxPrivateKey(serviceAccountKeys.privateKey),
-            }
-
             const { pssService, mutationPayload } = await generateSAToken(
               serviceAccount.id,
-              saKxKeys,
+              serviceAccountKeys,
               name,
               expiry.getExpiry()
             )
@@ -316,10 +311,12 @@ const CreateServiceAccountTokenDialog = forwardRef(
                             <Button variant="secondary">View Docs</Button>
                           </Link>
                         </div>
-                        <CliCommand
-                          prefix="curl"
-                          command={`--request GET --url '${getApiHost()}/v1/secrets/?app_id=\${appId}&env=development' --header 'Authorization: Bearer ${apiSAToken}'`}
-                        />
+                        <div className="ph-no-capture">
+                          <CliCommand
+                            prefix="curl"
+                            command={`--request GET --url '${getApiHost()}/v1/secrets/?app_id=\${appId}&env=development' --header 'Authorization: Bearer ${apiSAToken}'`}
+                          />
+                        </div>
                       </div>
                     </div>
                   </Tab.Panel>
@@ -351,7 +348,7 @@ const CreateServiceAccountTokenDialog = forwardRef(
                               ) : (
                                 <FaCircle />
                               )}
-                              {option.name}
+                              <span>{option.name}</span>
                             </Button>
                           </div>
                         )}

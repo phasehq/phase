@@ -21,6 +21,7 @@ import { LiaAws } from 'react-icons/lia'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { organisationContext } from '@/contexts/organisationContext'
 import { Input } from '@/components/common/Input'
+import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
 export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => void }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -161,7 +162,7 @@ export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => v
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          {env.name}
+                          <span>{env.name}</span>
                         </div>
                       )}
                     </RadioGroup.Option>
@@ -169,7 +170,7 @@ export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => v
                 </div>
               </RadioGroup>
 
-              <Input value={path} setValue={setPath} label="Path" />
+              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
             </div>
 
             <div className="flex justify-between items-center gap-4 py-8">
@@ -189,7 +190,7 @@ export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => v
                 )}
               >
                 {createNewSecret ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                Create new AWS Secret
+                <span>Create new AWS Secret</span>
               </div>
 
               <div
@@ -202,7 +203,7 @@ export const CreateAWSSecretsSync = (props: { appId: string; closeModal: () => v
                 )}
               >
                 {!createNewSecret ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                Use existing AWS Secret
+                <span>Use existing AWS Secret</span>
               </div>
 
               {createNewSecret ? (

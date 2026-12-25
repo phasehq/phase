@@ -16,6 +16,7 @@ import clsx from 'clsx'
 import { CreateTeamDialog } from './_components/CreateTeamDialog'
 import { RoleLabel } from '@/components/users/RoleLabel'
 import { TeamListSkeleton } from '@/components/access/TeamListSkeleton'
+import { plural } from '@/utils/copy'
 
 export default function Teams(props: { params: Promise<{ team: string }> }) {
   const params = use(props.params)
@@ -55,7 +56,7 @@ export default function Teams(props: { params: Promise<{ team: string }> }) {
 
   if (!organisation)
     return (
-      <div className="flex items-center justify-center p-10">
+      <div className="flex items-center justify-center h-full w-full">
         <Spinner size="md" />
       </div>
     )
@@ -70,7 +71,7 @@ export default function Teams(props: { params: Promise<{ team: string }> }) {
           </p>
         </div>
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative flex items-center bg-zinc-100 dark:bg-zinc-800 rounded-md px-2 w-full max-w-sm">
               <div>
                 <FaSearch className="text-neutral-500" />
@@ -165,18 +166,14 @@ export default function Teams(props: { params: Promise<{ team: string }> }) {
                             {memberCount > 0 && (
                               <div className="flex items-center gap-1.5 text-2xs text-neutral-500">
                                 <FaUsers className="text-xs shrink-0" />
-                                <span>
-                                  {memberCount} member{memberCount !== 1 ? 's' : ''}
-                                </span>
+                                <span>{plural(memberCount, 'member')}</span>
                                 {team.memberRole && <RoleLabel role={team.memberRole} size="xs" />}
                               </div>
                             )}
                             {saCount > 0 && (
                               <div className="flex items-center gap-1.5 text-2xs text-neutral-500">
                                 <FaRobot className="text-xs shrink-0" />
-                                <span>
-                                  {saCount} service account{saCount !== 1 ? 's' : ''}
-                                </span>
+                                <span>{plural(saCount, 'service account')}</span>
                                 {team.serviceAccountRole && <RoleLabel role={team.serviceAccountRole} size="xs" />}
                               </div>
                             )}

@@ -1,9 +1,12 @@
 import uuid
+from datetime import datetime, timezone
+
 import pytest
 from unittest.mock import Mock, MagicMock, patch, PropertyMock
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework import status
 
+from api.utils.resource_deletion import ResourceDeletionError
 from api.views.apps import PublicAppsView, PublicAppDetailView
 
 
@@ -130,7 +133,7 @@ def _build_list_request(method, url, org, data=None, auth_type="User", role_name
         sa.id = uuid.uuid4()
         sa.organisation = org
         sa.organisation_id = org.id
-        sa.apps = Mock()
+        sa.apps = MagicMock()
 
     auth = _make_auth_org_only(
         org,
@@ -216,6 +219,36 @@ class TestPublicAppsViewList:
         assert response.status_code == status.HTTP_200_OK
         assert len(response.data["data"]) == 2
 
+    @pytest.mark.parametrize(
+        "auth_type, principal",
+        [
+            ("User", "team__memberships__org_member"),
+            ("ServiceAccount", "team__memberships__service_account"),
+        ],
+    )
+    @patch("api.views.apps.AppSerializer")
+    @patch("api.views.apps.TeamAppEnvironment")
+    @patch("api.views.apps.App")
+    @patch("api.views.apps.user_has_permission", return_value=True)
+    @patch("api.views.apps.PlanBasedRateThrottle.allow_request", return_value=True)
+    @patch("api.views.apps.IsIPAllowed.has_permission", return_value=True)
+    def test_list_includes_apps_a_team_reaches_only_through_a_pending_environment(
+        self, _ip, _throttle, _perm, _app_model, scope_model, mock_serializer,
+        auth_type, principal,
+    ):
+        # The app is still the team's until that environment is purged.
+        mock_serializer.return_value.data = []
+
+        request = _build_list_request(
+            "get", "/public/v1/apps/", self.org, auth_type=auth_type
+        )
+        response = self.view(request)
+
+        assert response.status_code == status.HTTP_200_OK
+        lookup = scope_model.objects.filter.call_args.kwargs
+        assert principal in lookup
+        assert [key for key in lookup if "environment__deleted_at" in key] == []
+
     @patch("api.views.apps.AppSerializer")
     @patch("api.views.apps.App")
     @patch("api.views.apps.user_has_permission", return_value=True)
@@ -269,19 +302,12 @@ class TestPublicAppsViewCreate:
     @patch("api.views.apps.Role")
     @patch("api.views.apps.App")
     @patch("api.views.apps.transaction")
-    @patch("api.views.apps.encrypt_raw", return_value=bytearray(b"\x00" * 104))
-    @patch("api.views.apps.get_server_keypair", return_value=(b"\x00" * 32, b"\x01" * 32))
-    @patch("api.views.apps.wrap_share_hex", return_value="wrapped_share")
-    @patch("api.views.apps.split_secret_hex", return_value=("share0", "share1"))
-    @patch("api.views.apps.env_keypair", return_value=("pub_hex", "priv_hex"))
-    @patch("api.views.apps.random_hex", return_value="aa" * 32)
     @patch("api.views.apps.can_add_app", return_value=True)
     @patch("api.views.apps.user_has_permission", return_value=True)
     @patch("api.views.apps.PlanBasedRateThrottle.allow_request", return_value=True)
     @patch("api.views.apps.IsIPAllowed.has_permission", return_value=True)
     def test_create_app_success(
         self, _ip, _throttle, _perm, _quota,
-        _random, _keypair, _split, _wrap, _server_kp, _encrypt,
         _txn, mock_app_model, mock_role, mock_org_member, mock_create_env, mock_serializer,
     ):
         new_app = _make_app(org=self.org, name="test-app")
@@ -301,6 +327,9 @@ class TestPublicAppsViewCreate:
 
         assert response.status_code == status.HTTP_201_CREATED
         mock_app_model.objects.create.assert_called_once()
+        assert not {
+            "identity_key", "app_version", "app_token", "app_seed", "wrapped_key_share"
+        } & mock_app_model.objects.create.call_args.kwargs.keys()
         # Verify create_environment was called 3 times (dev, staging, prod)
         assert mock_create_env.call_count == 3
 
@@ -442,12 +471,6 @@ class TestPublicAppsViewCreate:
     @patch("api.views.apps.Role")
     @patch("api.views.apps.App")
     @patch("api.views.apps.transaction")
-    @patch("api.views.apps.encrypt_raw", return_value=bytearray(b"\x00" * 104))
-    @patch("api.views.apps.get_server_keypair", return_value=(b"\x00" * 32, b"\x01" * 32))
-    @patch("api.views.apps.wrap_share_hex", return_value="wrapped_share")
-    @patch("api.views.apps.split_secret_hex", return_value=("share0", "share1"))
-    @patch("api.views.apps.env_keypair", return_value=("pub_hex", "priv_hex"))
-    @patch("api.views.apps.random_hex", return_value="aa" * 32)
     @patch("api.views.apps.can_add_environments", return_value=True)
     @patch("api.views.apps.can_add_app", return_value=True)
     @patch("api.views.apps.can_use_custom_envs", return_value=True)
@@ -456,7 +479,6 @@ class TestPublicAppsViewCreate:
     @patch("api.views.apps.IsIPAllowed.has_permission", return_value=True)
     def test_create_app_with_custom_envs(
         self, _ip, _throttle, _perm, _custom, _quota, _env_quota,
-        _random, _keypair, _split, _wrap, _server_kp, _encrypt,
         _txn, mock_app_model, mock_role, mock_org_member, mock_create_env, mock_serializer,
     ):
         new_app = _make_app(org=self.org, name="test-app")
@@ -664,7 +686,6 @@ class TestPublicAppDetailViewDelete:
         self.org = _make_org()
         self.app = _make_app(org=self.org)
 
-    @patch("api.views.apps.CLOUD_HOSTED", False)
     @patch("api.views.apps.user_has_permission", return_value=True)
     @patch("api.views.apps.PlanBasedRateThrottle.allow_request", return_value=True)
     @patch("api.views.apps.IsIPAllowed.has_permission", return_value=True)
@@ -672,17 +693,38 @@ class TestPublicAppDetailViewDelete:
         request = _build_detail_request(
             "delete", f"/public/v1/apps/{self.app.id}/", self.app,
         )
-        with patch("api.views.apps.audit_app_cascade_envs") as cascade_audit:
+        with patch("api.views.apps.schedule_app_deletion") as schedule, patch(
+            "api.views.apps.deletion_scheduled_for",
+            return_value=datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc),
+        ), patch("api.views.apps.log_audit_event") as audit:
             response = self.view(request, app_id=self.app.id)
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
-        self.app.save.assert_called_once()
-        self.app.delete.assert_called_once()
-        assert self.app.wrapped_key_share == ""
-        # Cascade-audit must fire BEFORE app.delete() so the envs still
-        # exist when the helper enumerates them.
-        cascade_audit.assert_called_once()
-        assert cascade_audit.call_args.args[0] is self.app
+        # Scheduled for the purge job, not deleted in the request.
+        schedule.assert_called_once_with(self.app)
+        self.app.delete.assert_not_called()
+        assert self.app.wrapped_key_share == "wrapped_share"
+        assert audit.call_args.kwargs["event_type"] == "D"
+        assert (
+            "Scheduled app 'my-app' for deletion on 2026-01-02 03:04 UTC"
+            == audit.call_args.kwargs["description"]
+        )
+
+    @patch("api.views.apps.user_has_permission", return_value=True)
+    @patch("api.views.apps.PlanBasedRateThrottle.allow_request", return_value=True)
+    @patch("api.views.apps.IsIPAllowed.has_permission", return_value=True)
+    def test_delete_app_already_scheduled_returns_409(self, _ip, _throttle, _perm):
+        request = _build_detail_request(
+            "delete", f"/public/v1/apps/{self.app.id}/", self.app,
+        )
+        with patch(
+            "api.views.apps.schedule_app_deletion",
+            side_effect=ResourceDeletionError("already scheduled"),
+        ), patch("api.views.apps.log_audit_event") as audit:
+            response = self.view(request, app_id=self.app.id)
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        audit.assert_not_called()
 
     @patch("api.views.apps.user_has_permission", return_value=False)
     @patch("api.views.apps.PlanBasedRateThrottle.allow_request", return_value=True)

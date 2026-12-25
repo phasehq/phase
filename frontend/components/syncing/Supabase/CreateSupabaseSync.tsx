@@ -13,7 +13,7 @@ import { toast } from 'react-toastify'
 import { SiSupabase } from 'react-icons/si'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
-import { Input } from '@/components/common/Input'
+import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
 export const CreateSupabaseSync = (props: { appId: string; closeModal: () => void }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -145,7 +145,7 @@ export const CreateSupabaseSync = (props: { appId: string; closeModal: () => voi
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          {env.name}
+                          <span>{env.name}</span>
                         </div>
                       )}
                     </RadioGroup.Option>
@@ -153,7 +153,7 @@ export const CreateSupabaseSync = (props: { appId: string; closeModal: () => voi
                 </div>
               </RadioGroup>
 
-              <Input value={path} setValue={setPath} label="Path" />
+              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
             </div>
 
             <div className="flex justify-between items-center gap-4 py-8">
@@ -220,8 +220,7 @@ export const CreateSupabaseSync = (props: { appId: string; closeModal: () => voi
                                       {project.name}
                                     </div>
                                     <div className="text-neutral-500 text-2xs">
-                                      {project.id}
-                                      {project.region ? ` (${project.region})` : ''}
+                                      {`${project.id}${project.region ? ` (${project.region})` : ''}`}
                                     </div>
                                   </div>
                                 )}

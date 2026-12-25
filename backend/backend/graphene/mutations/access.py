@@ -4,9 +4,15 @@ from api.models import (
     OrganisationMember,
     Role,
     ServiceAccount,
-    TeamMembership,
 )
-from api.utils.access.permissions import user_has_permission, role_has_global_access
+from api.utils.access.permissions import (
+    _check_sa_permission,
+    user_has_permission,
+    user_is_org_member,
+    role_grant_violations,
+    role_update_grant_violations,
+    _check_identity_change,
+)
 from api.utils.access.roles import (
     normalize_custom_role_permissions,
     validate_custom_role_permissions,
@@ -15,9 +21,35 @@ from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql
 from api.utils.rest import get_resolver_request_meta
 from backend.graphene.types import NetworkAccessPolicyType, RoleType, IdentityType
 from api.models import Identity
+from django.db import transaction
 from django.utils import timezone
 import graphene
 from graphql import GraphQLError
+
+
+def _role_ceiling_error(user, organisation, permissions, current_role=None):
+    """Escalation prevention: a role may only carry permissions its author
+    holds. With current_role only the permissions the edit adds are checked.
+    Returns an error string, or None if within the ceiling."""
+    try:
+        org_member = OrganisationMember.objects.get(
+            user=user, organisation=organisation, deleted_at=None
+        )
+    except OrganisationMember.DoesNotExist:
+        return "You are not a member of this organisation"
+
+    if current_role is not None:
+        violations = role_update_grant_violations(
+            org_member.role, current_role, permissions
+        )
+    else:
+        violations = role_grant_violations(org_member.role, permissions)
+    if violations:
+        return (
+            "You cannot grant permissions your own role does not include: "
+            f"{', '.join(violations)}"
+        )
+    return None
 
 
 class CreateCustomRoleMutation(graphene.Mutation):
@@ -51,6 +83,10 @@ class CreateCustomRoleMutation(graphene.Mutation):
         )
         if permission_error:
             raise GraphQLError(permission_error)
+
+        ceiling_error = _role_ceiling_error(user, org, permissions)
+        if ceiling_error:
+            raise GraphQLError(ceiling_error)
 
         if Role.objects.filter(organisation=org, name__iexact=name).exists():
             raise GraphQLError("A role with this name already exists!")
@@ -95,9 +131,12 @@ class UpdateCustomRoleMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, id, name, description, color, permissions):
         user = info.context.user
+        # Every check that doesn't need the locked row runs first, so an
+        # unauthorised caller can never lock a row in someone else's org.
         role = Role.objects.get(id=id)
+        organisation = role.organisation
 
-        if not user_has_permission(user, "update", "Roles", role.organisation):
+        if not user_has_permission(user, "update", "Roles", organisation):
             raise GraphQLError(
                 "You don't have the permissions required to update Roles in this organisation"
             )
@@ -105,7 +144,7 @@ class UpdateCustomRoleMutation(graphene.Mutation):
         if role.is_default:
             raise GraphQLError("Default roles cannot be modified.")
 
-        if role.organisation.plan == Organisation.FREE_PLAN:
+        if organisation.plan == Organisation.FREE_PLAN:
             raise GraphQLError(
                 "Custom roles are not available on your organisation's plan"
             )
@@ -117,25 +156,37 @@ class UpdateCustomRoleMutation(graphene.Mutation):
         if permission_error:
             raise GraphQLError(permission_error)
 
-        if (
-            Role.objects.filter(organisation=role.organisation, name__iexact=name)
-            .exclude(id=id)
-            .exists()
-        ):
-            raise GraphQLError("A role with this name already exists!")
+        # Row lock: the delta ceiling must compare against the policy being replaced.
+        with transaction.atomic():
+            role = Role.objects.select_for_update().get(
+                id=id, organisation=organisation
+            )
 
-        old_values = {"name": role.name, "description": role.description, "color": role.color}
+            ceiling_error = _role_ceiling_error(
+                user, organisation, permissions, current_role=role
+            )
+            if ceiling_error:
+                raise GraphQLError(ceiling_error)
 
-        role.name = name
-        role.description = description
-        role.color = color
-        role.permissions = permissions
-        role.save()
+            if (
+                Role.objects.filter(organisation=organisation, name__iexact=name)
+                .exclude(id=id)
+                .exists()
+            ):
+                raise GraphQLError("A role with this name already exists!")
 
-        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=role.organisation)
+            old_values = {"name": role.name, "description": role.description, "color": role.color}
+
+            role.name = name
+            role.description = description
+            role.color = color
+            role.permissions = permissions
+            role.save()
+
+        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=organisation)
         ip_address, user_agent = get_resolver_request_meta(info.context)
         log_audit_event(
-            organisation=role.organisation,
+            organisation=organisation,
             event_type="U",
             resource_type="role",
             resource_id=role.id,
@@ -516,6 +567,8 @@ class UpdateIdentityMutation(graphene.Mutation):
                 "You don't have the permissions required to update identities in this organisation"
             )
 
+        _check_identity_change(user, identity)
+
         # Update basic fields using dictionary unpacking
         basic_updates = {
             k: v
@@ -624,6 +677,9 @@ class AccountPolicyInput(graphene.InputObjectType):
     policy_ids = graphene.List(graphene.ID)
 
 
+POLICY_ASSIGNMENT_DENIED = "You don't have the permissions required to update Network Access Policy assignments in this organisation"
+
+
 class UpdateAccountNetworkAccessPolicies(graphene.Mutation):
     class Arguments:
         account_inputs = graphene.List(AccountPolicyInput)
@@ -633,58 +689,51 @@ class UpdateAccountNetworkAccessPolicies(graphene.Mutation):
 
     @classmethod
     def mutate(cls, root, info, account_inputs, organisation_id):
+        user = info.context.user
 
-        if not user_has_permission(
-            info.context.user,
-            "update",
-            "Members",
-            Organisation.objects.get(id=organisation_id),
-        ):
-            raise GraphQLError(
-                "You don't have the permissions required to update Network Access Policy assignments in this organisation"
-            )
+        if not user_is_org_member(user.userId, organisation_id):
+            raise GraphQLError(POLICY_ASSIGNMENT_DENIED)
 
         org = Organisation.objects.get(id=organisation_id)
-        org_member = OrganisationMember.objects.get(
-            user=info.context.user,
-            organisation_id=organisation_id,
-            deleted_at=None,
-        )
+        can_update_members = user_has_permission(user, "update", "Members", org)
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
             info, organisation=org
         )
         ip_address, user_agent = get_resolver_request_meta(info.context)
 
+        # Validate every input before writing so a rejected request changes nothing
+        updates = []
         for account_input in account_inputs:
             account_filter = {
                 "organisation_id": organisation_id,
                 "id": account_input.account_id,
             }
 
-            account = (
-                OrganisationMember.objects.get(**account_filter)
-                if account_input.account_type == AccountTypeEnum.USER
-                else ServiceAccount.objects.get(**account_filter)
-            )
+            # Assigning policies updates the account, so it needs the update
+            # permission for that kind of account.
+            if account_input.account_type == AccountTypeEnum.USER:
+                if not can_update_members:
+                    raise GraphQLError(POLICY_ASSIGNMENT_DENIED)
+                account = OrganisationMember.objects.get(**account_filter)
+            else:
+                account = ServiceAccount.objects.get(**account_filter)
+                _check_sa_permission(user, account, "update", "ServiceAccounts")
 
-            # For team-owned SAs, verify team membership
-            if (
-                account_input.account_type != AccountTypeEnum.USER
-                and account.team is not None
-                and not role_has_global_access(org_member.role)
-                and not TeamMembership.objects.filter(
-                    team=account.team,
-                    org_member=org_member,
-                    team__deleted_at__isnull=True,
-                ).exists()
-            ):
+            policy_ids = set(account_input.policy_ids or [])
+            policies = list(
+                NetworkAccessPolicy.objects.filter(
+                    organisation_id=organisation_id, id__in=policy_ids
+                )
+            )
+            if len(policies) != len(policy_ids):
                 raise GraphQLError(
-                    "You don't have access to this Service Account"
+                    "Some network access policy IDs do not belong to this organisation"
                 )
 
-            account.network_policies.set(
-                NetworkAccessPolicy.objects.filter(id__in=account_input.policy_ids)
-            )
+            updates.append((account_input, account, policies))
+
+        for account_input, account, policies in updates:
+            account.network_policies.set(policies)
 
             resource_type = "member" if account_input.account_type == AccountTypeEnum.USER else "sa"
             log_audit_event(

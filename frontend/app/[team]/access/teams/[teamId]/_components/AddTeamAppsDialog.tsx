@@ -10,6 +10,7 @@ import { GetTeams } from '@/graphql/queries/teams/getTeams.gql'
 import { AddTeamAppsOp } from '@/graphql/mutations/teams/addTeamApps.gql'
 import { UpdateTeamAppEnvironmentsOp } from '@/graphql/mutations/teams/updateTeamAppEnvironments.gql'
 import { RemoveTeamAppOp } from '@/graphql/mutations/teams/removeTeamApp.gql'
+import { teamAppAccessChanges, TeamEnvScopes } from '@/utils/access/teamApps'
 import { useMutation, useQuery } from '@apollo/client'
 import { useContext, useRef, useState, useEffect } from 'react'
 import { useParams } from 'next/navigation'
@@ -19,6 +20,7 @@ import clsx from 'clsx'
 import { toast } from 'react-toastify'
 import { Disclosure } from '@headlessui/react'
 import { FaCubes } from 'react-icons/fa6'
+import { plural } from '@/utils/copy'
 
 export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -41,15 +43,27 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
   const loading = addLoading || updateLoading || removeLoading
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
-  const [selectedEnvs, setSelectedEnvs] = useState<Record<string, Set<string>>>({})
+  const [selectedEnvs, setSelectedEnvs] = useState<TeamEnvScopes>({})
   const [searchQuery, setSearchQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
 
-  // Build the initial state from existing team app-environment assignments
-  const existingAppIds = new Set(team.apps?.map((a) => a!.id) || [])
+  // Build the initial state from existing team app-environment assignments.
+  // Not from team.apps: that also has an app the team reaches only through an
+  // environment scheduled for deletion, which has nothing to edit here.
+  const existingAppIds = new Set(
+    ((team.appEnvironments || []) as TeamAppEnvironmentType[])
+      .map((tae) => tae?.app?.id)
+      .filter(Boolean)
+  )
 
-  const getInitialEnvs = (): Record<string, Set<string>> => {
-    const initial: Record<string, Set<string>> = {}
+  // Every app the team has, even one with no environment to show here. Saving
+  // replaces such an app's scope instead of adding to it.
+  const assignedAppIds = new Set(
+    (team.apps || []).map((app) => app?.id).filter((id): id is string => !!id)
+  )
+
+  const getInitialEnvs = (): TeamEnvScopes => {
+    const initial: TeamEnvScopes = {}
     for (const tae of (team.appEnvironments || []) as TeamAppEnvironmentType[]) {
       if (!tae?.app?.id || !tae?.environment?.id) continue
       if (!initial[tae.app.id]) initial[tae.app.id] = new Set()
@@ -110,41 +124,12 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
     })
   }
 
-  // Compute what changed vs the initial state
-  const computeChanges = () => {
-    const initial = getInitialEnvs()
-    const toAdd: { appId: string; envIds: string[] }[] = []
-    const toUpdate: { appId: string; envIds: string[] }[] = []
-    const toRemove: string[] = []
-
-    // Check apps in selectedEnvs
-    for (const [appId, envIds] of Object.entries(selectedEnvs)) {
-      if (!initial[appId]) {
-        // New app
-        toAdd.push({ appId, envIds: Array.from(envIds) })
-      } else {
-        // Existing app — check if envs changed
-        const initialSet = initial[appId]
-        const changed =
-          envIds.size !== initialSet.size ||
-          [...envIds].some((id) => !initialSet.has(id))
-        if (changed) {
-          toUpdate.push({ appId, envIds: Array.from(envIds) })
-        }
-      }
-    }
-
-    // Check for removed apps (in initial but not in selectedEnvs)
-    for (const appId of Object.keys(initial)) {
-      if (!selectedEnvs[appId]) {
-        toRemove.push(appId)
-      }
-    }
-
-    return { toAdd, toUpdate, toRemove }
-  }
-
-  const { toAdd, toUpdate, toRemove } = computeChanges()
+  // What changed against the initial state
+  const { toAdd, toUpdate, toRemove } = teamAppAccessChanges(
+    getInitialEnvs(),
+    selectedEnvs,
+    assignedAppIds
+  )
   const hasChanges = toAdd.length > 0 || toUpdate.length > 0 || toRemove.length > 0
 
   const handleSubmit = async () => {
@@ -275,8 +260,7 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
                           </span>
                           {appSelected && (
                             <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-500">
-                              {appSelected.size} Environment{appSelected.size !== 1 ? 's' : ''}{' '}
-                              selected
+                              {`${plural(appSelected.size, 'Environment')} selected`}
                             </span>
                           )}
                           {isExisting && !appSelected && (
@@ -346,10 +330,7 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
                     <div>
                       <Disclosure.Button className="w-full flex items-center gap-1.5 py-2 px-3 text-2xs text-amber-500">
                         <FaExclamationTriangle className="shrink-0" />
-                        <span>
-                          {filteredNonSseApps.length} App
-                          {filteredNonSseApps.length !== 1 ? 's' : ''} Unavailable
-                        </span>
+                        <span>{`${plural(filteredNonSseApps.length, 'App')} Unavailable`}</span>
                         <FaChevronDown
                           className={clsx(
                             'text-neutral-500 text-2xs transition-transform',
@@ -387,8 +368,7 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
 
         <div className="flex justify-between items-center pt-1">
           <span className="text-2xs text-neutral-500">
-            {Object.keys(selectedEnvs).length} app
-            {Object.keys(selectedEnvs).length !== 1 ? 's' : ''} with access
+            {`${plural(Object.keys(selectedEnvs).length, 'app')} with access`}
           </span>
           <Button
             variant="primary"

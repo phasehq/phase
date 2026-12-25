@@ -37,6 +37,7 @@ import { MdSearchOff } from 'react-icons/md'
 import { RoleLabel } from '@/components/users/RoleLabel'
 import { TeamLabel } from '@/components/teams/TeamLabel'
 import { useSearchParams, useParams } from 'next/navigation'
+import { plural } from '@/utils/copy'
 
 type MemberWithEnvScope = OrganisationMemberType & {
   scope: Partial<EnvironmentType>[]
@@ -651,12 +652,12 @@ export const AddMemberDialog = ({ appId }: { appId: string }) => {
                 variant="primary"
                 type="submit"
                 disabled={!selectedMembers.length}
+                icon={FaPlus}
                 isLoading={isLoading}
               >
-                <FaPlus /> Add{' '}
-                {selectedMembers.length > 0
-                  ? ` ${selectedMembers.length} ${selectedMembers.length === 1 ? 'member' : 'members'} `
-                  : ''}
+                <span>
+                  {`Add${selectedMembers.length > 0 ? ` ${plural(selectedMembers.length, 'member')}` : ''}`}
+                </span>
               </Button>
             </div>
           </form>

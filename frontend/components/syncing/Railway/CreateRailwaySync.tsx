@@ -21,7 +21,7 @@ import { toast } from 'react-toastify'
 import { SiRailway } from 'react-icons/si'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
-import { Input } from '@/components/common/Input'
+import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
 export const CreateRailwaySync = (props: { appId: string; closeModal: () => void }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -186,7 +186,7 @@ export const CreateRailwaySync = (props: { appId: string; closeModal: () => void
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          {env.name}
+                          <span>{env.name}</span>
                         </div>
                       )}
                     </RadioGroup.Option>
@@ -194,7 +194,7 @@ export const CreateRailwaySync = (props: { appId: string; closeModal: () => void
                 </div>
               </RadioGroup>
 
-              <Input value={path} setValue={setPath} label="Path" />
+              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
             </div>
 
             <div className="flex justify-between items-center gap-4 py-8">
@@ -295,7 +295,7 @@ export const CreateRailwaySync = (props: { appId: string; closeModal: () => void
                               ) : (
                                 <FaCircle />
                               )}
-                              {env.name}
+                              <span>{env.name}</span>
                             </div>
                           )}
                         </RadioGroup.Option>

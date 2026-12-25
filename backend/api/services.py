@@ -110,10 +110,26 @@ class Providers:
         "auth_scheme": "token",
     }
 
+    NETLIFY = {
+        "id": "netlify",
+        "name": "Netlify",
+        "expected_credentials": ["access_token"],
+        "optional_credentials": [],
+        "auth_scheme": "token",
+    }
+
     SUPABASE = {
         "id": "supabase",
         "name": "Supabase",
         "expected_credentials": ["access_token"],
+        "optional_credentials": [],
+        "auth_scheme": "token",
+    }
+
+    COOLIFY = {
+        "id": "coolify",
+        "name": "Coolify",
+        "expected_credentials": ["coolify_url", "api_token"],
         "optional_credentials": [],
         "auth_scheme": "token",
     }
@@ -124,6 +140,29 @@ class Providers:
         "expected_credentials": ["tenant_id", "client_id", "client_secret"],
         "optional_credentials": [],
         "auth_scheme": "token",
+    }
+
+    GCP = {
+        "id": "gcp",
+        "name": "Google Cloud",
+        "expected_credentials": [
+            "workload_identity_provider",
+            "issuer",
+            "subject",
+            "key_id",
+            "private_key",
+            "jwks",
+        ],
+        "optional_credentials": [],
+        "non_sensitive_credentials": [
+            "workload_identity_provider",
+            "issuer",
+            "subject",
+            "key_id",
+            "jwks",
+        ],
+        "endpoint_credentials": [],
+        "auth_scheme": "workload_identity",
     }
 
     OPENAI = {
@@ -187,6 +226,13 @@ class ServiceConfig:
         "resource_type": "secret",
     }
 
+    AWS_PARAMETER_STORE = {
+        "id": "aws_parameter_store",
+        "name": "AWS Parameter Store",
+        "provider": Providers.AWS,
+        "resource_type": "path",
+    }
+
     GITHUB_ACTIONS = {
         "id": "github_actions",
         "name": "GitHub Actions",
@@ -243,6 +289,13 @@ class ServiceConfig:
         "resource_type": "service",
     }
 
+    NETLIFY = {
+        "id": "netlify",
+        "name": "Netlify",
+        "provider": Providers.NETLIFY,
+        "resource_type": "site",
+    }
+
     SUPABASE_EDGE_FUNCTIONS = {
         "id": "supabase_edge_functions",
         "name": "Supabase Edge Functions",
@@ -250,10 +303,24 @@ class ServiceConfig:
         "resource_type": "project",
     }
 
+    COOLIFY = {
+        "id": "coolify",
+        "name": "Coolify",
+        "provider": Providers.COOLIFY,
+        "resource_type": "application",
+    }
+
     AZURE_KEY_VAULT = {
         "id": "azure_key_vault",
         "name": "Azure Key Vault",
         "provider": Providers.AZURE,
+        "resource_type": "secret",
+    }
+
+    GCP_SECRET_MANAGER = {
+        "id": "gcp_secret_manager",
+        "name": "GCP Secret Manager",
+        "provider": Providers.GCP,
         "resource_type": "secret",
     }
 

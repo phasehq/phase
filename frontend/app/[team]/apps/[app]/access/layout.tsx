@@ -1,11 +1,10 @@
 'use client'
 
-import { Fragment, useContext, useEffect, useMemo, useState, use } from 'react'
+import { Fragment, useEffect, useMemo, useState, use } from 'react'
 import { Tab } from '@headlessui/react'
 import clsx from 'clsx'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { organisationContext } from '@/contexts/organisationContext'
 
 export default function AccessLayout(props: {
   params: Promise<{ team: string; app: string }>
@@ -16,9 +15,6 @@ export default function AccessLayout(props: {
   const { children } = props
 
   const path = usePathname()
-
-  const { activeOrganisation: organisation } = useContext(organisationContext)
-  const userIsOwner = organisation?.role?.name?.toLowerCase() === 'owner'
 
   const [tabIndex, setTabIndex] = useState(0)
 
@@ -36,17 +32,8 @@ export default function AccessLayout(props: {
         name: 'Teams',
         link: 'teams',
       },
-      ...(userIsOwner
-        ? [
-            {
-              name: 'KMS',
-              link: 'tokens',
-              isLegacy: true,
-            },
-          ]
-        : []),
     ],
-    [userIsOwner]
+    []
   )
 
   useEffect(() => {
@@ -68,7 +55,7 @@ export default function AccessLayout(props: {
 
       <Tab.Group selectedIndex={tabIndex} onChange={(index) => setTabIndex(index)}>
         <div className="flex min-h-0 flex-col gap-3 md:grid md:grid-cols-[max-content_1fr] md:gap-4 lg:gap-6 md:h-full md:divide-x md:divide-neutral-500/40">
-          <Tab.List className="flex w-full shrink-0 gap-2 overflow-x-auto border-b border-neutral-500/20 pb-1 md:flex-col md:overflow-visible md:border-b-0 md:pb-0">
+          <Tab.List className="flex w-full shrink-0 gap-2 overflow-x-auto scrollbar-hide border-b border-neutral-500/20 pb-1 md:flex-col md:overflow-visible md:border-b-0 md:pb-0">
             {tabs.map((tab) => (
               <Tab as={Fragment} key={tab.name}>
                 {({ selected }) => (
@@ -81,12 +68,7 @@ export default function AccessLayout(props: {
                         : ' border-transparent text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                     )}
                   >
-                    {tab.name}{' '}
-                    {tab.isLegacy && (
-                      <span className="rounded-full bg-purple-200 dark:bg-purple-900/50 text-neutral-800 dark:text-neutral-300 px-2 py-0.5 text-2xs">
-                        Legacy
-                      </span>
-                    )}
+                    {tab.name}
                   </Link>
                 )}
               </Tab>

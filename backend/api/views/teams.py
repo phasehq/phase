@@ -36,8 +36,11 @@ from api.models import (
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from api.utils.access.permissions import (
+    role_assignment_error,
     role_has_global_access,
+    service_account_can_access_environment,
     user_can_access_app,
+    user_can_access_environment,
     user_has_permission,
 )
 from api.utils.audit_logging import (
@@ -105,6 +108,24 @@ def _caller_has_global_access(request):
     return role_has_global_access(request.auth["service_account"].role)
 
 
+def _caller_actor_roles(request):
+    """Actor roles for the grant ceiling; unknown auth types fail closed."""
+    auth_type = request.auth["auth_type"]
+    if auth_type == "User":
+        return [request.auth["org_member"].role]
+    if auth_type == "ServiceAccount":
+        return [request.auth["service_account"].role]
+    return []
+
+
+def _override_ceiling_error(request, role):
+    """403 when a role override exceeds the setter's own grant ceiling, else None."""
+    assignment_error = role_assignment_error(_caller_actor_roles(request), role)
+    if assignment_error:
+        return Response({"error": assignment_error}, status=status.HTTP_403_FORBIDDEN)
+    return None
+
+
 def _is_team_member(request, team):
     """True if the caller belongs to the team. Global-access callers
     short-circuit to True at call sites that allow that."""
@@ -119,6 +140,18 @@ def _is_team_member(request, team):
         service_account=request.auth["service_account"],
         team__deleted_at__isnull=True,
     ).exists()
+
+
+def _caller_can_access_environment(request, env_id):
+    if request.auth["auth_type"] == "User":
+        return user_can_access_environment(
+            request.auth["org_member"].user.userId, env_id
+        )
+    if request.auth["auth_type"] == "ServiceAccount":
+        return service_account_can_access_environment(
+            request.auth["service_account"].id, env_id
+        )
+    return False
 
 
 def _is_team_owner(request, team):
@@ -191,10 +224,12 @@ def _serialize_team(team, include_detail=False):
         )
         data["members"] = [_serialize_member_ref(m) for m in memberships]
 
-        app_envs = (
-            TeamAppEnvironment.objects.filter(team=team)
-            .select_related("app", "environment")
-        )
+        # Leaves out apps and environments pending deletion.
+        app_envs = TeamAppEnvironment.objects.filter(
+            team=team,
+            app__deleted_at__isnull=True,
+            environment__deleted_at__isnull=True,
+        ).select_related("app", "environment")
         apps_grouped = {}
         for tae in app_envs:
             entry = apps_grouped.setdefault(
@@ -322,11 +357,17 @@ class PublicTeamsView(APIView):
             member_role, err_response = _resolve_role_or_404(member_role_id, org)
             if err_response is not None:
                 return err_response
+            err_response = _override_ceiling_error(request, member_role)
+            if err_response is not None:
+                return err_response
 
         sa_role = None
         sa_role_id = request.data.get("service_account_role_id")
         if sa_role_id:
             sa_role, err_response = _resolve_role_or_404(sa_role_id, org)
+            if err_response is not None:
+                return err_response
+            err_response = _override_ceiling_error(request, sa_role)
             if err_response is not None:
                 return err_response
 
@@ -532,6 +573,10 @@ class PublicTeamDetailView(APIView):
                 role, err_response = _resolve_role_or_404(raw_member_role, org)
                 if err_response is not None:
                     return err_response
+                if str(role.id) != str(team.member_role_id):
+                    err_response = _override_ceiling_error(request, role)
+                    if err_response is not None:
+                        return err_response
                 team.member_role = role
 
         if raw_sa_role is not None:
@@ -541,6 +586,10 @@ class PublicTeamDetailView(APIView):
                 role, err_response = _resolve_role_or_404(raw_sa_role, org)
                 if err_response is not None:
                     return err_response
+                if str(role.id) != str(team.service_account_role_id):
+                    err_response = _override_ceiling_error(request, role)
+                    if err_response is not None:
+                        return err_response
                 team.service_account_role = role
 
         team.save()
@@ -970,6 +1019,7 @@ class PublicTeamAccessView(APIView):
 
         # Validate request shape and resolve apps + envs up front.
         desired = {}  # app_id_str → {"app": App, "env_ids": set}
+        caller_global = _caller_has_global_access(request)
         for entry in apps_input:
             if not isinstance(entry, dict):
                 return Response(
@@ -1018,7 +1068,7 @@ class PublicTeamAccessView(APIView):
             # Applies symmetrically to user and SA callers; without the SA
             # branch a service account could grant a team access to any
             # SSE app in the org regardless of its own visibility.
-            if not _caller_has_global_access(request):
+            if not caller_global:
                 caller_has_app_access = False
                 if request.auth["auth_type"] == "User":
                     caller_has_app_access = user_can_access_app(
@@ -1052,12 +1102,28 @@ class PublicTeamAccessView(APIView):
                     },
                     status=status.HTTP_404_NOT_FOUND,
                 )
+            # Team keys are server-wrapped, so callers may only grant envs they hold.
+            if not caller_global:
+                for env_id in valid_envs:
+                    if not _caller_can_access_environment(request, env_id):
+                        return Response(
+                            {
+                                "error": (
+                                    "You don't have access to one or more "
+                                    f"environments in app '{app.name}'."
+                                )
+                            },
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
             desired[str(app.id)] = {
                 "app": app,
                 "env_ids": set(valid_envs.keys()),
             }
 
         with transaction.atomic():
+            # Includes apps and environments pending deletion: they can't be
+            # in the desired scope, and access dropped here must not come
+            # back with a restore.
             current = {
                 str(tae.environment_id): tae
                 for tae in TeamAppEnvironment.objects.filter(team=team)
@@ -1068,7 +1134,7 @@ class PublicTeamAccessView(APIView):
             # Apps to fully revoke (no longer in desired).
             apps_to_revoke = current_app_ids - desired_app_ids
             for app_id_str in apps_to_revoke:
-                app = App.objects.filter(id=app_id_str).first()
+                app = App.all_objects.filter(id=app_id_str).first()
                 if app is not None:
                     revoke_team_environment_keys(team, app=app)
                 TeamAppEnvironment.objects.filter(team=team, app_id=app_id_str).delete()
@@ -1085,7 +1151,7 @@ class PublicTeamAccessView(APIView):
 
                 env_ids_to_remove = current_env_ids - desired_env_ids
                 if env_ids_to_remove:
-                    envs_to_remove = Environment.objects.filter(
+                    envs_to_remove = Environment.all_objects.filter(
                         id__in=env_ids_to_remove
                     )
                     revoke_team_environment_keys(

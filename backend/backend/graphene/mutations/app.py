@@ -1,11 +1,12 @@
-from backend.api.kv import delete, purge
 from backend.graphene.mutations.environment import (
     EnvironmentKeyInput,
     validate_member_environment_keys,
 )
 from api.utils.access.permissions import (
+    check_caller_can_grant_environments,
     role_has_global_access,
     user_can_access_app,
+    user_can_delete_app,
     user_has_permission,
     user_is_org_member,
 )
@@ -22,15 +23,21 @@ from api.models import (
     Role,
     ServiceAccount,
 )
-from backend.graphene.types import AppType, MemberType
-from api.utils.audit_logging import audit_app_cascade_envs, log_audit_event, get_actor_info_from_graphql, get_member_display_name
+from backend.graphene.types import AppType, DeletedAppType, MemberType
+from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql, get_member_display_name
+from api.utils.resource_deletion import (
+    ResourceDeletionError,
+    delete_app_now,
+    deletion_scheduled_for,
+    restore_app,
+    schedule_app_deletion,
+)
+from api.tasks.resource_deletion import enqueue_app_purge, enqueue_app_restored
 from api.utils.rest import get_resolver_request_meta
-from django.conf import settings
+import logging
+
 from django.db import transaction
 from django.utils import timezone
-
-CLOUD_HOSTED = settings.APP_HOST == "cloud"
-
 
 def _upsert_active_env_key(condition, defaults):
     """Like `update_or_create` but scoped to active rows only — the
@@ -77,11 +84,13 @@ class CreateAppMutation(graphene.Mutation):
         id = graphene.ID(required=True)
         organisation_id = graphene.ID(required=True)
         name = graphene.String(required=True)
-        identity_key = graphene.String(required=True)
-        app_token = graphene.String(required=True)
-        app_seed = graphene.String(required=True)
-        wrapped_key_share = graphene.String(required=True)
-        app_version = graphene.Int(required=True)
+        # Accepted only for clients cached before the KMS retirement. These
+        # optional inputs are ignored and are never persisted or published.
+        identity_key = graphene.String(deprecation_reason="Legacy KMS is retired; ignored.")
+        app_token = graphene.String(deprecation_reason="Legacy KMS is retired; ignored.")
+        app_seed = graphene.String(deprecation_reason="Legacy KMS is retired; ignored.")
+        wrapped_key_share = graphene.String(deprecation_reason="Legacy KMS is retired; ignored.")
+        app_version = graphene.Int(deprecation_reason="Legacy KMS is retired; ignored.")
 
     app = graphene.Field(AppType)
 
@@ -93,11 +102,11 @@ class CreateAppMutation(graphene.Mutation):
         id,
         organisation_id,
         name,
-        identity_key,
-        app_token,
-        app_seed,
-        wrapped_key_share,
-        app_version,
+        identity_key=None,
+        app_token=None,
+        app_seed=None,
+        wrapped_key_share=None,
+        app_version=None,
     ):
         user = info.context.user
         org = Organisation.objects.get(id=organisation_id)
@@ -107,18 +116,16 @@ class CreateAppMutation(graphene.Mutation):
         if not user_has_permission(info.context.user, "create", "Apps", org):
             raise GraphQLError("You don't have permission to create Apps")
 
-        if App.objects.filter(identity_key=identity_key).exists():
-            raise GraphQLError("This app already exists")
+        if not name or name.strip() == "":
+            raise GraphQLError("App name cannot be blank")
+
+        if len(name) > 64:
+            raise GraphQLError("App name cannot exceed 64 characters")
 
         app = App.objects.create(
             id=id,
             organisation=org,
             name=name,
-            identity_key=identity_key,
-            app_token=app_token,
-            app_seed=app_seed,
-            wrapped_key_share=wrapped_key_share,
-            app_version=app_version,
         )
 
         org_member = OrganisationMember.objects.get(
@@ -153,41 +160,6 @@ class CreateAppMutation(graphene.Mutation):
         )
 
         return CreateAppMutation(app=app)
-
-
-class RotateAppKeysMutation(graphene.Mutation):
-    class Arguments:
-        id = graphene.ID(required=True)
-        app_token = graphene.String(required=True)
-        wrapped_key_share = graphene.String(required=True)
-
-    app = graphene.Field(AppType)
-
-    @classmethod
-    def mutate(cls, root, info, id, app_token, wrapped_key_share):
-        user = info.context.user
-        app = App.objects.get(id=id)
-
-        if not user_can_access_app(user.userId, app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if CLOUD_HOSTED:
-            # delete current keys from cloudflare KV
-            deleted = delete(app.app_token)
-
-            # purge keys from cloudflare cache
-            purged = purge(
-                f"phApp:v{app.app_version}:{app.identity_key}/{app.app_token}"
-            )
-
-            if not deleted or not purged:
-                raise GraphQLError("Failed to delete app keys. Please try again.")
-
-        app.app_token = app_token
-        app.wrapped_key_share = wrapped_key_share
-        app.save()
-
-        return RotateAppKeysMutation(app=app)
 
 
 class UpdateAppInfoMutation(graphene.Mutation):
@@ -263,18 +235,56 @@ class UpdateAppInfoMutation(graphene.Mutation):
         return UpdateAppInfoMutation(app=app)
 
 
+logger = logging.getLogger(__name__)
+
+
+def _log_app_deletion_requested(info, app):
+    """Audit a delete request. The purge is later logged as this actor's."""
+    if app.skip_grace_period:
+        description = f"Requested immediate deletion of app '{app.name}'"
+    else:
+        description = (
+            f"Scheduled app '{app.name}' for deletion on "
+            f"{deletion_scheduled_for(app):%Y-%m-%d %H:%M} UTC"
+        )
+
+    actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
+        info, organisation=app.organisation
+    )
+    ip_address, user_agent = get_resolver_request_meta(info.context)
+    log_audit_event(
+        organisation=app.organisation,
+        event_type="D",
+        resource_type="app",
+        resource_id=app.id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        actor_metadata=actor_metadata,
+        resource_metadata={"name": app.name},
+        description=description,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
 class DeleteAppMutation(graphene.Mutation):
+    """Schedule the app for deletion. It is locked straight away and purged by
+    a background job once the grace period ends, unless restored. With
+    `immediately`, there is no grace period and no restore."""
+
     # SSO middleware reads this to resolve org from the bare `id`
     # kwarg (output is `ok`, no model implicit in return type).
     org_resource_model = "App"
 
     class Arguments:
         id = graphene.ID(required=True)
+        immediately = graphene.Boolean(default_value=False)
 
     ok = graphene.Boolean()
+    app = graphene.Field(DeletedAppType)
 
     @classmethod
-    def mutate(cls, root, info, id):
+    def mutate(cls, root, info, id, immediately=False):
         user = info.context.user
         app = App.objects.get(id=id)
 
@@ -286,48 +296,112 @@ class DeleteAppMutation(graphene.Mutation):
         ):
             raise GraphQLError("You don't have permission to delete Apps")
 
-        if CLOUD_HOSTED:
-            # delete current keys from cloudflare KV
-            deleted = delete(app.app_token)
+        try:
+            schedule_app_deletion(app, immediately=bool(immediately))
+        except ResourceDeletionError as e:
+            raise GraphQLError(str(e))
 
-            # purge keys from cloudflare cache
-            purged = purge(
-                f"phApp:v{app.app_version}:{app.identity_key}/{app.app_token}"
-            )
+        _log_app_deletion_requested(info, app)
+        if app.skip_grace_period:
+            transaction.on_commit(lambda: enqueue_app_purge(app.id))
 
-            if not deleted or not purged:
-                raise GraphQLError("Failed to delete app keys. Please try again.")
+        return DeleteAppMutation(ok=True, app=app)
 
-        app_name = app.name
-        app_id = app.id
-        app_org = app.organisation
 
-        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=app_org)
-        ip_address, user_agent = get_resolver_request_meta(info.context)
+class DeleteAppNowMutation(graphene.Mutation):
+    """Delete an app that is scheduled for deletion without waiting for the
+    rest of its grace period. It can no longer be restored."""
 
-        audit_app_cascade_envs(
-            app, actor_type, actor_id, actor_metadata, ip_address, user_agent
+    org_resource_model = "App"
+
+    class Arguments:
+        id = graphene.ID(required=True)
+
+    app = graphene.Field(DeletedAppType)
+
+    @classmethod
+    def mutate(cls, root, info, id):
+        user = info.context.user
+        # all_objects: an app pending deletion is hidden from App.objects.
+        app = App.all_objects.get(id=id)
+
+        if not user_can_access_app(user.userId, app.id, include_deleted=True):
+            raise GraphQLError("You don't have access to this app")
+
+        if not user_can_delete_app(user, app):
+            raise GraphQLError("You don't have permission to delete Apps")
+
+        try:
+            app = delete_app_now(app.id)
+        except ResourceDeletionError as e:
+            raise GraphQLError(str(e))
+
+        _log_app_deletion_requested(info, app)
+        transaction.on_commit(lambda: enqueue_app_purge(app.id))
+
+        return DeleteAppNowMutation(app=app)
+
+
+class RestoreAppMutation(graphene.Mutation):
+    """Cancel an app's pending deletion before the grace period ends, or later
+    while a credential that can't be revoked blocks the purge."""
+
+    org_resource_model = "App"
+
+    class Arguments:
+        id = graphene.ID(required=True)
+
+    app = graphene.Field(AppType)
+
+    @classmethod
+    def mutate(cls, root, info, id):
+        user = info.context.user
+        # all_objects: an app pending deletion is hidden from App.objects.
+        app = App.all_objects.get(id=id)
+
+        if not user_can_access_app(user.userId, app.id, include_deleted=True):
+            raise GraphQLError("You don't have access to this app")
+
+        # Whoever may delete an app may undo the deletion.
+        if not user_can_delete_app(user, app):
+            raise GraphQLError("You don't have permission to restore Apps")
+
+        try:
+            # In one transaction with queuing its follow-up. If that can't be
+            # queued, the restore is rolled back and can be tried again,
+            # rather than left without its syncs and rotations.
+            with transaction.atomic():
+                app = restore_app(app.id)
+                try:
+                    enqueue_app_restored(app.id)
+                except Exception:
+                    logger.exception("Failed to queue the restore of app %s", app.id)
+                    raise ResourceDeletionError(
+                        "This app could not be restored right now. Try again "
+                        "in a few minutes."
+                    )
+        except ResourceDeletionError as e:
+            raise GraphQLError(str(e))
+
+        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
+            info, organisation=app.organisation
         )
-
-        app.wrapped_key_share = ""
-        app.save()
-        app.delete()
-
+        ip_address, user_agent = get_resolver_request_meta(info.context)
         log_audit_event(
-            organisation=app_org,
-            event_type="D",
+            organisation=app.organisation,
+            event_type="U",
             resource_type="app",
-            resource_id=app_id,
+            resource_id=app.id,
             actor_type=actor_type,
             actor_id=actor_id,
             actor_metadata=actor_metadata,
-            resource_metadata={"name": app_name},
-            description=f"Deleted app '{app_name}'",
+            resource_metadata={"name": app.name},
+            description=f"Restored app '{app.name}'",
             ip_address=ip_address,
             user_agent=user_agent,
         )
 
-        return DeleteAppMutation(ok=True)
+        return RestoreAppMutation(app=app)
 
 
 class AppMemberInputType(graphene.InputObjectType):
@@ -387,6 +461,12 @@ class BulkAddAppMembersMutation(graphene.Mutation):
             validated_members.append(
                 (member_input, member_type, member, validated_env_keys)
             )
+
+        check_caller_can_grant_environments(
+            user,
+            app.organisation,
+            [env for _, _, _, vks in validated_members for _, env in vks],
+        )
 
         # Preflight the entire batch before entering one all-or-nothing write.
         with transaction.atomic():
@@ -514,6 +594,10 @@ class AddAppMemberMutation(graphene.Mutation):
             )
 
         validated_env_keys = validate_member_environment_keys(app, member, env_keys)
+
+        check_caller_can_grant_environments(
+            user, app.organisation, [env for _, env in validated_env_keys]
+        )
 
         # Atomic so a mid-loop failure can't leave the M2M row
         # without env keys — that combo would short-circuit

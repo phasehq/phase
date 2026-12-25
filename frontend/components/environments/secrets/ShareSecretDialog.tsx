@@ -1,6 +1,7 @@
 import { SecretType } from '@/apollo/graphql'
-import { Button } from '@/components/common/Button'
+import { Button, ButtonSize } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
+import { LabelFrom, iconBoxClass, labelClass } from './menuLabels'
 import { CreateSharedSecret } from '@/graphql/mutations/environments/shareSecret.gql'
 import { LogSecretReads } from '@/graphql/mutations/environments/readSecret.gql'
 import { useMutation } from '@apollo/client'
@@ -17,7 +18,6 @@ import { organisationContext } from '@/contexts/organisationContext'
 import { getHostname } from '@/utils/appConfig'
 import { newBoxSeed, encryptBox } from '@/utils/crypto'
 import { boxExpiryString } from '@/utils/lockbox'
-import { userHasPermission } from '@/utils/access/permissions'
 
 interface ExpiryOptionT {
   name: string
@@ -53,15 +53,19 @@ const compareExpiryOptions = (a: ExpiryOptionT, b: ExpiryOptionT) => {
   return a.getExpiry() === b.getExpiry()
 }
 
-export const ShareSecretDialog = ({ secret }: { secret: SecretType }) => {
+export const ShareSecretDialog = ({
+  secret,
+  userCanCreateLockbox,
+  labelFrom = 'never',
+  size,
+}: {
+  secret: SecretType
+  userCanCreateLockbox: boolean
+  /** Breakpoint from which the button shows its text label */
+  labelFrom?: LabelFrom
+  size?: ButtonSize
+}) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
-
-  const userCanCreateLockbox = userHasPermission(
-    organisation?.role?.permissions,
-    'Lockbox',
-    'create',
-    true
-  )
 
   const [createLockbox, { error, loading }] = useMutation(CreateSharedSecret)
   const [readSecrets] = useMutation(LogSecretReads)
@@ -138,13 +142,16 @@ export const ShareSecretDialog = ({ secret }: { secret: SecretType }) => {
   return (
     <GenericDialog
       title={box ? 'Share this link' : `Share ${secret.key}`}
-      buttonVariant="outline"
+      buttonVariant="menu"
       buttonContent={
-        <span className="py-0.5 2xl:py-1">
-          <FaShareAlt />
-        </span>
+        <>
+          <span className={iconBoxClass(size)}>
+            <FaShareAlt />
+          </span>
+          <span className={labelClass(labelFrom, size)}>Share</span>
+        </>
       }
-      buttonProps={{ tabIndex: -1 }}
+      buttonProps={{ tabIndex: -1, size }}
       onClose={reset}
     >
       <div className="pt-4">
@@ -270,7 +277,7 @@ export const ShareSecretDialog = ({ secret }: { secret: SecretType }) => {
                                       ) : (
                                         <FaCircle />
                                       )}
-                                      {option.name}
+                                      <span>{option.name}</span>
                                     </div>
                                   )}
                                 </RadioGroup.Option>
@@ -330,8 +337,13 @@ export const ShareSecretDialog = ({ secret }: { secret: SecretType }) => {
                       </div>
 
                       <div className="flex justify-end">
-                        <Button type="submit" variant="primary" isLoading={loading}>
-                          <FaShareAlt /> Generate link
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          icon={FaShareAlt}
+                          isLoading={loading}
+                        >
+                          Generate link
                         </Button>
                       </div>
                     </form>

@@ -1,5 +1,7 @@
 import { EnvironmentSyncType, RailwayResourceInput, VercelProjectType } from '@/apollo/graphql'
 import { FaEyeSlash, FaLock } from 'react-icons/fa'
+import { GITLAB_ALL_ENVIRONMENTS_SCOPE } from '@/utils/syncing/gitlab'
+import { netlifyContextLabel } from '@/utils/syncing/netlify'
 
 export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: boolean }) => {
   const { sync, showMetadata } = props
@@ -15,6 +17,19 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
     )
   } else if (sync.serviceInfo?.id?.includes('cloudflare_workers')) {
     return <div className="flex gap-2">{JSON.parse(sync.options)['worker_name']}</div>
+  } else if (sync.serviceInfo?.id?.includes('aws_parameter_store')) {
+    const options = JSON.parse(sync.options)
+    return (
+      <div className="flex flex-col gap-1 text-neutral-500">
+        <div>{options['parameter_path']}</div>
+        {showMetadata && (
+          <code className="text-2xs">
+            {options['region']}
+            {options['kms_key_id'] && ` · ${options['kms_key_id']}`}
+          </code>
+        )}
+      </div>
+    )
   } else if (sync.serviceInfo?.id?.includes('aws')) {
     const secretName = JSON.parse(sync.options)['secret_name']
 
@@ -95,10 +110,14 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
     const path = JSON.parse(sync.options)['resource_path']
     const isMasked = JSON.parse(sync.options)['masked']
     const isProtected = JSON.parse(sync.options)['protected']
+    const environmentScope = JSON.parse(sync.options)['environment_scope']
 
     return (
       <div className="flex gap-2 text-neutral-500 items-center">
         {path}
+        {environmentScope && environmentScope !== GITLAB_ALL_ENVIRONMENTS_SCOPE && (
+          <span className="font-normal">({environmentScope})</span>
+        )}
         {isMasked && <FaEyeSlash title="Masked" />}
         {isProtected && <FaLock title="Protected" />}
       </div>
@@ -126,6 +145,20 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
         {secretType === 'sensitive' && <FaEyeSlash title="Sensitive" />}
       </div>
     )
+  } else if (sync.serviceInfo?.id?.includes('netlify')) {
+    const options = JSON.parse(sync.options)
+    return (
+      <div className="flex flex-col gap-1 text-neutral-500">
+        <div className="flex items-center gap-2">
+          {options['site']?.name}{' '}
+          <span className="font-normal">
+            ({netlifyContextLabel(options['context'], options['branch'])})
+          </span>
+          {options['secret'] && <FaEyeSlash title="Secret values" />}
+        </div>
+        {showMetadata && <code className="text-2xs">{options['account']?.name}</code>}
+      </div>
+    )
   } else if (sync.serviceInfo?.id?.includes('render')) {
     const resourceName: string = JSON.parse(sync.options)['resource_name']
     return <div className="flex gap-2 text-neutral-500">{resourceName}</div>
@@ -135,6 +168,15 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
       <div className="flex gap-2 text-neutral-500">
         {options['project_name']}
         {showMetadata && <code className="text-2xs">{options['project_ref']}</code>}
+      </div>
+    )
+  } else if (sync.serviceInfo?.id?.includes('coolify')) {
+    const options = JSON.parse(sync.options)
+    return (
+      <div className="flex gap-2 text-neutral-500">
+        {options['application_name']}
+        {options['sync_preview'] && <span className="text-2xs">+ preview</span>}
+        {showMetadata && <code className="text-2xs">{options['application_uuid']}</code>}
       </div>
     )
   } else if (sync.serviceInfo?.id?.includes('azure_key_vault')) {
@@ -148,6 +190,27 @@ export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: b
           {vaultName} ({syncMode === 'blob' ? options['secret_name'] : 'individual'})
         </div>
         {showMetadata && <code className="text-2xs">{vaultUri}</code>}
+      </div>
+    )
+  } else if (sync.serviceInfo?.id?.includes('gcp_secret_manager')) {
+    const options = JSON.parse(sync.options)
+    const target =
+      options['sync_mode'] === 'blob'
+        ? options['secret_name']
+        : options['prefix']
+          ? `${options['prefix']}*`
+          : 'one secret per key'
+    return (
+      <div className="flex flex-col gap-1 text-neutral-500">
+        <div>
+          {options['project_id']} ({target})
+        </div>
+        {showMetadata && (
+          <code className="text-2xs">
+            {options['location']}
+            {options['kms_key_name'] && ` · ${options['kms_key_name']}`}
+          </code>
+        )}
       </div>
     )
   } else return <>{sync.serviceInfo?.id}</>

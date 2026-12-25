@@ -11,7 +11,7 @@ import { toast } from 'react-toastify'
 import { Button } from '../common/Button'
 import { LogoWordMark } from '../common/LogoWordMark'
 import { getProviderName, orgProviderIcons, providerButtons } from './providerMeta'
-import TotpVerifyForm, { TotpVerifySuccess } from './TotpVerifyForm'
+import MfaVerifyForm, { MfaVerifySuccess } from './MfaVerifyForm'
 import Link from 'next/link'
 import { isCloudHosted } from '@/utils/appConfig'
 import { Alert } from '../common/Alert'
@@ -21,7 +21,10 @@ import { decodeb64string, deviceVaultKey, passwordAuthHash } from '@/utils/crypt
 import { setDeviceKey } from '@/utils/localStorage'
 import axios from 'axios'
 import { UrlUtils, isSafeRedirectPath } from '@/utils/auth'
-import { knownErrorMessage } from '@/utils/accountErrors'
+import { knownErrorMessage, loginNotice } from '@/utils/accountErrors'
+import { HumanCheck } from '@/components/common/humanCheck/HumanCheck'
+import { useHumanCheck } from '@/hooks/useHumanCheck'
+import { HUMAN_CHECK_ACTIONS, humanCheckField, isHumanCheckError } from '@/utils/humanCheck'
 
 const INVITE_PATH_RE = /^\/invite\/([^/?#]+)/
 
@@ -47,7 +50,7 @@ type SSOMethod = {
   enforced: boolean
 }
 
-type LoginStep = 'email' | 'password' | 'sso-redirect' | 'totp'
+type LoginStep = 'email' | 'password' | 'sso-redirect' | 'mfa'
 
 export default function SignInButtons({
   providers,
@@ -79,9 +82,15 @@ export default function SignInButtons({
   const [ssoMethods, setSsoMethods] = useState<SSOMethod[]>([])
   const [hasPassword, setHasPassword] = useState<boolean>(true)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null)
 
   const passwordRef = useRef<HTMLInputElement>(null)
   const pendingDeviceKeyRef = useRef<string | null>(null)
+
+  // The optional human check. Passing it at the email step usually covers the
+  // password step too; that one shows a check only if the backend asks again.
+  const emailHumanCheck = useHumanCheck(HUMAN_CHECK_ACTIONS.emailCheck)
+  const loginHumanCheck = useHumanCheck(HUMAN_CHECK_ACTIONS.login)
 
   const hasSSOProviders = providers.length > 0
 
@@ -116,7 +125,7 @@ export default function SignInButtons({
     window.location.href = isSafeRedirectPath(callbackUrl) ? callbackUrl : '/'
   }
 
-  const handleTotpSuccess = (data: TotpVerifySuccess) => {
+  const handleMfaSuccess = (data: MfaVerifySuccess) => {
     if (pendingDeviceKeyRef.current && data.userId) {
       setDeviceKey(data.userId, pendingDeviceKeyRef.current)
       pendingDeviceKeyRef.current = null
@@ -185,13 +194,16 @@ export default function SignInButtons({
     setChecking(true)
     try {
       const inviteId = await extractInviteIdFromCallback(searchParams?.get('callbackUrl'))
-      const response = await axios.post(
-        UrlUtils.makeUrl(process.env.NEXT_PUBLIC_BACKEND_API_BASE!, 'auth', 'email', 'check'),
-        {
-          email: email.toLowerCase().trim(),
-          ...(inviteId ? { inviteId } : {}),
-        },
-        { withCredentials: true }
+      const response = await emailHumanCheck.protect((token) =>
+        axios.post(
+          UrlUtils.makeUrl(process.env.NEXT_PUBLIC_BACKEND_API_BASE!, 'auth', 'email', 'check'),
+          {
+            email: email.toLowerCase().trim(),
+            ...(inviteId ? { inviteId } : {}),
+            ...humanCheckField(token),
+          },
+          { withCredentials: true }
+        )
       )
 
       const { authMethods, authMethod, ssoProvider: legacyProvider } = response.data
@@ -224,8 +236,11 @@ export default function SignInButtons({
         setStep('password')
         setTimeout(() => passwordRef.current?.focus(), 100)
       }
-    } catch {
-      toast.error('Something went wrong. Please try again.', { autoClose: 5000 })
+    } catch (err) {
+      // Human check problems are shown next to the check
+      if (!isHumanCheckError(err)) {
+        toast.error('Something went wrong. Please try again.', { autoClose: 5000 })
+      }
     } finally {
       setChecking(false)
     }
@@ -245,19 +260,21 @@ export default function SignInButtons({
         rememberDevice ? deviceVaultKey(password, trimmedEmail) : Promise.resolve(null),
       ])
 
-      const response = await axios.post(
-        UrlUtils.makeUrl(process.env.NEXT_PUBLIC_BACKEND_API_BASE!, 'auth', 'password', 'login'),
-        { email: trimmedEmail, authHash },
-        { withCredentials: true }
+      const response = await loginHumanCheck.protect((token) =>
+        axios.post(
+          UrlUtils.makeUrl(process.env.NEXT_PUBLIC_BACKEND_API_BASE!, 'auth', 'password', 'login'),
+          { email: trimmedEmail, authHash, ...humanCheckField(token) },
+          { withCredentials: true }
+        )
       )
 
       if (response.status === 200) {
         if (response.data?.mfaRequired) {
-          // No session yet — hold the derived deviceKey until the TOTP
-          // code verifies (the userId only arrives with the verify
+          // No session yet — hold the derived deviceKey until the second
+          // factor verifies (the userId only arrives with the verify
           // response).
           pendingDeviceKeyRef.current = deviceKey
-          setStep('totp')
+          setStep('mfa')
           return
         }
         if (deviceKey && response.data?.userId) {
@@ -266,7 +283,9 @@ export default function SignInButtons({
         redirectAfterLogin()
       }
     } catch (err) {
-      if (axios.isAxiosError(err) && err.response) {
+      if (isHumanCheckError(err)) {
+        // Shown next to the check
+      } else if (axios.isAxiosError(err) && err.response) {
         const msg = err.response.data?.error || 'Login failed'
         toast.error(msg, { autoClose: 5000 })
       } else {
@@ -291,6 +310,9 @@ export default function SignInButtons({
     const error = searchParams?.get('error')
     const verified = searchParams?.get('verified')
     const ssoEnforced = searchParams?.get('sso_enforced')
+    const notice = searchParams?.get('notice')
+
+    if (notice) setNoticeMessage(loginNotice(notice))
 
     if (verified === 'true') {
       toast.success('Email verified! You can now log in.', { autoClose: 5000 })
@@ -363,12 +385,16 @@ export default function SignInButtons({
   return (
     <div className="gap-y-4 flex flex-col items-center justify-center text-zinc-900 dark:text-zinc-100">
       <div className="flex flex-col items-center justify-center">
-        <div className={clsx(status === 'loading' && 'animate-pulse', 'mb-4')}>
-          <LogoWordMark className="w-32 fill-neutral-500" />
+        <div className="mb-4">
+          {status === 'loading' ? (
+            <Spinner size="md" />
+          ) : (
+            <LogoWordMark className="w-32 fill-neutral-500" />
+          )}
         </div>
         <div className="text-lg font-medium pb-4 text-center flex items-center gap-4">
+          {showLoginUi && <span>{titleText()}</span>}
           {isWorking && <Spinner size="sm" />}
-          {showLoginUi && titleText()}
         </div>
       </div>
 
@@ -391,6 +417,13 @@ export default function SignInButtons({
               </div>
             </div>
           )}
+          {noticeMessage && (
+            <div className="mb-6 max-w-lg">
+              <Alert variant="success" icon={true}>
+                <div className="text-sm">{noticeMessage}</div>
+              </Alert>
+            </div>
+          )}
           {loginMessage && (
             <div className="mb-6 max-w-lg">
               <Alert variant="info">
@@ -401,7 +434,7 @@ export default function SignInButtons({
             </div>
           )}
 
-          <div className="flex flex-col gap-6 justify-center p-5 md:p-8 border border-neutral-500/20 shadow-lg dark:shadow-2xl rounded-lg bg-neutral-200/10 dark:bg-neutral-800/40 backdrop-blur-lg min-w-[320px]">
+          <div className="flex flex-col gap-6 justify-center p-5 md:p-8 border border-neutral-500/20 shadow-lg dark:shadow-2xl rounded-lg bg-neutral-200/10 dark:bg-neutral-800/40 backdrop-blur-lg min-w-[min(24rem,100vw_-_2rem)]">
             {/* Step 1: Email (with SSO buttons above if configured) */}
             {step === 'email' && (
               <>
@@ -453,9 +486,17 @@ export default function SignInButtons({
                       className={clsx('w-full', emailLocked && 'cursor-not-allowed opacity-75')}
                     />
                   </div>
-                  <Button type="submit" variant="primary" isLoading={checking} disabled={checking}>
-                    Continue
-                  </Button>
+                  <div className="flex flex-col">
+                    <HumanCheck control={emailHumanCheck} className="pb-4" />
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      isLoading={checking}
+                      disabled={checking || emailHumanCheck.awaitingVisitor}
+                    >
+                      Continue
+                    </Button>
+                  </div>
                 </form>
                 {passwordAuthEnabled && (
                   <div className="text-center">
@@ -523,14 +564,17 @@ export default function SignInButtons({
                   </label>
                 */}
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  isLoading={derivingKey}
-                  disabled={derivingKey}
-                >
-                  Log in
-                </Button>
+                <div className="flex flex-col">
+                  <HumanCheck control={loginHumanCheck} className="pb-4" />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    isLoading={derivingKey}
+                    disabled={derivingKey || loginHumanCheck.awaitingVisitor}
+                  >
+                    Log in
+                  </Button>
+                </div>
 
                 {/* Show SSO option when both password and SSO are available */}
                 {ssoMethods.length > 0 && (
@@ -669,8 +713,8 @@ export default function SignInButtons({
               </div>
             )}
 
-            {/* Step 2c: TOTP challenge (password flow) */}
-            {step === 'totp' && (
+            {/* Step 2c: second-factor challenge (password flow) */}
+            {step === 'mfa' && (
               <div className="flex flex-col gap-4">
                 <button
                   type="button"
@@ -681,11 +725,7 @@ export default function SignInButtons({
                   {email}
                 </button>
 
-                <p className="text-sm text-neutral-500 text-center">
-                  Enter the 6-digit code from your authenticator app.
-                </p>
-
-                <TotpVerifyForm onSuccess={handleTotpSuccess} />
+                <MfaVerifyForm onSuccess={handleMfaSuccess} />
               </div>
             )}
           </div>
@@ -702,7 +742,7 @@ export default function SignInButtons({
             <p className="text-neutral-500 text-xs py-4 max-w-sm">
               By continuing, you are agreeing to our{' '}
               <Link
-                className="text-emerald-400 hover:text-emerald-500 transition ease"
+                className="text-emerald-600 hover:text-emerald-500 dark:text-emerald-400 dark:hover:text-emerald-500 transition ease"
                 href="https://phase.dev/legal/terms"
                 target="_blank"
                 rel="noopener"
@@ -711,7 +751,7 @@ export default function SignInButtons({
               </Link>{' '}
               and{' '}
               <Link
-                className="text-emerald-400 hover:text-emerald-500 transition ease"
+                className="text-emerald-600 hover:text-emerald-500 dark:text-emerald-400 dark:hover:text-emerald-500 transition ease"
                 href="https://phase.dev/legal/privacy"
                 target="_blank"
                 rel="noopener"

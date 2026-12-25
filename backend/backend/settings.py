@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote as urlquote
 import logging.config
+from django.core.exceptions import ImproperlyConfigured
 from backend.utils.secrets import get_secret
 from ee.licensing.verifier import check_license
 
@@ -59,13 +60,28 @@ DEBUG = True if os.getenv("DEBUG") == "True" else False
 
 ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", []).split(",")
 
-SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+# Sessions are stored server-side so that logging out ends them: the cookie
+# only holds the session key, and logout deletes the session record.
+SESSION_ENGINE = "django.contrib.sessions.backends.db"
 
 SESSION_COOKIE_SECURE = True
 
 SESSION_COOKIE_DOMAIN = os.getenv("SESSION_COOKIE_DOMAIN")
 
-SESSION_COOKIE_AGE = 604800  # 1 week, in seconds
+
+def session_lifetime_seconds(hours):
+    """How long a session lasts after sign-in, in seconds: 24 hours, unless
+    SESSION_LIFETIME_HOURS is set to another whole number of hours."""
+    hours = (hours or "").strip() or "24"
+    if not hours.isdecimal() or int(hours) < 1:
+        raise ImproperlyConfigured(
+            f"SESSION_LIFETIME_HOURS={hours!r} is not valid. "
+            "Use a whole number of hours, 1 or more."
+        )
+    return int(hours) * 60 * 60
+
+
+SESSION_COOKIE_AGE = session_lifetime_seconds(os.getenv("SESSION_LIFETIME_HOURS"))
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -286,6 +302,7 @@ REST_FRAMEWORK = {
 GRAPHENE = {
     "SCHEMA": "backend.schema.schema",
     "MIDDLEWARE": [
+        "backend.graphene.middleware.OrgDeletionLockMiddleware",
         "backend.graphene.middleware.OrgSSOEnforcementMiddleware",
         "backend.graphene.middleware.IPWhitelistMiddleware",
     ],
@@ -318,26 +335,39 @@ WSGI_APPLICATION = "backend.wsgi.application"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        "ENGINE": "backend.postgresql",
         "USER": os.getenv("DATABASE_USER"),
         "PASSWORD": get_secret("DATABASE_PASSWORD"),
         "NAME": os.getenv("DATABASE_NAME"),
         "HOST": os.getenv("DATABASE_HOST"),
         "PORT": int(os.getenv("DATABASE_PORT", "5432")),
-        "OPTIONS": (
-            {
-                "sslmode": "verify-full"
-                if os.getenv("DATABASE_SSL_CA_PATH")
-                else "require",
-                **(
-                    {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+        # Keep connections open between requests, checked before each one. Set 0
+        # if the database allows fewer connections than there are workers.
+        "CONN_MAX_AGE": int(os.getenv("DATABASE_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            # Seconds for one attempt to connect
+            "connect_timeout": 3,
+            # Notice a server that is gone within about 10 seconds, also while
+            # waiting for its answer. A slow query is not affected.
+            "keepalives_idle": 5,
+            "keepalives_interval": 2,
+            "tcp_user_timeout": 10_000,
+            **(
+                {
+                    "sslmode": "verify-full"
                     if os.getenv("DATABASE_SSL_CA_PATH")
-                    else {}
-                ),
-            }
-            if os.getenv("DATABASE_SSL", "False").lower() == "true"
-            else {}
-        ),
+                    else "require",
+                    **(
+                        {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+                        if os.getenv("DATABASE_SSL_CA_PATH")
+                        else {}
+                    ),
+                }
+                if os.getenv("DATABASE_SSL", "False").lower() == "true"
+                else {}
+            ),
+        },
     },
 }
 
@@ -379,6 +409,10 @@ RQ_SSL_OPTIONS = (
     else None
 )
 
+# default: short jobs triggered by users (syncs, emails).
+# scheduled-jobs: jobs with deadlines (lease expiry, rotations, sweeps).
+# log-streams: log shipping.
+# maintenance: slow or database-heavy work nothing waits on (purges).
 RQ_QUEUES = {
     "default": {
         "HOST": REDIS_HOST,
@@ -407,13 +441,17 @@ RQ_QUEUES = {
         "SSL_OPTIONS": RQ_SSL_OPTIONS,
         "DB": 0,
     },
+    "maintenance": {
+        "HOST": REDIS_HOST,
+        "PORT": REDIS_PORT,
+        "USERNAME": REDIS_USER,
+        "PASSWORD": REDIS_PASSWORD,
+        "SSL": REDIS_SSL,
+        "SSL_OPTIONS": RQ_SSL_OPTIONS,
+        "DB": 0,
+    },
 }
 
-DYNAMODB = {
-    "TABLE": os.getenv("DYNAMODB_LOGS_TABLE"),
-    "INDEX": os.getenv("DYNAMODB_LOGS_TIMESTAMP_INDEX"),
-    "REGION": os.getenv("DYNAMODB_REGION"),
-}
 
 
 # Password validation
@@ -457,13 +495,6 @@ STATIC_URL = "static/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-CLOUDFLARE = {
-    "ACCOUNT_ID": os.getenv("CF_ACCOUNT_ID"),
-    "KV_NAMESPACE": os.getenv("CF_KV_NAMESPACE"),
-    "API_KEY": get_secret("CF_API_KEY"),
-    "ZONE_ID": os.getenv("CF_ZONE_ID"),
-}
-
 SLACK_WEBHOOK_URI = f"https://hooks.slack.com/services/{os.getenv('SLACK_NOTIFIER')}"
 
 # Whether the app is self-hosted or cloud-hosted
@@ -472,6 +503,18 @@ try:
     APP_HOST = os.getenv("APP_HOST")
 except:
     APP_HOST = "self"
+
+# "false" logs a secret read as one SecretEvent per secret, as before the
+# read log, and stops partitions being created or dropped. Logical
+# replication does not carry new partitions to a replica.
+_read_log_partitioning = os.getenv("SECRET_READ_LOG_PARTITIONING", "true")
+# Not read loosely: a mistyped value must not turn it on or off unnoticed
+if _read_log_partitioning.strip().lower() not in ("true", "1", "false", "0"):
+    raise ImproperlyConfigured(
+        "SECRET_READ_LOG_PARTITIONING must be true or false, not "
+        f"{_read_log_partitioning!r}"
+    )
+SECRET_READ_LOG_PARTITIONING = _read_log_partitioning.strip().lower() in ("true", "1")
 
 
 PHASE_LICENSE = check_license(get_secret("PHASE_LICENSE_OFFLINE"))

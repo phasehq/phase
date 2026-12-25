@@ -19,7 +19,9 @@ import { toast } from 'react-toastify'
 import { VscAzure } from 'react-icons/vsc'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
 import { organisationContext } from '@/contexts/organisationContext'
+import { Checkbox } from '@/components/common/Checkbox'
 import { Input } from '@/components/common/Input'
+import { SyncPathInput } from '@/components/syncing/SyncPathInput'
 
 const AZ_KV_SECRET_NAME_REGEX = /^[a-zA-Z0-9-]+$/
 
@@ -229,7 +231,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          {env.name}
+                          <span>{env.name}</span>
                         </div>
                       )}
                     </RadioGroup.Option>
@@ -237,7 +239,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                 </div>
               </RadioGroup>
 
-              <Input value={path} setValue={setPath} label="Path" />
+              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
             </div>
 
             <div className="flex justify-between items-center gap-4 py-4">
@@ -262,7 +264,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                   ) : (
                     <FaCircle />
                   )}
-                  Individual Secrets
+                  <span>Individual Secrets</span>
                 </div>
 
                 <div
@@ -278,7 +280,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                   ) : (
                     <FaCircle />
                   )}
-                  JSON Blob
+                  <span>JSON Blob</span>
                 </div>
               </div>
 
@@ -310,7 +312,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                       ) : (
                         <FaCircle />
                       )}
-                      Create new secret
+                      <span>Create new secret</span>
                     </div>
 
                     <div
@@ -326,7 +328,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                       ) : (
                         <FaCircle />
                       )}
-                      Overwrite existing secret
+                      <span>Overwrite existing secret</span>
                     </div>
                   </div>
 
@@ -411,10 +413,16 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
                                                 {secret.name}
                                               </div>
                                               <div className="text-neutral-500 text-2xs">
-                                                {secret.updatedOn &&
-                                                  `Updated ${new Date(secret.updatedOn).toLocaleDateString()}`}
-                                                {secret.contentType &&
-                                                  ` · ${secret.contentType}`}
+                                                <span>
+                                                  {secret.updatedOn
+                                                    ? `Updated ${new Date(secret.updatedOn).toLocaleDateString()}`
+                                                    : ''}
+                                                </span>
+                                                <span>
+                                                  {secret.contentType
+                                                    ? ` · ${secret.contentType}`
+                                                    : ''}
+                                                </span>
                                               </div>
                                             </div>
                                           </div>
@@ -437,12 +445,7 @@ export const CreateAzureKeyVaultSync = (props: { appId: string; closeModal: () =
         )}
         {credentialsValid && (
           <label className="flex items-center gap-2 pt-8 cursor-pointer text-sm text-neutral-500">
-            <input
-              type="checkbox"
-              checked={consentGiven}
-              onChange={(e) => setConsentGiven(e.target.checked)}
-              className="accent-emerald-500"
-            />
+            <Checkbox size="sm" checked={consentGiven} onChange={setConsentGiven} />
             <span>
               I understand that secrets in the destination that are not in Phase will be{' '}
               {syncMode === 'individual' ? 'disabled' : 'overwritten'}.

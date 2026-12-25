@@ -127,10 +127,19 @@ a {
   text-decoration: none;
 }
 
+/* Native controls follow the theme class, or the OS when there is none (system theme) */
 @media (prefers-color-scheme: dark) {
   html {
     color-scheme: dark;
   }
+}
+
+html.light {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
 }
 
 @layer components {
@@ -153,4 +162,53 @@ a {
   select {
     @apply bg-zinc-100 dark:bg-zinc-800 dark:bg-opacity-60 px-2 py-1.5 text-sm rounded-md text-zinc-800 dark:text-white border border-zinc-300 dark:border-none focus:outline outline-emerald-500;
   }
+}
+
+/* Loading cursor, sized by font-size: an underscore flashes, flips up into a block, drops back */
+.flip-cursor {
+  @apply relative inline-block shrink-0 dark:[--glow:color-mix(in_srgb,currentColor_55%,transparent)];
+  width: 0.76em;
+  height: 1em;
+  vertical-align: -0.15em;
+}
+.flip-cursor::before,
+.flip-cursor::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 20%;
+  background: repeating-linear-gradient(
+    currentColor 0 1px,
+    color-mix(in srgb, currentColor 62%, transparent) 0 2px
+  );
+  box-shadow: 0 0 0.2em var(--glow, transparent);
+  opacity: 0;
+  animation: flip-cursor-under 675ms steps(1) infinite;
+}
+.flip-cursor::after {
+  height: 100%;
+  animation-name: flip-cursor-block;
+}
+@keyframes flip-cursor-under {
+  0% { opacity: 0.15; }
+  6.667% { opacity: 0.4; }
+  13.333% { opacity: 0.7; }
+  20% { opacity: 0.9; }
+  26.667% { opacity: 1; }
+  33.333% { opacity: 0.8; }
+  40% { opacity: 0.35; }
+  53.333%, 100% { opacity: 0; }
+}
+@keyframes flip-cursor-block {
+  0%, 46.667% { opacity: 0; }
+  53.333% { opacity: 0.3; }
+  60% { opacity: 0.7; }
+  66.667%, 80% { opacity: 0.9; }
+  73.333% { opacity: 1; }
+  86.667% { opacity: 0.65; }
+  93.333%, 100% { opacity: 0.23; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flip-cursor::before { content: none; }
+  .flip-cursor::after { @apply animate-pulse; }
 }

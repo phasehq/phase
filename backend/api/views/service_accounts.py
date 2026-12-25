@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timedelta
 
@@ -22,9 +21,14 @@ from api.models import (
 from django.db.models import Q
 from api.serializers import ServiceAccountSerializer
 from api.utils.access.permissions import (
+    BEYOND_ENVIRONMENTS,
+    BEYOND_PERMISSIONS,
+    role_assignment_error,
     role_has_global_access,
     role_has_permission,
     service_account_can_access_app,
+    sa_ceiling_message,
+    service_account_access_beyond,
     service_account_can_access_environment,
     user_can_access_app,
     user_can_access_environment,
@@ -52,7 +56,11 @@ from api.utils.rest import (
     get_resolver_request_meta,
     validate_text_field,
 )
-from api.utils.service_accounts import generate_server_managed_sa_keys
+from api.utils.service_accounts import (
+    INVALID_SA_KEYRING,
+    generate_server_managed_sa_keys,
+    unwrap_server_managed_sa_keyring,
+)
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from backend.quotas import can_use_teams
@@ -96,56 +104,39 @@ def _caller_team_ids(request):
     return TeamMembership.objects.none().values_list("team_id", flat=True)
 
 
+def _access_beyond_caller(request, sa):
+    """What `sa` holds beyond the calling principal: permissions,
+    environments, both or neither (see `service_account_access_beyond`)."""
+    auth_type = request.auth["auth_type"]
+    if auth_type == "User":
+        return service_account_access_beyond(sa, request.auth["org_member"])
+    if auth_type == "ServiceAccount":
+        return service_account_access_beyond(
+            sa, request.auth["service_account"], actor_is_service_account=True
+        )
+    return [BEYOND_PERMISSIONS, BEYOND_ENVIRONMENTS]
+
+
 def _caller_can_manage_sa_tokens(request, sa):
-    """Tighter scope than `_can_access_service_account`: tokens minted via
-    `/v1/service-accounts/:id/tokens/` inherit the target SA's access, so
-    a non-global Manager with `ServiceAccountTokens:create` could
-    otherwise mint a bearer for any org-level SA and laterally take over
-    SAs with broader access than themselves. Allow:
+    """Whether the caller may create a token for `sa`. A token carries the
+    service account's own role and environment access, so the caller must
+    already hold everything the account does. Callers with global access
+    always pass, and a service account can always create its own tokens.
 
-    - SA callers: only when targeting themselves, OR a team-owned SA the
-      caller is a team member of.
-    - User callers: global-access (Owner/Admin) for any SA, otherwise
-      only team-owned SAs the user is a team member of.
+    This is on top of `_can_access_service_account`, which the views check
+    first. Deleting a token only needs that access and the delete permission.
     """
-    if request.auth["auth_type"] == "ServiceAccount":
-        caller_sa = request.auth["service_account"]
-        if str(caller_sa.id) == str(sa.id):
-            return True
-        if sa.team is not None:
-            return TeamMembership.objects.filter(
-                team=sa.team,
-                service_account=caller_sa,
-                team__deleted_at__isnull=True,
-            ).exists()
-        return False
-
-    if request.auth["auth_type"] == "User":
-        if _caller_has_global_access(request):
-            return True
-        if sa.team is not None:
-            org_member = request.auth["org_member"]
-            if sa.team.owner_id is not None and sa.team.owner_id == org_member.id:
-                return True
-            return TeamMembership.objects.filter(
-                team=sa.team,
-                org_member=org_member,
-                team__deleted_at__isnull=True,
-            ).exists()
-        return False
-
-    return False
+    return not _access_beyond_caller(request, sa)
 
 
 def _mint_sa_token(sa, name, expires_at, created_by, created_by_sa):
     """Generate an SA token end-to-end via SSK. Returns (ServiceAccountToken,
     full_token_string, bearer_token_string). Caller is responsible for
-    verifying SA visibility, permission, and SSK availability."""
-    pk, sk = get_server_keypair()
-    keyring_json = decrypt_asymmetric(
-        sa.server_wrapped_keyring, sk.hex(), pk.hex()
+    verifying SA visibility, permission, and SSK availability; raises
+    ValueError if the stored keyring is not the SA's own."""
+    keyring = unwrap_server_managed_sa_keyring(
+        sa.server_wrapped_keyring, sa.identity_key
     )
-    keyring = json.loads(keyring_json)
     kx_pub, kx_priv = ed25519_to_kx(keyring["publicKey"], keyring["privateKey"])
 
     wrap_key = random_hex(32)
@@ -177,6 +168,23 @@ def _caller_has_global_access(request):
     if request.auth["auth_type"] == "ServiceAccount":
         return role_has_global_access(request.auth["service_account"].role)
     return False
+
+
+def _caller_actor_roles(request, team=None):
+    """Actor roles for the grant ceiling: the caller's own role plus, for
+    team-owned SAs, the team's role override (union semantics)."""
+    auth_type = request.auth["auth_type"]
+    if auth_type == "User":
+        roles = [request.auth["org_member"].role]
+        override = team.member_role if team else None
+    elif auth_type == "ServiceAccount":
+        roles = [request.auth["service_account"].role]
+        override = team.service_account_role if team else None
+    else:
+        return []
+    if override is not None:
+        roles.append(override)
+    return roles
 
 
 def _caller_can_access_app(request, app_id):
@@ -307,6 +315,15 @@ def _resolve_team_for_sa_create(request, org, team_id, sa_role):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    assignment_error = role_assignment_error(
+        _caller_actor_roles(request, team), sa_role
+    )
+    if assignment_error:
+        return None, Response(
+            {"error": assignment_error},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     return team, None
 
 
@@ -362,6 +379,7 @@ def _serialize_sa_detail(sa):
         env_keys = EnvironmentKey.objects.filter(
             service_account=sa,
             environment__app=app,
+            environment__deleted_at=None,
             deleted_at=None,
         ).select_related("environment")
         apps_data.append(
@@ -488,6 +506,15 @@ class PublicServiceAccountsView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            assignment_error = role_assignment_error(
+                _caller_actor_roles(request), role
+            )
+            if assignment_error:
+                return Response(
+                    {"error": assignment_error},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         # --- Generate cryptographic material ---
         identity_key, server_wrapped_keyring, server_wrapped_recovery = (
             generate_server_managed_sa_keys()
@@ -538,13 +565,19 @@ class PublicServiceAccountsView(APIView):
         elif request.auth["auth_type"] == "ServiceAccount":
             created_by_sa = request.auth["service_account"]
 
-        initial_token, full_token, bearer_token = _mint_sa_token(
-            sa,
-            name=str(token_name).strip()[:64],
-            expires_at=None,
-            created_by=created_by,
-            created_by_sa=created_by_sa,
-        )
+        try:
+            initial_token, full_token, bearer_token = _mint_sa_token(
+                sa,
+                name=str(token_name).strip()[:64],
+                expires_at=None,
+                created_by=created_by,
+                created_by_sa=created_by_sa,
+            )
+        except ValueError as e:
+            logger.warning("Refused token for service account %s: %s", sa.id, e)
+            return Response(
+                {"error": INVALID_SA_KEYRING}, status=status.HTTP_403_FORBIDDEN
+            )
 
         # Audit log — SA creation
         actor_type, actor_id, actor_meta = get_actor_info(request)
@@ -685,6 +718,17 @@ class PublicServiceAccountDetailView(APIView):
                     {"error": f"Service accounts cannot be assigned the '{role.name}' role."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Grant ceiling on role CHANGES only — keeping the current
+            # role (e.g. a rename) grants nothing new
+            if str(role.id) != str(sa.role_id):
+                assignment_error = role_assignment_error(
+                    _caller_actor_roles(request, sa.team), role
+                )
+                if assignment_error:
+                    return Response(
+                        {"error": assignment_error},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
             sa.role = role
 
         sa.save()
@@ -947,26 +991,40 @@ class PublicServiceAccountAccessView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Decrypt SA keyring to get its public key for env key wrapping
+        # Env keys are wrapped to the SA's own key only; a foreign keyring would leak them
+        try:
+            keyring = unwrap_server_managed_sa_keyring(
+                sa.server_wrapped_keyring, sa.identity_key
+            )
+        except ValueError as e:
+            logger.warning("Refused token for service account %s: %s", sa.id, e)
+            return Response(
+                {"error": INVALID_SA_KEYRING}, status=status.HTTP_403_FORBIDDEN
+            )
         server_pk, server_sk = get_server_keypair()
-        keyring_json = decrypt_asymmetric(
-            sa.server_wrapped_keyring, server_sk.hex(), server_pk.hex()
-        )
-        keyring = json.loads(keyring_json)
         sa_kx_pub = _ed25519_pk_to_curve25519(keyring["publicKey"])
 
         # --- Apply changes atomically ---
         with transaction.atomic():
             # 1. Remove app memberships not in the desired list
-            current_app_ids = set(
-                str(a.id) for a in sa.apps.filter(is_deleted=False)
-            )
+            # all_objects: sa.apps hides apps pending deletion. They can't be
+            # desired, and access dropped here must not come back with a
+            # restore.
+            current_apps = {
+                str(a.id): a
+                for a in App.all_objects.filter(service_accounts=sa, is_deleted=False)
+            }
+            current_app_ids = set(current_apps)
             apps_to_remove = current_app_ids - desired_app_ids
             if apps_to_remove:
-                apps_to_remove_qs = list(App.objects.filter(id__in=apps_to_remove))
-                sa.apps.remove(*apps_to_remove_qs)
-                for a in apps_to_remove_qs:
-                    revoke_individual_environment_keys(sa, app=a)
+                # Not sa.apps.remove(): it skips apps pending deletion.
+                sa.apps.through.objects.filter(
+                    serviceaccount=sa, app_id__in=apps_to_remove
+                ).delete()
+                for app_id_str in apps_to_remove:
+                    revoke_individual_environment_keys(
+                        sa, app=current_apps[app_id_str]
+                    )
 
             # 2. Add new app memberships
             apps_to_add = desired_app_ids - current_app_ids
@@ -983,6 +1041,9 @@ class PublicServiceAccountAccessView(APIView):
                 desired_env_id_strs = set(str(e) for e in desired_envs)
 
                 # Get current env keys for this SA + app
+                # Includes environments pending deletion: they can't be
+                # desired, and access dropped here must not come back with a
+                # restore.
                 current_env_keys = list(EnvironmentKey.objects.filter(
                     service_account=sa,
                     environment__app_id=app_id_str,
@@ -999,7 +1060,9 @@ class PublicServiceAccountAccessView(APIView):
                 if envs_to_revoke:
                     revoke_individual_environment_keys(
                         sa,
-                        environments=Environment.objects.filter(id__in=envs_to_revoke),
+                        environments=Environment.all_objects.filter(
+                            id__in=envs_to_revoke
+                        ),
                     )
 
                 # Envs the SA already had access to (via a team grant or
@@ -1066,13 +1129,13 @@ class PublicServiceAccountAccessView(APIView):
         # Audit log — build detailed access change data
         app_name_map = {
             str(a.id): a.name
-            for a in App.objects.filter(
+            for a in App.all_objects.filter(
                 id__in=desired_app_ids | apps_to_remove
             )
         }
         env_name_map = {
             str(e.id): e.name
-            for e in Environment.objects.filter(
+            for e in Environment.all_objects.filter(
                 app_id__in=desired_app_ids | apps_to_remove
             )
         }
@@ -1195,13 +1258,22 @@ class PublicServiceAccountTokensView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Tighter than `_can_access_service_account`: token mint inherits
-        # the target's access, so non-global callers must be scoped to
-        # the target SA (own SA for SA callers, team for both).
-        if not _caller_can_manage_sa_tokens(request, sa):
+        if not _can_access_service_account(request, sa):
             return Response(
                 {"error": "Service account not found."},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        # The new token inherits the account's access, so the caller must
+        # already hold everything the account does.
+        if not _caller_can_manage_sa_tokens(request, sa):
+            return Response(
+                {
+                    "error": sa_ceiling_message(
+                        _access_beyond_caller(request, sa), "create tokens for it"
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         if not sa.server_wrapped_keyring:
@@ -1302,13 +1374,19 @@ class PublicServiceAccountTokensView(APIView):
         elif request.auth["auth_type"] == "ServiceAccount":
             created_by_sa = request.auth["service_account"]
 
-        token, full_token, bearer_token = _mint_sa_token(
-            sa,
-            name=name.strip()[:64],
-            expires_at=expires_at,
-            created_by=created_by,
-            created_by_sa=created_by_sa,
-        )
+        try:
+            token, full_token, bearer_token = _mint_sa_token(
+                sa,
+                name=name.strip()[:64],
+                expires_at=expires_at,
+                created_by=created_by,
+                created_by_sa=created_by_sa,
+            )
+        except ValueError as e:
+            logger.warning("Refused token for service account %s: %s", sa.id, e)
+            return Response(
+                {"error": INVALID_SA_KEYRING}, status=status.HTTP_403_FORBIDDEN
+            )
 
         actor_type, actor_id, actor_meta = get_actor_info(request)
         ip_address, user_agent = get_resolver_request_meta(request)
@@ -1393,9 +1471,9 @@ class PublicServiceAccountTokenDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # Revoking another SA's token is the symmetric capability to
-        # minting one — apply the same caller-scope rule.
-        if not _caller_can_manage_sa_tokens(request, sa):
+        # Revoking a token gives the caller nothing, so the delete permission
+        # and access to the account are enough.
+        if not _can_access_service_account(request, sa):
             return Response(
                 {"error": "Service account not found."},
                 status=status.HTTP_404_NOT_FOUND,

@@ -8,7 +8,7 @@ import { GetGlobalAccessUsers } from '@/graphql/queries/organisation/getGlobalAc
 import { useQuery } from '@apollo/client'
 import { ApiOrganisationPlanChoices, OrganisationType } from '@/apollo/graphql'
 import { KeyringContext } from '@/contexts/keyringContext'
-import { MAX_INPUT_STRING_LENGTH } from '@/constants'
+import { MAX_APP_NAME_LENGTH } from '@/constants'
 import { Alert } from '../common/Alert'
 import { createApplication } from '@/utils/app'
 import { userHasPermission } from '@/utils/access/permissions'
@@ -165,8 +165,9 @@ const NewAppDialog = forwardRef(
                     <Dialog.Title as="div" className="flex w-full justify-between">
                       <div className="flex items-center gap-4">
                         <h3 className="text-lg font-medium leading-6 text-black dark:text-white">
-                          {allowNewApp() && 'Create an App'}
-                          {!allowNewApp() && !createSuccess && planDisplay()?.dialogTitle}
+                          {allowNewApp()
+                            ? 'Create an App'
+                            : (!createSuccess && planDisplay()?.dialogTitle) || ''}
                         </h3>
                         <div
                           className="rounded-md px-2 text-2xs font-semibold flex items-center gap-1 text-emerald-500 bg-emerald-400/10 cursor-help"
@@ -210,7 +211,7 @@ const NewAppDialog = forwardRef(
                               placeholder="MyApp"
                               label="App name"
                               id="appName"
-                              maxLength={MAX_INPUT_STRING_LENGTH}
+                              maxLength={MAX_APP_NAME_LENGTH}
                               ref={nameInputRef}
                               required
                             />

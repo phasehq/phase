@@ -1,7 +1,8 @@
 'use client'
 
 import '@/app/globals.css'
-import { NavBar } from '@/components/layout/Navbar'
+import { PageTitle } from '@/components/layout/PageTitle'
+import CommandPalette from '@/components/common/CommandPalette'
 import Sidebar from '@/components/layout/Sidebar'
 import { organisationContext } from '@/contexts/organisationContext'
 import { useUser } from '@/contexts/userContext'
@@ -50,6 +51,12 @@ export default function RootLayout(props: {
 
       // update active organisation if it exists
       if (org) {
+        // Orgs pending deletion are locked; the lobby offers the restore.
+        if (org.deletedAt) {
+          router.push(`/`)
+          return
+        }
+
         setActiveOrganisation(org)
 
         // Bounce to the lobby if SSO is required for this org but the
@@ -69,6 +76,11 @@ export default function RootLayout(props: {
       // if there's only one available organisation
       else if (organisations.length === 1) {
         const singleOrg = organisations[0]
+        if (singleOrg.deletedAt) {
+          router.push(`/`)
+          return
+        }
+
         setActiveOrganisation(singleOrg)
 
         if (!canAccessOrg(singleOrg)) {
@@ -86,19 +98,28 @@ export default function RootLayout(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organisations, params.team, router, loading, setActiveOrganisation, isAccountInit, user])
 
-  // Detect if we need to redirect to account-init (SCIM user with no keyring)
-  const needsKeyringInit = useMemo(() => {
-    if (!organisations || loading) return false
-    const org =
+  // The org in the URL. activeOrganisation catches up in the effect above, so right after a
+  // switch it is still the previous org.
+  const routeOrg = useMemo(() => {
+    if (!organisations || loading) return null
+    return (
       organisations.find((o) => o.name === params.team) ||
       (organisations.length === 1 ? organisations[0] : null)
-    return org ? !org.keyring && !isAccountInit : false
-  }, [organisations, loading, params.team, isAccountInit])
+    )
+  }, [organisations, loading, params.team])
+
+  // Detect if we need to redirect to account-init (SCIM user with no keyring)
+  const needsKeyringInit = routeOrg ? !routeOrg.keyring && !isAccountInit : false
+
+  // Hold the page and the unlock dialog while the active org is still the previous one, so they
+  // never run with its keyring
+  const orgInSync = !routeOrg || !activeOrganisation || routeOrg.id === activeOrganisation.id
 
   const showNav = !path?.split('/').includes('recovery') && !isAccountInit
 
   // Don't show the unlock keyring dialog during account-init or if user has no keyring
-  const showUnlockDialog = activeOrganisation && !isAccountInit && !!activeOrganisation.keyring
+  const showUnlockDialog =
+    orgInSync && activeOrganisation && !isAccountInit && !!activeOrganisation.keyring
 
   // Suppress rendering while redirecting to account-init to prevent flash of content
   if (needsKeyringInit) {
@@ -106,26 +127,30 @@ export default function RootLayout(props: {
   }
 
   return (
+    // The navigation (the sidebar, or the tab bar below md) shares the shell colour with this
+    // wrapper, and the page fills the rest as a panel. There is no top bar
     <div
       className={clsx(
-        'w-full h-dvh overflow-hidden grid',
-        showNav &&
-          'md:divide-x md:divide-neutral-300 md:dark:divide-neutral-800 md:grid-cols-[max-content_1fr]'
+        'flex h-dvh w-full overflow-hidden',
+        showNav && 'bg-neutral-300/50 dark:bg-neutral-950/50'
       )}
     >
       {showUnlockDialog && <UnlockKeyringDialog organisation={activeOrganisation} />}
-      {showNav && <NavBar />}
-      {showNav && <Sidebar />}
-      <div className="grid h-dvh">
-        <div></div>
-        <div
-          className={clsx(
-            'overflow-auto',
-            showNav && 'mt-12 min-h-[calc(100dvh_-_48px)] pb-[var(--mobile-tabbar-height)]'
-          )}
-        >
-          {children}
-        </div>
+      {showNav && (
+        <>
+          <Sidebar />
+          <CommandPalette />
+          <PageTitle />
+        </>
+      )}
+      <div
+        className={clsx(
+          'min-w-0 flex-1 overflow-auto',
+          showNav &&
+            'mb-[var(--mobile-tabbar-height)] rounded-b-2xl border-b border-neutral-500/20 bg-neutral-200 dark:bg-neutral-900 md:rounded-none md:border-b-0 md:border-l'
+        )}
+      >
+        {orgInSync && children}
       </div>
     </div>
   )

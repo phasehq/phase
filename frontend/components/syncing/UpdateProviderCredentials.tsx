@@ -16,6 +16,8 @@ import { ProviderIcon } from './ProviderIcon'
 import { AWSRegionPicker } from './AWS/AWSRegionPicker'
 import { DatadogSitePicker } from './Datadog/DatadogSitePicker'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
+import { GCPWorkloadIdentityDetails } from './GCP/GCPWorkloadIdentityDetails'
+import { AWSExternalIdDetails } from './AWS/AWSExternalIdDetails'
 import { isEqual } from 'lodash'
 
 interface CredentialState {
@@ -36,8 +38,11 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
     JSON.parse(credential.credentials || '{}') ?? {}
   )
 
+  const [sealedExternalId, setSealedExternalId] = useState<string | null>(null)
+
   const [credentialsUpdated, setCredentialsUpdated] = useState(false)
   const [validating, setValidating] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const ROTATION_PROVIDER_IDS = ['litellm', 'openai']
@@ -46,8 +51,8 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
     const credsAreEqual = isEqual(credentials, JSON.parse(credential.credentials || '{}') ?? {})
     const nameIsEqual = isEqual(name, credential.name)
 
-    setCredentialsUpdated(!credsAreEqual || !nameIsEqual)
-  }, [credentials, credential.credentials, credential.name, name])
+    setCredentialsUpdated(!credsAreEqual || !nameIsEqual || !!sealedExternalId)
+  }, [credentials, credential.credentials, credential.name, name, sealedExternalId])
 
   const handleCredentialChange = (key: string, value: string) => {
     setValidationError(null)
@@ -61,9 +66,10 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
   const handleSaveUpdatedCredentials = async () => {
     setValidationError(null)
 
-    const encryptedCredentials = JSON.stringify(
-      await encryptProviderCredentials(credential.provider!, credentials, data.serverPublicKey)
-    )
+    const encryptedCredentials = JSON.stringify({
+      ...(await encryptProviderCredentials(credential.provider!, credentials, data.serverPublicKey)),
+      ...(sealedExternalId && { sealed_external_id: sealedExternalId }),
+    })
 
     if (credential.provider && ROTATION_PROVIDER_IDS.includes(credential.provider.id!)) {
       setValidating(true)
@@ -91,14 +97,20 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
       }
     }
 
-    await updateCredentials({
-      variables: {
-        credentialId: credential.id,
-        name,
-        credentials: encryptedCredentials,
-      },
-    })
+    setSaving(true)
+    try {
+      await updateCredentials({
+        variables: {
+          credentialId: credential.id,
+          name,
+          credentials: encryptedCredentials,
+        },
+      })
+    } finally {
+      setSaving(false)
+    }
     setCredentialsUpdated(false)
+    setSealedExternalId(null)
     toast.success('Saved credentials')
   }
 
@@ -135,7 +147,7 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
 
       {/* Render all expected and optional credential fields (except region and
           the Datadog site, which get dedicated pickers) */}
-      {credential.provider?.expectedCredentials.concat(credential.provider?.optionalCredentials || []).filter(field => field !== 'region' && !(credential.provider?.id === 'datadog' && field === 'site')).map((credentialKey: string) => {
+      {credential.provider?.expectedCredentials.concat(credential.provider?.optionalCredentials || []).filter(field => field !== 'region' && !(credential.provider?.id === 'datadog' && field === 'site') && !(credential.provider?.id === 'aws_assume_role' && field === 'external_id') && credential.provider?.id !== 'gcp').map((credentialKey: string) => {
         const isRequired = credential.provider?.expectedCredentials.includes(credentialKey) ?? false
         const isOptional = credential.provider?.optionalCredentials?.includes(credentialKey) ?? false
         
@@ -153,11 +165,33 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
         )
       })}
 
+      {credential.provider?.id === 'aws_assume_role' && credential.credentials && (
+        <AWSExternalIdDetails
+          externalId={credentials['external_id']}
+          allowEdit={allowEdit}
+          pending={!!sealedExternalId}
+          onGenerated={setSealedExternalId}
+        />
+      )}
       {(credential.provider?.id === 'aws' || credential.provider?.id === 'aws_assume_role') && (
         <AWSRegionPicker
           value={credentials['region']}
           onChange={(region) => handleCredentialChange('region', region)}
         />
+      )}
+      {/* Google Cloud: only the provider name is editable; Phase minted the rest */}
+      {credential.provider?.id === 'gcp' && credential.credentials && (
+        <>
+          <Input
+            value={credentials['workload_identity_provider'] || ''}
+            setValue={(value) => handleCredentialChange('workload_identity_provider', value)}
+            label="WORKLOAD IDENTITY PROVIDER"
+            required
+            readOnly={!allowEdit}
+            disabled={!allowEdit}
+          />
+          <GCPWorkloadIdentityDetails credentials={credentials} />
+        </>
       )}
       {credential.provider?.id === 'datadog' && (
         <DatadogSitePicker
@@ -181,12 +215,13 @@ export const UpdateProviderCredentials = (props: { credential: ProviderCredentia
           )}
         </div>
         <Button
-          disabled={!credentialsUpdated || validating}
+          disabled={!credentialsUpdated || validating || saving}
           variant="primary"
           onClick={handleSaveUpdatedCredentials}
-          isLoading={validating}
+          icon={FaCheck}
+          isLoading={validating || saving}
         >
-          <FaCheck /> {validating ? 'Validating…' : 'Save'}
+          {validating ? 'Validating…' : 'Save'}
         </Button>
       </div>
     </div>

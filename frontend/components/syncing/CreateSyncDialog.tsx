@@ -1,10 +1,11 @@
 import { Dialog, Transition } from '@headlessui/react'
-import { useState, Fragment, ReactNode, ReactElement, useContext } from 'react'
+import { useState, Fragment, ReactElement } from 'react'
 import { FaBan, FaCheckCircle, FaTimes, FaTimesCircle } from 'react-icons/fa'
 import { Button } from '../common/Button'
 import { CreateCloudflarePagesSync } from './Cloudflare/CreateCloudflarePagesSync'
 import React from 'react'
 import { CreateAWSSecretsSync } from './AWS/CreateAWSSecretsSync'
+import { CreateAWSParameterStoreSync } from './AWS/CreateAWSParameterStoreSync'
 import { CreateGhActionsSync } from './GitHub/CreateGhActionsSync'
 import { CreateGhDependabotSync } from './GitHub/CreateGhDependabotSync'
 import { CreateVaultSync } from './Vault/CreateVaultSync'
@@ -13,35 +14,24 @@ import { CreateGitLabCISync } from './GitLab/CreateGitLabCISync'
 import { CreateRailwaySync } from './Railway/CreateRailwaySync'
 import { CreateVercelSync } from './Vercel/CreateVercelSync'
 import { CreateCloudflareWorkersSync } from './Cloudflare/CreateCloudflareWorkersSync'
-import { organisationContext } from '@/contexts/organisationContext'
-import { userHasPermission } from '@/utils/access/permissions'
 import { EmptyState } from '../common/EmptyState'
 import clsx from 'clsx'
 import { CreateRenderSync } from './Render/CreateRenderSync'
 import { CreateAzureKeyVaultSync } from './Azure/CreateAzureKeyVaultSync'
+import { CreateGCPSecretManagerSync } from './GCP/CreateGCPSecretManagerSync'
 import { CreateSupabaseSync } from './Supabase/CreateSupabaseSync'
+import { CreateCoolifySync } from './Coolify/CreateCoolifySync'
+import { CreateNetlifySync } from './Netlify/CreateNetlifySync'
 
 export const CreateSyncDialog = (props: {
   appId: string
   button: ReactElement
 
   service: string
+  userCanReadEnvs: boolean
+  userCanCreateIntegrations: boolean
 }) => {
-  const { activeOrganisation: organisation } = useContext(organisationContext)
-
-  const userCanReadEnvs = userHasPermission(
-    organisation?.role?.permissions,
-    'Environments',
-    'read',
-    true
-  )
-
-  const userCanCreateIntegrations = userHasPermission(
-    organisation?.role?.permissions,
-    'Integrations',
-    'create',
-    true
-  )
+  const { userCanReadEnvs, userCanCreateIntegrations } = props
 
   const [isOpen, setIsOpen] = useState<boolean>(false)
 
@@ -57,6 +47,8 @@ export const CreateSyncDialog = (props: {
     switch (service) {
       case 'aws_secrets_manager':
         return <CreateAWSSecretsSync appId={props.appId} closeModal={closeModal} />
+      case 'aws_parameter_store':
+        return <CreateAWSParameterStoreSync appId={props.appId} closeModal={closeModal} />
       case 'cloudflare_pages':
         return <CreateCloudflarePagesSync appId={props.appId} closeModal={closeModal} />
       case 'github_actions':
@@ -79,8 +71,14 @@ export const CreateSyncDialog = (props: {
         return <CreateRenderSync appId={props.appId} closeModal={closeModal} />
       case 'supabase_edge_functions':
         return <CreateSupabaseSync appId={props.appId} closeModal={closeModal} />
+      case 'coolify':
+        return <CreateCoolifySync appId={props.appId} closeModal={closeModal} />
+      case 'netlify':
+        return <CreateNetlifySync appId={props.appId} closeModal={closeModal} />
       case 'azure_key_vault':
         return <CreateAzureKeyVaultSync appId={props.appId} closeModal={closeModal} />
+      case 'gcp_secret_manager':
+        return <CreateGCPSecretManagerSync appId={props.appId} closeModal={closeModal} />
 
       default:
         return null
