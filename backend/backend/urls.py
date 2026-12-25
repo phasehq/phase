@@ -168,3 +168,5 @@ try:
         urlpatterns.append(path("admin/", admin.site.urls))
 except Exception as e:
     pass
+
+handler500 = "backend.exceptions.server_error"
