@@ -516,10 +516,10 @@ export const InviteDialog = (props: { organisationId: string }) => {
                   <Button
                     variant="primary"
                     type="submit"
+                    icon={FaEnvelope}
                     isLoading={mutationLoading}
                     disabled={invites.length > availableSeats}
                   >
-                    <FaEnvelope />
                     <span>{`Invite${invites.length > 1 ? ` ${invites.length} users` : ''}`}</span>
                   </Button>
                 </div>

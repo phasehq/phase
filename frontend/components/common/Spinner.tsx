@@ -8,28 +8,49 @@ const SIZES = {
   xl: 'border-6 h-12 w-12',
 }
 
+const CURSOR_SIZES = {
+  xs: 'text-[11px]',
+  sm: 'text-sm',
+  md: 'text-xl',
+  lg: 'text-xl',
+  xl: 'text-xl',
+}
+
 const COLORS = {
-  emerald: 'border-emerald-500',
-  red: 'border-red-400',
   amber: 'border-amber-500',
   neutral: 'border-neutral-500',
 }
 
 interface SpinnerProps {
   size: 'xs' | 'sm' | 'md' | 'lg' | 'xl'
-  color?: 'emerald' | 'red' | 'amber' | 'neutral'
+  /** Draws a ring in this colour instead of the cursor */
+  color?: 'amber' | 'neutral'
+  /** Draws the cursor in the surrounding text's colour, such as a button's label */
+  inheritColor?: boolean
 }
 
-export default function Spinner(props: SpinnerProps = { size: 'lg', color: 'emerald' }) {
-  const { size, color } = props
+/** A cursor in the space of the icon it stands in for, so swapping the two moves nothing */
+export function IconSpinner({ className }: { className: string }) {
+  return (
+    <span className={clsx('inline-flex shrink-0 items-center justify-center', className)}>
+      <Spinner size="xs" inheritColor />
+    </span>
+  )
+}
 
-  const spinnerColor = color || 'emerald'
-
+export default function Spinner({ size, color, inheritColor }: SpinnerProps) {
   const BASE_STYLE =
     'inline-block animate-spin rounded-full border-4 border-solid border-r-transparent align-[-0.125em] motion-reduce:animate-[spin_1.5s_linear_infinite]'
 
   return (
-    <div className={clsx(BASE_STYLE, SIZES[size], COLORS[spinnerColor])} role="status">
+    <div
+      className={
+        color
+          ? clsx(BASE_STYLE, SIZES[size], COLORS[color])
+          : clsx('flip-cursor', CURSOR_SIZES[size], !inheritColor && 'dark:text-zinc-100')
+      }
+      role="status"
+    >
       <span className="!absolute !-m-px !h-px !w-px !overflow-hidden !whitespace-nowrap !border-0 !p-0 ![clip:rect(0,0,0,0)]">
         Loading...
       </span>

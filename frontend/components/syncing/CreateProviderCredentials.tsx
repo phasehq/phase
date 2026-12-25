@@ -4,7 +4,7 @@ import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.g
 import SaveNewProviderCreds from '@/graphql/mutations/syncing/saveNewProviderCreds.gql'
 import ValidateRotationCredentials from '@/graphql/mutations/syncing/validateRotationCredentials.gql'
 import { useState, useEffect, useContext, Fragment } from 'react'
-import { FaArrowRight } from 'react-icons/fa'
+import { FaArrowRight, FaCheck } from 'react-icons/fa'
 import { Button } from '../common/Button'
 import { useMutation, useQuery } from '@apollo/client'
 import { Input } from '../common/Input'
@@ -386,7 +386,7 @@ export const CreateProviderCredentials = (props: {
               Back
             </Button>
 
-            <Button variant="primary" type="submit" isLoading={validating}>
+            <Button variant="primary" type="submit" icon={FaCheck} isLoading={validating}>
               {validating ? 'Validating…' : 'Save'}
             </Button>
           </div>

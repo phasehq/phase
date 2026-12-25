@@ -125,8 +125,6 @@ export function SplitButton(buttonProps: ButtonProps) {
     />
   )
 
-  const spinnerColor = variant === 'danger' ? 'red' : 'emerald'
-
   return (
     <div className="flex">
       <button
@@ -138,7 +136,7 @@ export function SplitButton(buttonProps: ButtonProps) {
         {/* In a wrapper: nothing can go in before a label that page translation has replaced */}
         <span className="contents">
           {!isLoading && arrow === 'left' && arrowIcon}
-          {isLoading && <Spinner size={'sm'} color={spinnerColor} />}
+          {isLoading && <Spinner size="xs" inheritColor />}
         </span>
         {children}
         {!isLoading && arrow === 'right' && arrowIcon}

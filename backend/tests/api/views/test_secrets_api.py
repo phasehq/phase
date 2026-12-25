@@ -848,3 +848,75 @@ def test_an_agent_fetch_is_logged_per_secret_with_its_agent_workflow_and_token()
         agent_workflow=auth["workflow"],
     )
     log_read.assert_not_called()
+
+
+# ════════════════════════════════════════════════════════════════════
+# Sealed secrets — a value sent replaces the sealed one
+# ════════════════════════════════════════════════════════════════════
+
+
+# The writes run in a transaction.
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "view_class, path, sent, stored",
+    [
+        (PublicSecretsView, "/public/v1/secrets/", "rotated", "ph:v1:enc(rotated)"),
+        (E2EESecretsView, "/secrets/", "ph:v1:rotated", "ph:v1:rotated"),
+    ],
+)
+class TestSealedSecretOverwrite:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.env = _make_env()
+        self.secret = _make_secret(str(uuid.uuid4()), self.env)
+        self.secret.type = "sealed"
+        self.secret.value = "ph:v1:sealed"
+
+    def _put(self, view_class, path, fields):
+        user, auth = _make_legacy_auth(self.env, "User")
+        request = APIRequestFactory().put(
+            path,
+            data=json.dumps({"secrets": [{"id": self.secret.id, **fields}]}),
+            content_type="application/json",
+        )
+        force_authenticate(request, user=user, token=auth)
+
+        with patch(
+            "api.views.secrets.IsIPAllowed.has_permission", return_value=True
+        ), patch(
+            "api.views.secrets.PlanBasedRateThrottle.allow_request", return_value=True
+        ), patch(
+            "api.views.secrets.check_for_duplicates_blind", return_value=False
+        ), patch(
+            "api.views.secrets.validate_encrypted_string", return_value=True
+        ), patch(
+            "api.views.secrets.get_environment_keys", return_value=(b"pub", b"priv")
+        ), patch(
+            "api.views.secrets.get_environment_crypto_context",
+            return_value=(b"salt", b"pub", b"priv"),
+        ), patch(
+            "api.views.secrets.encrypt_asymmetric",
+            side_effect=lambda plaintext, _key: f"ph:v1:enc({plaintext})",
+        ), patch(
+            "api.views.secrets.Secret.objects.get", return_value=self.secret
+        ), patch(
+            "api.views.secrets.log_secret_events_bulk"
+        ), patch(
+            "api.views.secrets.SecretSerializer"
+        ) as serializer:
+            serializer.return_value.data = []
+            response = view_class.as_view()(request)
+
+        assert response.status_code == status.HTTP_200_OK
+        # One environment save: its syncs run once, not for a delete and a create
+        self.env.save.assert_called_once()
+
+    def test_a_value_sent_replaces_the_sealed_one(self, view_class, path, sent, stored):
+        self._put(view_class, path, {"value": sent})
+
+        assert (self.secret.value, self.secret.type) == (stored, "sealed")
+
+    def test_a_value_left_out_keeps_the_sealed_one(self, view_class, path, sent, stored):
+        self._put(view_class, path, {"comment": "ph:v1:note"})
+
+        assert self.secret.value == "ph:v1:sealed"

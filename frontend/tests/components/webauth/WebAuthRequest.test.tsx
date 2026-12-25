@@ -101,7 +101,7 @@ describe('a CLI login link', () => {
 
   const text = () => container.textContent ?? ''
   const approval = () => container.querySelector('[data-testid="approval"]')
-  const spinner = () => container.querySelector('.animate-spin')
+  const spinner = () => container.querySelector('[role="status"]')
   const button = (label: string) =>
     Array.from(container.querySelectorAll('button')).find(
       (item) => item.textContent?.trim() === label

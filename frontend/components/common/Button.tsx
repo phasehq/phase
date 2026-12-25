@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { forwardRef, type ReactNode } from 'react'
-import Spinner from './Spinner'
+import Spinner, { IconSpinner } from './Spinner'
 import type { LogoComponent } from './logos/types'
 
 export type ButtonVariant =
@@ -76,25 +76,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   ref
 ) {
   const Icon = icon
-  const spinnerColor = () => {
-    switch (variant) {
-      case 'primary':
-      case 'success':
-        return 'emerald'
-      case 'danger':
-        return 'red'
-      case 'warning':
-      case 'textWarning':
-        return 'amber'
-      case 'secondary':
-      case 'outline':
-      case 'ghost':
-      case 'menu':
-        return 'neutral'
-      default:
-        return 'emerald'
-    }
-  }
+  const iconStyle = clsx(sizeStyles[size].icon, 'shrink-0')
+  // With no icon to stand in for, the spinner covers the label, whose space is kept
+  const coversLabel = isLoading && !Icon
 
   const computedClassName = clsx(
     'inline-flex justify-center items-center max-w-full overflow-hidden font-medium transition-all ease-in-out whitespace-nowrap',
@@ -103,6 +87,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     variant !== 'text' && variant !== 'textWarning' && sizeStyles[size].padding,
     variantStyles[variant],
     classString,
+    coversLabel && 'relative',
     (rest.disabled || isLoading) && 'opacity-60 pointer-events-none'
   )
 
@@ -112,14 +97,18 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     <button ref={ref} className={computedClassName} {...rest} disabled={rest.disabled || isLoading}>
       {/* In a wrapper: nothing can go in before a label that page translation has replaced */}
       <span className="contents">
-        {!isLoading && Icon && iconPosition === 'left' && (
-          <Icon className={clsx(sizeStyles[size].icon, 'shrink-0')} />
-        )}
-        {isLoading && <Spinner size="sm" color={spinnerColor()} />}
+        {Icon &&
+          iconPosition === 'left' &&
+          (isLoading ? <IconSpinner className={iconStyle} /> : <Icon className={iconStyle} />)}
       </span>
-      {children}
-      {!isLoading && Icon && iconPosition === 'right' && (
-        <Icon className={clsx(sizeStyles[size].icon, 'shrink-0')} />
+      <span className={clsx('contents', coversLabel && 'invisible')}>{children}</span>
+      {Icon &&
+        iconPosition === 'right' &&
+        (isLoading ? <IconSpinner className={iconStyle} /> : <Icon className={iconStyle} />)}
+      {coversLabel && (
+        <span className="absolute inset-0 flex items-center justify-center">
+          <Spinner size="xs" inheritColor />
+        </span>
       )}
     </button>
   )

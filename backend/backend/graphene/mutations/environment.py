@@ -15,6 +15,7 @@ from api.utils.access.permissions import (
 )
 from api.utils.access.roles import OWNER_ROLE_KEY
 from api.utils.audit_logging import log_secret_event, log_secret_events_bulk, log_audit_event, get_actor_info_from_graphql, get_member_display_name
+from api.utils.crypto import is_blank_ciphertext
 from api.utils.secret_read_log import log_secret_read
 from api.utils.resource_deletion import (
     NAME_PENDING_DELETION,
@@ -1470,8 +1471,8 @@ class BulkEditSecretMutation(graphene.Mutation):
                     "comment": secret_data.comment,
                 }
 
-                # For sealed secrets, preserve existing encrypted value
-                if secret.type == "sealed":
+                # The console can't see a saved sealed value, so it sends a blank unless a new one was typed
+                if secret.type == "sealed" and is_blank_ciphertext(secret_data.value):
                     secret_obj_data["value"] = secret.value
 
                 # Rotating-owned rows: engine owns value/path; key can be renamed

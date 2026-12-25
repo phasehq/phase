@@ -89,9 +89,10 @@ describe('CopyButton', () => {
 
     const button = container.querySelector<HTMLButtonElement>('button')!
     expect(button.hasAttribute('aria-label')).toBe(false)
-    const label = Array.from(button.querySelectorAll('span')).find(
-      (element) => element.textContent === 'Copy secret value'
-    )!
+    // The innermost match: the button wraps its label in a span of its own.
+    const label = Array.from(button.querySelectorAll('span'))
+      .filter((element) => element.textContent === 'Copy secret value')
+      .pop()!
     expect(label.getAttribute('aria-hidden')).toBeNull()
 
     await act(async () => button.click())

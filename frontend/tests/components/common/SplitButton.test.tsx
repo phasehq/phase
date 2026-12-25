@@ -53,6 +53,7 @@ describe('SplitButton', () => {
       await render(true, arrow)
       expect(spinners()).toBe(1)
       expect(button().disabled).toBe(true)
+      expect(button().textContent).toBe('Loading...[Save]')
 
       translatePage(container)
       await render(false, arrow)
