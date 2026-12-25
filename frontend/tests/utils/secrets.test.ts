@@ -2,13 +2,17 @@ import {
   formatEnvValue,
   exportToEnvFile,
   processEnvFile,
+  parseEnvEntries,
+  groupEnvConflicts,
+  selectFirstOccurrences,
+  selectLastOccurrences,
+  resolveEnvEntries,
   readEnvFile,
   toggleBooleanKeepingCase,
   getSecretPermalink,
   sortSecrets,
   sortAppSecrets,
   SortOption,
-  duplicateKeysExist,
   sortEnvs,
   normalizeKey,
   parseSecretSearch,
@@ -28,7 +32,11 @@ import {
   FOLDER_NAME_REGEX,
   isValidFolderName,
 } from '@/utils/secrets'
-import { ApiSecretTypeChoices, EnvironmentType, SecretType, DynamicSecretType } from '@/apollo/graphql'
+import {
+  ApiSecretTypeChoices,
+  EnvironmentType,
+  SecretType,
+} from '@/apollo/graphql'
 import { AppSecret } from '@/app/[team]/apps/[app]/types'
 
 // Polyfill APIs missing in jsdom — save originals so we can restore after
@@ -580,6 +588,108 @@ describe('processEnvFile', () => {
   })
 })
 
+describe('dotenv duplicate resolution', () => {
+  test('preserves ordered occurrences, normalized keys, and one-based source lines', () => {
+    const entries = parseEnvEntries('foo=one\r\n\r\n# comment\r\nFOO=two\r\nBAR=three')
+
+    expect(
+      entries.map(({ key, value, lineNumber, occurrenceIndex }) => ({
+        key,
+        value,
+        lineNumber,
+        occurrenceIndex,
+      }))
+    ).toEqual([
+      { key: 'FOO', value: 'one', lineNumber: 1, occurrenceIndex: 0 },
+      { key: 'FOO', value: 'two', lineNumber: 4, occurrenceIndex: 1 },
+      { key: 'BAR', value: 'three', lineNumber: 5, occurrenceIndex: 0 },
+    ])
+    expect(new Set(entries.map(({ id }) => id)).size).toBe(entries.length)
+  })
+
+  test('groups differing and identical duplicate values separately', () => {
+    const conflicts = groupEnvConflicts(parseEnvEntries('A=one\nA=two\nB=same\nB=same'))
+
+    expect(conflicts).toHaveLength(2)
+    expect(conflicts[0].hasDifferentValues).toBe(true)
+    expect(conflicts[1].hasDifferentValues).toBe(false)
+  })
+
+  test('selects the first or last occurrence for every conflict', () => {
+    const conflicts = groupEnvConflicts(parseEnvEntries('A=one\nA=two\nB=three\nB=four'))
+
+    expect(selectFirstOccurrences(conflicts)).toEqual({
+      A: conflicts[0].occurrences[0].id,
+      B: conflicts[1].occurrences[0].id,
+    })
+    expect(selectLastOccurrences(conflicts)).toEqual({
+      A: conflicts[0].occurrences[1].id,
+      B: conflicts[1].occurrences[1].id,
+    })
+  })
+
+  test('resolves one value per key while retaining first-key order', () => {
+    const entries = parseEnvEntries('A=first\nB=only\nA=last\nC=value')
+    const conflict = groupEnvConflicts(entries)[0]
+    const resolved = resolveEnvEntries(entries, { A: conflict.occurrences[1].id })
+
+    expect(resolved.map(({ key, value }) => ({ key, value }))).toEqual([
+      { key: 'A', value: 'last' },
+      { key: 'B', value: 'only' },
+      { key: 'C', value: 'value' },
+    ])
+  })
+
+  test('automatically keeps the first identical duplicate', () => {
+    const entries = parseEnvEntries('A=same\nA=same')
+    expect(resolveEnvEntries(entries, {})).toEqual([entries[0]])
+  })
+
+  test('omits an unresolved differing conflict', () => {
+    const entries = parseEnvEntries('A=one\nA=two\nB=only')
+    expect(resolveEnvEntries(entries, {}).map(({ key }) => key)).toEqual(['B'])
+  })
+
+  test('preserves empty, equals, quoted, multiline, and comment semantics', () => {
+    const entries = parseEnvEntries(
+      '# first\nEMPTY=\nTOKEN=abc=def\nQUOTED="hello world"\nMULTI="line 1\nline 2"'
+    )
+
+    expect(entries.map(({ value }) => value)).toEqual([
+      '',
+      'abc=def',
+      'hello world',
+      'line 1\nline 2',
+    ])
+    expect(entries[0].comment).toBe('first')
+    expect(entries[3].lineNumber).toBe(5)
+  })
+
+  test('processEnvFile applies conflict choices through the existing parser options', () => {
+    const envFileString = '# first\nA=one\n# second\nA=two'
+    const parsedEnvEntries = parseEnvEntries(envFileString)
+    const conflict = groupEnvConflicts(parsedEnvEntries)[0]
+
+    const secrets = processEnvFile(
+      envFileString,
+      mockEnv,
+      '/test',
+      false,
+      false,
+      { A: conflict.occurrences[1].id }
+    )
+
+    expect(secrets).toHaveLength(1)
+    expect(secrets[0]).toMatchObject({
+      key: 'A',
+      value: '',
+      comment: '',
+      path: '/test',
+      environment: mockEnv,
+    })
+  })
+})
+
 describe('readEnvFile', () => {
   const file = (name: string, text: string) => new File([text], name)
 
@@ -597,73 +707,6 @@ describe('readEnvFile', () => {
 
   test('turns away an empty file', async () => {
     await expect(readEnvFile(file('.env', ' \n'))).rejects.toThrow('empty')
-  })
-})
-
-describe('duplicateKeysExist', () => {
-  test('returns false for unique keys', () => {
-    const secrets = [
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'C' },
-    ] as SecretType[]
-    expect(duplicateKeysExist(secrets)).toBe(false)
-  })
-
-  test('returns true for duplicate keys', () => {
-    const secrets = [
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'A' },
-    ] as SecretType[]
-    expect(duplicateKeysExist(secrets)).toBe(true)
-  })
-
-  test('returns false for empty array', () => {
-    expect(duplicateKeysExist([])).toBe(false)
-  })
-
-  test('detects duplicates between secrets and dynamic secret keyMap', () => {
-    const secrets = [{ key: 'DB_HOST' }] as SecretType[]
-    const dynamicSecrets = [
-      {
-        keyMap: [{ keyName: 'DB_HOST' }, { keyName: 'DB_PORT' }],
-      },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(true)
-  })
-
-  test('returns false when dynamic secrets have no overlap', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [
-      {
-        keyMap: [{ keyName: 'B' }, { keyName: 'C' }],
-      },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
-  })
-
-  test('detects duplicates within dynamic secret keyMaps', () => {
-    const secrets = [] as SecretType[]
-    const dynamicSecrets = [
-      { keyMap: [{ keyName: 'X' }] },
-      { keyMap: [{ keyName: 'X' }] },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(true)
-  })
-
-  test('handles null keyMap entries gracefully', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [
-      { keyMap: [null, { keyName: 'B' }] },
-    ] as unknown as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
-  })
-
-  test('handles null keyMap on dynamic secret', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [{ keyMap: null }] as unknown as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
   })
 })
 
