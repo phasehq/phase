@@ -188,7 +188,7 @@ export const AppSecretsSkeleton = ({
   })
 
   return (
-    // A container, as the grid's scroller is: a lone env's dragged width sizes the key column in cqw
+    // A container, as the grid's scroller is: a phone's columns are sized in cqw
     <div
       className="isolate min-h-0 flex-1 overflow-auto [container-type:inline-size]"
       aria-busy
