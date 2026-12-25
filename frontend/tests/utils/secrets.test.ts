@@ -13,8 +13,6 @@ import {
   sortSecrets,
   sortAppSecrets,
   SortOption,
-  duplicateKeysExist,
-  getDuplicateSecretKeys,
   sortEnvs,
   normalizeKey,
   parseSecretSearch,
@@ -38,7 +36,6 @@ import {
   ApiSecretTypeChoices,
   EnvironmentType,
   SecretType,
-  DynamicSecretType,
 } from '@/apollo/graphql'
 import { AppSecret } from '@/app/[team]/apps/[app]/types'
 
@@ -710,156 +707,6 @@ describe('readEnvFile', () => {
 
   test('turns away an empty file', async () => {
     await expect(readEnvFile(file('.env', ' \n'))).rejects.toThrow('empty')
-  })
-})
-
-describe('duplicateKeysExist', () => {
-  test('returns false for unique keys', () => {
-    const secrets = [
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'C' },
-    ] as SecretType[]
-    expect(duplicateKeysExist(secrets)).toBe(false)
-  })
-
-  test('returns true for duplicate keys', () => {
-    const secrets = [
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'A' },
-    ] as SecretType[]
-    expect(duplicateKeysExist(secrets)).toBe(true)
-    expect(Array.from(getDuplicateSecretKeys(secrets))).toEqual(['A'])
-  })
-
-  test('identifies duplicates between existing and newly added secrets', () => {
-    const secrets = [
-      { id: 'existing', key: 'API_KEY' },
-      { id: 'new-1', key: 'API_KEY' },
-      { id: 'new-2', key: 'OTHER_KEY' },
-    ] as SecretType[]
-
-    expect(Array.from(getDuplicateSecretKeys(secrets))).toEqual(['API_KEY'])
-  })
-
-  test('identifies duplicates between multiple newly added secrets', () => {
-    const secrets = [
-      { id: 'new-1', key: 'API_KEY' },
-      { id: 'new-2', key: 'API_KEY' },
-    ] as SecretType[]
-
-    expect(Array.from(getDuplicateSecretKeys(secrets))).toEqual(['API_KEY'])
-  })
-
-  test('canonicalizes duplicate keys to uppercase', () => {
-    const secrets = [{ key: 'api_key' }, { key: 'API_KEY' }] as SecretType[]
-
-    expect(Array.from(getDuplicateSecretKeys(secrets))).toEqual(['API_KEY'])
-  })
-
-  test('returns every duplicated key once', () => {
-    const secrets = [
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'A' },
-      { key: 'B' },
-      { key: 'A' },
-    ] as SecretType[]
-
-    expect(Array.from(getDuplicateSecretKeys(secrets))).toEqual(['A', 'B'])
-  })
-
-  test('does not report a conflict after a staged secret is omitted', () => {
-    const secrets = [
-      { id: 'existing', key: 'API_KEY' },
-      { id: 'new-1', key: 'API_KEY' },
-    ] as SecretType[]
-    const activeSecrets = secrets.filter((secret) => secret.id !== 'existing')
-
-    expect(getDuplicateSecretKeys(activeSecrets).size).toBe(0)
-  })
-
-  test('returns false for empty array', () => {
-    expect(duplicateKeysExist([])).toBe(false)
-    expect(getDuplicateSecretKeys([]).size).toBe(0)
-  })
-
-  test('detects duplicates between secrets and dynamic secret keyMap', () => {
-    const secrets = [{ key: 'db_host' }] as SecretType[]
-    const dynamicSecrets = [
-      {
-        keyMap: [{ keyName: 'DB_HOST' }, { keyName: 'DB_PORT' }],
-      },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(true)
-    expect(Array.from(getDuplicateSecretKeys(secrets, dynamicSecrets))).toEqual(['DB_HOST'])
-  })
-
-  test('returns false when dynamic secrets have no overlap', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [
-      {
-        keyMap: [{ keyName: 'B' }, { keyName: 'C' }],
-      },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
-  })
-
-  test('detects duplicates within dynamic secret keyMaps', () => {
-    const secrets = [] as SecretType[]
-    const dynamicSecrets = [
-      { keyMap: [{ keyName: 'X' }] },
-      { keyMap: [{ keyName: 'X' }] },
-    ] as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(true)
-  })
-
-  test('handles null keyMap entries gracefully', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [
-      { keyMap: [null, { keyName: 'B' }] },
-    ] as unknown as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
-  })
-
-  test('handles null keyMap on dynamic secret', () => {
-    const secrets = [{ key: 'A' }] as SecretType[]
-    const dynamicSecrets = [{ keyMap: null }] as unknown as DynamicSecretType[]
-    expect(duplicateKeysExist(secrets, dynamicSecrets)).toBe(false)
-  })
-})
-
-describe('key position index', () => {
-  const entries = [
-    { id: 'dynamic', key: 'API_KEY' },
-    { id: 'deleted', key: 'IGNORED', include: false },
-    { id: 'secret', key: 'api_key' },
-    { id: 'other', key: 'OTHER_KEY' },
-  ]
-
-  test('indexes keys case-insensitively using their displayed row numbers', () => {
-    const index = buildKeyPositionIndex(entries)
-
-    expect(index.get('API_KEY')).toEqual([
-      { id: 'dynamic', number: 1 },
-      { id: 'secret', number: 3 },
-    ])
-  })
-
-  test('does not index excluded entries but preserves their row positions', () => {
-    const index = buildKeyPositionIndex(entries)
-
-    expect(index.has('IGNORED')).toBe(false)
-    expect(index.get('OTHER_KEY')).toEqual([{ id: 'other', number: 4 }])
-  })
-
-  test('returns the other occurrence number for a duplicate key', () => {
-    const index = buildKeyPositionIndex(entries)
-
-    expect(getDuplicateKeyNumber(index, 'api_key', 'dynamic')).toBe(3)
-    expect(getDuplicateKeyNumber(index, 'API_KEY', 'secret')).toBe(1)
-    expect(getDuplicateKeyNumber(index, 'OTHER_KEY', 'other')).toBeUndefined()
   })
 })
 

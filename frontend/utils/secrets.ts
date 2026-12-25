@@ -1,6 +1,5 @@
 import {
   ApiSecretTypeChoices,
-  DynamicSecretType,
   EnvironmentType,
   SecretTagType,
   SecretType,
@@ -576,16 +575,16 @@ export const envEntriesToSecrets = (
   withComments: boolean = true
 ): SecretType[] =>
   entries.map((entry) => ({
-      id: `new-${crypto.randomUUID()}`,
-      updatedAt: null,
-      version: 1,
+    id: `new-${crypto.randomUUID()}`,
+    updatedAt: null,
+    version: 1,
     key: entry.key,
     value: withValues ? entry.value : '',
-      tags: [],
+    tags: [],
     comment: withComments ? entry.comment : '',
-      path,
-      type: ApiSecretTypeChoices.Secret,
-      environment,
+    path,
+    type: ApiSecretTypeChoices.Secret,
+    environment,
   }))
 
 /**
@@ -612,89 +611,8 @@ export const processEnvFile = (
     ? resolveEnvEntries(parsedEnvEntries, conflictSelections)
     : parsedEnvEntries
 
-  return envEntriesToSecrets(
-    envEntries,
-    environment,
-    path,
-    withValues,
-    withComments
-  )
+  return envEntriesToSecrets(envEntries, environment, path, withValues, withComments)
 }
-
-const findDuplicateKeys = (keys: Iterable<string>): Set<string> => {
-  const seenKeys = new Set<string>()
-  const duplicateKeys = new Set<string>()
-
-  for (const key of keys) {
-    const canonicalKey = key.toUpperCase()
-    if (seenKeys.has(canonicalKey)) {
-      duplicateKeys.add(canonicalKey)
-    }
-    seenKeys.add(canonicalKey)
-  }
-
-  return duplicateKeys
-}
-
-export const getDuplicateSecretKeys = (
-  secrets: SecretType[] | AppSecret[],
-  dynamicSecrets: DynamicSecretType[] = []
-): Set<string> => {
-  const keys = secrets.map((secret) => secret.key)
-
-  for (const dynamicSecret of dynamicSecrets) {
-    for (const keyMapEntry of dynamicSecret.keyMap ?? []) {
-      if (keyMapEntry?.keyName) keys.push(keyMapEntry.keyName)
-    }
-  }
-
-  return findDuplicateKeys(keys)
-}
-
-export const duplicateKeysExist = (
-  secrets: SecretType[] | AppSecret[],
-  dynamicSecrets: DynamicSecretType[] = []
-): boolean => getDuplicateSecretKeys(secrets, dynamicSecrets).size > 0
-
-export interface KeyPositionEntry {
-  id: string
-  key: string
-  include?: boolean
-}
-
-export interface KeyPosition {
-  id: string
-  number: number
-}
-
-export type KeyPositionIndex = Map<string, KeyPosition[]>
-
-/**
- * Indexes secret keys by their canonical name while retaining their displayed
- * row number. Excluded entries still occupy a row number but cannot be reported
- * as duplicate matches.
- */
-export const buildKeyPositionIndex = (entries: KeyPositionEntry[]): KeyPositionIndex => {
-  const index: KeyPositionIndex = new Map()
-
-  entries.forEach(({ id, key, include = true }, position) => {
-    if (!include) return
-
-    const canonicalKey = key.toUpperCase()
-    const keyPositions = index.get(canonicalKey) ?? []
-    keyPositions.push({ id, number: position + 1 })
-    index.set(canonicalKey, keyPositions)
-  })
-
-  return index
-}
-
-export const getDuplicateKeyNumber = (
-  index: KeyPositionIndex,
-  key: string,
-  id: string
-): number | undefined =>
-  index.get(key.toUpperCase())?.find((position) => position.id !== id)?.number
 
 /**
  * Formats a secret value for safe inclusion in a .env file.
