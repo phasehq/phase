@@ -341,8 +341,9 @@ DATABASES = {
         "NAME": os.getenv("DATABASE_NAME"),
         "HOST": os.getenv("DATABASE_HOST"),
         "PORT": int(os.getenv("DATABASE_PORT", "5432")),
-        # Keep connections open between requests, checked before each one
-        "CONN_MAX_AGE": 60,
+        # Keep connections open between requests, checked before each one. Set 0
+        # if the database allows fewer connections than there are workers.
+        "CONN_MAX_AGE": int(os.getenv("DATABASE_CONN_MAX_AGE", "60")),
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
             # Seconds for one attempt to connect
