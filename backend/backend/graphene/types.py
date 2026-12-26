@@ -1715,7 +1715,19 @@ class ProviderCredentialsType(DjangoObjectType):
         )
 
     def resolve_provider(self, info):
-        return Providers.get_provider_config(self.provider)
+        try:
+            return Providers.get_provider_config(self.provider)
+        except ValueError:
+            # Saved before unknown names were refused, or by a newer version.
+            # Still listed, so that it can be found and deleted.
+            return {
+                "id": self.provider,
+                "name": f"{self.provider} (not supported)",
+                "expected_credentials": [],
+                "optional_credentials": [],
+                "non_sensitive_credentials": [],
+                "endpoint_credentials": [],
+            }
 
     def resolve_agent_connection_count(self, info):
         return self.agent_connections.filter(deleted_at=None).count()
@@ -1762,18 +1774,28 @@ class ProviderCredentialsType(DjangoObjectType):
         return {"agents": shown, "hidden_count": len(agents) - len(shown)}
 
     def resolve_credentials(self, info):
-        """Only non-sensitive values. Sealed values are write-only."""
+        """Only non-sensitive values. Sealed values are write-only. Null if
+        they can't be read: the credential can still be opened and deleted."""
         if not user_has_credential_permission(info.context.user, "read", self):
             return None
-        provider = Providers.get_provider_config(self.provider)
-        return decrypt_credential_values(
-            self.credentials, provider["non_sensitive_credentials"]
-        )
+        try:
+            provider = Providers.get_provider_config(self.provider)
+            return decrypt_credential_values(
+                self.credentials, provider["non_sensitive_credentials"]
+            )
+        except Exception:
+            # An unknown provider, or values not sealed with this server's key.
+            # Anything can be stored, so reading it can fail in any way.
+            return None
 
     def resolve_sealed_credentials(self, info):
+        """Null if the stored values can't be read, as for `credentials`."""
         if not user_has_credential_permission(info.context.user, "read", self):
             return None
-        return get_sealed_credential_keys(self)
+        try:
+            return get_sealed_credential_keys(self)
+        except Exception:
+            return None
 
 
 class UserTokenType(DjangoObjectType):
