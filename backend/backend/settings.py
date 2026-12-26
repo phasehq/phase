@@ -234,6 +234,7 @@ SITE_ID = 1
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     # Strip /service prefix so cloud (ALB forwards /service/* verbatim) and
     # self-hosted (nginx strips /service/) hit the same routes.
     "backend.middleware.ServicePrefixMiddleware",
@@ -290,6 +291,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
         "plan_based": PLAN_RATE_LIMITS["DEFAULT"],
+        "agent_runtime": os.getenv("AGENT_RUNTIME_RATE_LIMIT") or "240/min",
+        "agent_requests": os.getenv("AGENT_REQUESTS_RATE_LIMIT") or "120/min",
     },
     "EXCEPTION_HANDLER": "backend.exceptions.custom_exception_handler",
     "DEFAULT_RENDERER_CLASSES": [
@@ -298,6 +301,27 @@ REST_FRAMEWORK = {
         "djangorestframework_camel_case.render.CamelCaseJSONRenderer",
     ],
 }
+
+def webauth_max_opens_per_minute(value):
+    """The most CLI login requests the whole instance stores in a minute,
+    across all callers: 1200, unless WEBAUTH_MAX_OPENS_PER_MINUTE is set to
+    another whole number.
+
+    Each request lives 10 minutes in the cache, so this caps the memory that
+    callers without credentials can take up. The per-address limits are fixed
+    in code (api/utils/webauth.py)."""
+    value = (value or "").strip() or "1200"
+    if not value.isdecimal() or int(value) < 1:
+        raise ImproperlyConfigured(
+            f"WEBAUTH_MAX_OPENS_PER_MINUTE={value!r} is not valid. "
+            "Use a whole number, 1 or more."
+        )
+    return int(value)
+
+
+WEBAUTH_MAX_OPENS_PER_MINUTE = webauth_max_opens_per_minute(
+    os.getenv("WEBAUTH_MAX_OPENS_PER_MINUTE")
+)
 
 GRAPHENE = {
     "SCHEMA": "backend.schema.schema",
@@ -335,26 +359,39 @@ WSGI_APPLICATION = "backend.wsgi.application"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        "ENGINE": "backend.postgresql",
         "USER": os.getenv("DATABASE_USER"),
         "PASSWORD": get_secret("DATABASE_PASSWORD"),
         "NAME": os.getenv("DATABASE_NAME"),
         "HOST": os.getenv("DATABASE_HOST"),
         "PORT": int(os.getenv("DATABASE_PORT", "5432")),
-        "OPTIONS": (
-            {
-                "sslmode": "verify-full"
-                if os.getenv("DATABASE_SSL_CA_PATH")
-                else "require",
-                **(
-                    {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+        # Keep connections open between requests, checked before each one. Set 0
+        # if the database allows fewer connections than there are workers.
+        "CONN_MAX_AGE": int(os.getenv("DATABASE_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            # Seconds for one attempt to connect
+            "connect_timeout": 3,
+            # Notice a server that is gone within about 10 seconds, also while
+            # waiting for its answer. A slow query is not affected.
+            "keepalives_idle": 5,
+            "keepalives_interval": 2,
+            "tcp_user_timeout": 10_000,
+            **(
+                {
+                    "sslmode": "verify-full"
                     if os.getenv("DATABASE_SSL_CA_PATH")
-                    else {}
-                ),
-            }
-            if os.getenv("DATABASE_SSL", "False").lower() == "true"
-            else {}
-        ),
+                    else "require",
+                    **(
+                        {"sslrootcert": os.getenv("DATABASE_SSL_CA_PATH")}
+                        if os.getenv("DATABASE_SSL_CA_PATH")
+                        else {}
+                    ),
+                }
+                if os.getenv("DATABASE_SSL", "False").lower() == "true"
+                else {}
+            ),
+        },
     },
 }
 

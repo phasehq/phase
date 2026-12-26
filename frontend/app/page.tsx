@@ -178,10 +178,10 @@ export default function Home() {
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 text-base sm:text-xl text-zinc-700 dark:text-zinc-100">
                                 <FaUsers />
-                                <span className="font-light">{org.planDetail.seatsUsed.total}</span>
+                                <span className="font-light">{org.planDetail.seatsUsed.users}</span>
                               </div>
                               <span className="text-neutral-500 font-medium text-[0.6rem] uppercase tracking-widest">
-                                {org.planDetail.seatsUsed.total === 1 ? 'Member' : 'Members'}
+                                {org.planDetail.seatsUsed.users === 1 ? 'Member' : 'Members'}
                               </span>
                             </div>
                           )}

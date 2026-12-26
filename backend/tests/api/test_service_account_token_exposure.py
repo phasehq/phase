@@ -34,6 +34,7 @@ def test_service_account_token_graphql_type_exposes_metadata_only():
         "expires_at",
         "last_used_at",
         "last_used",
+        "device",
     }
 
 
@@ -87,13 +88,20 @@ def test_resolve_tokens_returns_rows_when_authorised(
     user = MagicMock()
     user.userId = "u1"
 
+    # The rows come with their device, so listing them does not query for
+    # each one.
     expected_qs = MagicMock()
-    mock_token_cls.objects.filter.return_value = expected_qs
+    mock_token_cls.objects.filter.return_value.select_related.return_value = (
+        expected_qs
+    )
 
     result = ServiceAccountType.resolve_tokens(sa, _info(user))
 
     mock_token_cls.objects.filter.assert_called_once_with(
         service_account=sa, deleted_at=None
+    )
+    mock_token_cls.objects.filter.return_value.select_related.assert_called_once_with(
+        "device"
     )
     assert result is expected_qs
     # Confirm we actually invoked the gate with the right resource —

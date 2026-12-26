@@ -36,7 +36,6 @@ export const GROUP_ACCENT =
   'shadow-[inset_2px_0_0_theme(colors.zinc.400)] dark:shadow-[inset_2px_0_0_theme(colors.zinc.500)]'
 
 // Widths in rem
-const KEY_MIN_SINGLE = 10
 // Env columns' least widths, wider from xl up: room to read a value beside its buttons
 const ENV_MIN = 17
 const ENV_MIN_XL = 24
@@ -147,17 +146,16 @@ export const keyMenuFloorRem = (
 }
 
 /**
- * Column widths for the grid. One checked env lays out like the single-env
- * editor (key ⅓, value ⅔). With more, the key column fits its longest key or
- * folder name; envs the user resized keep their width and the others share
- * the rest, at least ENV_MIN each, scrolling sideways once the viewport can't
- * fit that. When every checked env has a width (the lone one included), the
- * table is exactly as wide as its columns instead of stretching them. A
- * user-set key width replaces the fitted (or ⅓) one in every layout. User
- * widths may go below the defaults. A phone shows one env at a time beside
- * the fitted key, with no trailing column: each env takes the rest of the
- * screen, and several page sideways. There the key never leaves an env less
- * than its least width.
+ * Column widths for the grid. The key column fits its longest key or folder
+ * name, the same however many envs are checked; envs the user resized keep
+ * their width and the others share the rest, at least ENV_MIN each, scrolling
+ * sideways once the viewport can't fit that. When every checked env has a
+ * width (the lone one included), the table is exactly as wide as its columns
+ * instead of stretching them. A user-set key width replaces the fitted one in
+ * every layout. User widths may go below the defaults. A phone shows one env
+ * at a time beside the fitted key, with no trailing column: each env takes the
+ * rest of the screen, and several page sideways. There the key never leaves an
+ * env less than its least width.
  */
 export const gridLayout = ({
   checkedCount,
@@ -175,51 +173,9 @@ export const gridLayout = ({
 }: GridLayoutInput): GridLayout => {
   const envMinRem = viewportWidth >= BREAKPOINT_XL ? ENV_MIN_XL : ENV_MIN
   const envMinPx = envMinRem * rootFontPx
-  const envsRem = Math.max(checkedCount, 1) * envMinRem
   const fixedRem = slimCount * SLIM_REM + trailingRem
   const is2xl = viewportWidth >= BREAKPOINT_2XL
   const floorRem = keyMenuFloorRem(is2xl, maxTagCount, maxRowDepth, gutterRem)
-
-  // Table columns treat calc()/min() mixing % and lengths as auto, so each width is one unit
-  if (checkedCount <= 1 && viewportWidth >= PHONE_MAX) {
-    // The key's third of the table keeps the key column's floor
-    const minRem = Math.ceil(
-      Math.max((envsRem + fixedRem) / (2 / 3), KEY_MIN_SINGLE * 3, floorRem * 3)
-    )
-    const keyPx = customKeyPx !== undefined ? clampColumnPx(customKeyPx) : undefined
-    const alonePx = checkedCount === 1 ? customWidthsPx[0] : undefined
-    if (alonePx !== undefined) {
-      // The table stops at its columns, so the key's third can no longer be a share of the table:
-      // it is a third of the grid (the table's width until now). Inside the grid cqw measures
-      // that; on the scroller itself a percentage does
-      const third = (unit: string) => `max(33.333${unit}, ${+(minRem / 3).toFixed(3)}rem)`
-      const key = keyPx !== undefined ? `${keyPx}px` : third('cqw')
-      const width = `calc(${key} + ${clampColumnPx(alonePx)}px + ${fixedRem}rem)`
-      return {
-        keyColumnWidth: key,
-        keyColumnInset: keyPx !== undefined ? `${keyPx}px` : third('%'),
-        tableMinWidth: width,
-        tableWidth: width,
-        envMinPx,
-      }
-    }
-    if (keyPx !== undefined) {
-      return {
-        keyColumnWidth: `${keyPx}px`,
-        keyColumnInset: `${keyPx}px`,
-        tableMinWidth: `calc(${keyPx}px + ${envsRem + fixedRem}rem)`,
-        tableWidth: '100%',
-        envMinPx,
-      }
-    }
-    return {
-      keyColumnWidth: '33.333%',
-      keyColumnInset: '33.333%',
-      tableMinWidth: `${minRem}rem`,
-      tableWidth: '100%',
-      envMinPx,
-    }
-  }
 
   const fontRem = is2xl ? 0.8125 : 0.75
   const contentRem = Math.max(
@@ -277,7 +233,8 @@ export const gridLayout = ({
     keyColumnWidth: `${width}px`,
     keyColumnInset: `${width}px`,
     tableMinWidth,
-    tableWidth: autoCount > 0 ? '100%' : tableMinWidth,
+    // With no env checked there is no column to size to: the others stretch across the grid
+    tableWidth: autoCount > 0 || checkedCount === 0 ? '100%' : tableMinWidth,
     envMinPx,
   }
 }

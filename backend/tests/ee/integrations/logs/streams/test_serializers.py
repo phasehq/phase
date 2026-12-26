@@ -9,7 +9,12 @@ import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
+from api.models import AuditEvent
 from ee.integrations.logs.streams.serializers import (
+    RESOURCE_LABELS,
+    RESOURCE_TYPE_NAMES,
     audit_event_to_envelope,
     secret_event_to_envelope,
 )
@@ -79,6 +84,12 @@ def _secret_event(**overrides):
         service_account_token=None,
         service_token_id=None,
         service_token=None,
+        agent_id=None,
+        agent=None,
+        agent_token_id=None,
+        agent_token=None,
+        agent_workflow_id=None,
+        agent_workflow=None,
         ip_address="203.0.113.7",
         user_agent="phase-cli/1.18",
         timestamp=_TS,
@@ -124,6 +135,34 @@ def test_audit_envelope_fallback_description_without_resource_name():
 
     assert envelope["phase"]["resource"]["type"] == "network_access_policy"
     assert envelope["phase"]["description"] == "Deleted network access policy"
+
+
+def test_every_audit_resource_type_has_a_readable_slug_and_label():
+    codes = {code for code, _ in AuditEvent.RESOURCE_TYPES}
+
+    assert codes - RESOURCE_TYPE_NAMES.keys() == set()
+    assert codes - RESOURCE_LABELS.keys() == set()
+
+
+@pytest.mark.parametrize(
+    "resource_type, slug, description",
+    [
+        ("agent", "agent", "Updated Agent 'deploy-bot'"),
+        ("agent_conn", "agent_connection", "Updated Agent Connection 'deploy-bot'"),
+        ("agent_request", "agent_request", "Updated Agent request 'deploy-bot'"),
+    ],
+)
+def test_audit_envelope_names_agent_resource_types(resource_type, slug, description):
+    event = _audit_event(
+        event_type="U",
+        resource_type=resource_type,
+        resource_metadata={"name": "deploy-bot"},
+        description="",
+    )
+    envelope = audit_event_to_envelope(event, _org())
+
+    assert envelope["phase"]["resource"]["type"] == slug
+    assert envelope["phase"]["description"] == description
 
 
 def test_audit_envelope_service_account_actor_has_no_user_block():
@@ -192,6 +231,31 @@ def test_secret_envelope_service_account_actor():
     assert envelope["actor"]["name"] == "deploy-bot"
     assert envelope["actor"]["token"]["name"] == "gh-actions"
     assert "user" not in envelope
+
+
+def test_secret_envelope_agent_actor_names_its_token_and_workflow():
+    event = _secret_event(
+        user_id=None,
+        user=None,
+        agent_id="agent-1",
+        agent=SimpleNamespace(name="Deploy Agent"),
+        agent_token_id="agt-1",
+        agent_token=SimpleNamespace(name="ci-runner"),
+        agent_workflow_id="wf-1",
+        agent_workflow=SimpleNamespace(name="Release"),
+    )
+    envelope = secret_event_to_envelope(event, _org())
+
+    # An Agent's read is the Agent's, never an engine-driven "Phase" event.
+    assert envelope["actor"] == {
+        "type": "agent",
+        "id": "agent-1",
+        "name": "Deploy Agent",
+        "token": {"id": "agt-1", "name": "ci-runner", "type": "agent_token"},
+        "workflow": {"id": "wf-1", "name": "Release"},
+    }
+    assert "user" not in envelope
+    assert envelope["phase"]["description"].endswith("by Deploy Agent")
 
 
 def test_secret_envelope_engine_driven_event_renders_phase_actor():

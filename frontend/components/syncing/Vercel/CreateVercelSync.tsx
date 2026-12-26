@@ -229,9 +229,9 @@ export const CreateVercelSync = (props: { appId: string; closeModal: () => void 
                       {({ active, checked }) => (
                         <div
                           className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full capitalize',
-                            active && 'border-zinc-700',
-                            checked && 'bg-zinc-700'
+                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-full capitalize text-zinc-900 dark:text-zinc-100',
+                            active && 'border-zinc-300 dark:border-zinc-700',
+                            checked && 'bg-zinc-200 dark:bg-zinc-700'
                           )}
                         >
                           {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
@@ -501,9 +501,9 @@ export const CreateVercelSync = (props: { appId: string; closeModal: () => void 
                         {({ active, checked }) => (
                           <div
                             className={clsx(
-                              'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-800 border border-zinc-800 rounded-full',
-                              active && 'border-zinc-700',
-                              checked && 'bg-zinc-700'
+                              'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-full text-zinc-900 dark:text-zinc-100',
+                              active && 'border-zinc-300 dark:border-zinc-700',
+                              checked && 'bg-zinc-200 dark:bg-zinc-700'
                             )}
                           >
                             {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}

@@ -57,7 +57,7 @@ def list_repos(credential_id):
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
 
     pk, sk = get_server_keypair()
-    credential = ProviderCredentials.objects.get(id=credential_id)
+    credential = ProviderCredentials.integrations.get(id=credential_id)
 
     access_token = decrypt_asymmetric(
         credential.credentials["access_token"], sk.hex(), pk.hex()
@@ -112,7 +112,7 @@ def list_orgs(credential_id):
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
 
     pk, sk = get_server_keypair()
-    credential = ProviderCredentials.objects.get(id=credential_id)
+    credential = ProviderCredentials.integrations.get(id=credential_id)
 
     access_token = decrypt_asymmetric(
         credential.credentials["access_token"], sk.hex(), pk.hex()
@@ -180,7 +180,7 @@ def list_environments(credential_id, owner, repo_name):
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
 
     pk, sk = get_server_keypair()
-    credential = ProviderCredentials.objects.get(id=credential_id)
+    credential = ProviderCredentials.integrations.get(id=credential_id)
 
     access_token = decrypt_asymmetric(
         credential.credentials["access_token"], sk.hex(), pk.hex()

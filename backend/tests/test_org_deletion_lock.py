@@ -195,7 +195,7 @@ class TestTokenAuthentication:
         locked_org = MagicMock(deleted_at=timezone.now())
 
         with patch("api.auth.get_token_type", return_value="User"), patch(
-            "api.auth.token_is_expired_or_deleted", return_value=False
+            "api.auth.get_live_token", return_value=MagicMock(device_id=None)
         ), patch("api.auth._resolve_caller_org", return_value=locked_org):
             with pytest.raises(
                 exceptions.PermissionDenied, match="scheduled for deletion"

@@ -1,12 +1,19 @@
 import re
-from api.models import ServiceAccountToken, UserToken
+from api.models import (
+    Agent,
+    AgentToken,
+    ServiceAccountToken,
+    UserToken,
+)
 from django.utils import timezone
+from django.db.models import Q
 from django.utils.html import strip_tags
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import PermissionDenied
 import base64
 from api.utils.access.ip import get_client_ip
+from api.utils.agents import hash_agent_token_lookup
 
 # Strip C0/C1 control characters except tab (0x09), LF (0x0a), CR (0x0d)
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -79,6 +86,30 @@ def get_service_account_from_token(auth_token):
         return False
 
 
+def get_agent_token(auth_token):
+    token_type, token_value = _parse_auth_token(auth_token)
+    if token_type != "Agent" or not token_value:
+        return None
+    try:
+        now = timezone.now()
+        return (
+            AgentToken.objects.select_related(
+                "workflow__agent__organisation", "created_by__role", "device"
+            )
+            .filter(
+                deleted_at__isnull=True,
+                workflow__agent__deleted_at__isnull=True,
+                workflow__agent__status=Agent.ACTIVE,
+                created_by__deleted_at__isnull=True,
+                workflow__deleted_at__isnull=True,
+            )
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .get(token=hash_agent_token_lookup(token_value))
+        )
+    except AgentToken.DoesNotExist:
+        return None
+
+
 def get_service_account_token(auth_token):
     token_type, token_value = _parse_auth_token(auth_token)
     if not token_type or not token_value:
@@ -88,30 +119,35 @@ def get_service_account_token(auth_token):
         return ServiceAccountToken.objects.get(token=token_value)
 
 
-def token_is_expired_or_deleted(auth_token):
+def get_live_token(auth_token):
+    """The personal access token or service account token a bearer value
+    names, or None when the value is malformed, names another kind of token,
+    or the token is unknown, deleted or expired.
+
+    The token's device comes back in the same query, so checking whether the
+    token is pinned costs no extra one.
+    """
     token_type, token_value = _parse_auth_token(auth_token)
     if not token_type or not token_value:
-        return True
+        return None
 
-    token = None
     if token_type == "User":
-        try:
-            token = UserToken.objects.get(token=token_value)
-        except UserToken.DoesNotExist:
-            return True
-
+        model = UserToken
     elif token_type == "ServiceAccount":
-        try:
-            token = ServiceAccountToken.objects.get(token=token_value)
-        except ServiceAccountToken.DoesNotExist:
-            return True
+        model = ServiceAccountToken
+    else:
+        return None
 
-    if token is None:
-        return True
+    try:
+        token = model.objects.select_related("device").get(token=token_value)
+    except model.DoesNotExist:
+        return None
 
-    return token.deleted_at is not None or (
-        token.expires_at is not None and token.expires_at < timezone.now()
-    )
+    if token.deleted_at is not None or (
+        token.expires_at is not None and token.expires_at <= timezone.now()
+    ):
+        return None
+    return token
 
 
 def validate_text_field(value, field_name, max_length=None, required=True):

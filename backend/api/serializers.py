@@ -301,7 +301,8 @@ class UserTokenSerializer(serializers.ModelSerializer):
     # New field 'userId'
     user_id = serializers.UUIDField(source="user.id", read_only=True)
 
-    # New field 'offline_enabled' with default value False
+    # Read by the 1.x CLI, which kept the key share only when it was true. It
+    # stays false; offline_access is the token's real setting.
     offline_enabled = serializers.BooleanField(default=False, read_only=True)
 
     organisation = OrganisationSerializer(source="user.organisation", read_only=True)
@@ -312,6 +313,7 @@ class UserTokenSerializer(serializers.ModelSerializer):
             "wrapped_key_share",
             "user_id",
             "offline_enabled",
+            "offline_access",
             "apps",
             "organisation",
         ]
@@ -361,7 +363,8 @@ class ServiceAccountTokenSerializer(serializers.ModelSerializer):
     # New field 'userId'
     account_id = serializers.UUIDField(source="service_account.id", read_only=True)
 
-    # New field 'offline_enabled' with default value False
+    # Read by the 1.x CLI, which kept the key share only when it was true. It
+    # stays false; offline_access is the token's real setting.
     offline_enabled = serializers.BooleanField(default=False, read_only=True)
 
     organisation = OrganisationSerializer(
@@ -374,6 +377,7 @@ class ServiceAccountTokenSerializer(serializers.ModelSerializer):
             "wrapped_key_share",
             "account_id",
             "offline_enabled",
+            "offline_access",
             "apps",
             "organisation",
         ]

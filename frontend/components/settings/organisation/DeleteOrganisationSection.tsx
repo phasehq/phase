@@ -63,11 +63,13 @@ export const DeleteOrganisationSection = () => {
   }
 
   return (
-    <div className="p-4 py-6 rounded-lg ring-1 ring-inset ring-red-500/40 bg-red-500/5">
+    <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-4">
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-1">
-          <h3 className="font-medium text-zinc-900 dark:text-zinc-100">Delete Organisation</h3>
-          <p className="text-sm text-neutral-500">
+          <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+            Delete Organisation
+          </h3>
+          <p className="text-xs text-neutral-500">
             Lock this organisation now and permanently delete it, with all of its data, after{' '}
             {GRACE_PERIOD_DAYS} days.
           </p>

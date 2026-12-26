@@ -27,3 +27,7 @@ export const isSafeRedirectPath = (value: string | null | undefined): value is s
     return false
   }
 }
+
+/** `value` when it is a safe path to navigate to, else `fallback`. */
+export const safeRedirectPathOr = (value: string | null | undefined, fallback: string): string =>
+  isSafeRedirectPath(value) ? value : fallback

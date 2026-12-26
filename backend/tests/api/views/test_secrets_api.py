@@ -7,7 +7,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 
-from api.models import Secret
+from api.models import Secret, SecretEvent
 from api.serializers import PersonalSecretSerializer, SecretSerializer
 from api.views.secrets import E2EESecretsView, PublicSecretsView
 
@@ -223,6 +223,8 @@ class TestPublicSecretsPutRecordsOverridelessUpdates:
         self.app = _make_app(org=self.org, sse_enabled=True)
         self.env = _make_env(app=self.app)
 
+    # The writes run in a transaction.
+    @pytest.mark.django_db
     @patch("api.views.secrets.SecretSerializer")
     @patch(
         "api.views.secrets.get_environment_crypto_context",
@@ -272,7 +274,7 @@ class TestPublicSecretsPutRejectsBatchBeforeWriting:
     """Regression: a bulk PUT must not commit earlier secrets before it
     discovers a later one it has to reject. E2EESecretsView.put resolves every
     secret first for exactly this reason; PublicSecretsView.put saved as it
-    iterated, and there is no transaction in this view, so an early return
+    iterated, and there was no transaction in this view, so an early return
     committed rather than rolled back."""
 
     @pytest.fixture(autouse=True)
@@ -423,6 +425,8 @@ class TestE2EESecretsPutEnvScoping:
         self.env = _make_env()
         self.view = E2EESecretsView.as_view()
 
+    # The writes run in a transaction.
+    @pytest.mark.django_db
     def test_same_env_update_succeeds(self, principal):
         secret_id = str(uuid.uuid4())
         secret = _make_secret(secret_id, self.env)
@@ -636,6 +640,8 @@ class TestE2EESecretsDeleteEnvScoping:
 # ════════════════════════════════════════════════════════════════════
 
 
+# The writes run in a transaction.
+@pytest.mark.django_db
 @pytest.mark.parametrize("principal", ["User", "ServiceAccount"])
 class TestPublicSecretsResponseAccount:
     @pytest.fixture(autouse=True)
@@ -784,11 +790,73 @@ def test_a_fetch_is_logged_once_with_everything_it_returned(view_class):
     log_per_secret.assert_not_called()
 
 
+def test_an_agent_fetch_is_logged_per_secret_with_its_agent_workflow_and_token():
+    # The read log has no column to name them in
+    env = _make_env()
+    auth = {
+        "token": "Bearer Agent test_token",
+        "auth_type": "Agent",
+        "environment": env,
+        "org_member": None,
+        "service_account": None,
+        "service_account_token": None,
+        "agent": Mock(),
+        "agent_token": Mock(),
+        "workflow": Mock(),
+    }
+    request = APIRequestFactory().get("/secrets/")
+    force_authenticate(request, user=_make_user(), token=auth)
+    secrets = [Mock(), Mock()]
+
+    with patch(
+        "api.views.secrets.IsIPAllowed.has_permission", return_value=True
+    ), patch(
+        "api.views.secrets.PlanBasedRateThrottle.allow_request", return_value=True
+    ), patch(
+        "api.views.secrets.authorize_agent_secrets_call"
+    ), patch(
+        "api.views.secrets.AgentSecretsReader"
+    ), patch(
+        "api.views.secrets.Secret.objects.filter"
+    ) as secret_filter, patch(
+        "api.views.secrets.log_secret_read"
+    ) as log_read, patch(
+        "api.views.secrets.log_secret_events_bulk"
+    ) as log_per_secret, patch(
+        "api.views.secrets.SecretSerializer"
+    ) as serializer, patch(
+        "api.views.secrets.get_environment_crypto_context",
+        return_value=(b"salt", b"pub", b"priv"),
+    ), patch(
+        "api.views.secrets.get_resolver_request_meta",
+        return_value=("203.0.113.7", "phase-cli"),
+    ):
+        secret_filter.return_value.prefetch_related.return_value = secrets
+        serializer.return_value.data = []
+        response = E2EESecretsView.as_view()(request)
+
+    assert response.status_code == status.HTTP_200_OK
+    log_per_secret.assert_called_once_with(
+        secrets,
+        SecretEvent.READ,
+        None,
+        None,
+        "203.0.113.7",
+        "phase-cli",
+        agent=auth["agent"],
+        agent_token=auth["agent_token"],
+        agent_workflow=auth["workflow"],
+    )
+    log_read.assert_not_called()
+
+
 # ════════════════════════════════════════════════════════════════════
 # Sealed secrets — a value sent replaces the sealed one
 # ════════════════════════════════════════════════════════════════════
 
 
+# The writes run in a transaction.
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "view_class, path, sent, stored",
     [
