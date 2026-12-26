@@ -7,6 +7,7 @@ import pytest
 from botocore.exceptions import ClientError, NoCredentialsError
 from graphql import GraphQLError
 
+from api.models import ProviderCredentials
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, random_key_pair
 from api.utils.syncing.aws import auth as aws_auth
 from api.utils.syncing.aws.auth import (
@@ -121,19 +122,25 @@ def org(monkeypatch):
 def _allow(monkeypatch, allowed=True):
     permission = MagicMock(return_value=allowed)
     monkeypatch.setattr(mutations, "user_has_permission", permission)
+    monkeypatch.setattr(mutations, "user_can_create_credential", permission)
+    monkeypatch.setattr(mutations, "user_has_credential_permission", permission)
     monkeypatch.setattr(queries, "user_has_permission", permission)
     return permission
 
 
 def _patch_credentials(monkeypatch, stored=None):
+    monkeypatch.setattr(mutations, "require_credential_network_access", MagicMock())
+    monkeypatch.setattr(mutations, "transaction", MagicMock())
     credential = MagicMock(
         provider="aws_assume_role",
         organisation_id="org-1",
         credentials=stored,
+        revision="rev-1",
         save=MagicMock(),
     )
     model = MagicMock()
-    model.objects.get.return_value = credential
+    model.PURPOSES = ProviderCredentials.PURPOSES
+    model.objects.select_for_update.return_value.get.return_value = credential
     model.objects.create.side_effect = lambda **kwargs: SimpleNamespace(**kwargs)
     monkeypatch.setattr(mutations, "ProviderCredentials", model)
     return SimpleNamespace(credential=credential, model=model)
@@ -162,7 +169,12 @@ def _create(credentials):
 
 def _update(credentials, name="AWS"):
     return mutations.UpdateProviderCredentials.mutate(
-        None, _make_info(), credential_id="cred-1", name=name, credentials=credentials
+        None,
+        _make_info(),
+        credential_id="cred-1",
+        expected_revision="rev-1",
+        name=name,
+        credentials=credentials,
     )
 
 
@@ -348,6 +360,9 @@ def test_a_pasted_role_arn_is_saved_as_it_was_checked(monkeypatch, org, server_k
 # ---- credentials of other providers ------------------------------------------------
 
 
+REFUSED = "Only AWS Assume Role credentials|Unknown credential fields|Unsupported integration provider"
+
+
 @pytest.mark.parametrize("provider", ["aws", "aws_assume_role ", "gitlab"])
 @pytest.mark.parametrize("key", ["role_arn", "external_id", "sealed_external_id"])
 def test_only_an_assume_role_credential_can_name_a_role(
@@ -357,14 +372,14 @@ def test_only_an_assume_role_credential_can_name_a_role(
     mocks = _patch_credentials(monkeypatch)
     request = {"region": server_keys.seal("us-east-1"), key: server_keys.seal(ROLE)}
 
-    with pytest.raises(GraphQLError, match="Only AWS Assume Role credentials"):
+    with pytest.raises(GraphQLError, match=REFUSED):
         mutations.CreateProviderCredentials.mutate(
             None, _make_info(), org_id="org-1", provider=provider, name="AWS", credentials=request
         )
     mocks.model.objects.create.assert_not_called()
 
     mocks.credential.provider = provider
-    with pytest.raises(GraphQLError, match="Only AWS Assume Role credentials"):
+    with pytest.raises(GraphQLError, match=REFUSED):
         _update(request)
     mocks.credential.save.assert_not_called()
     assert sts.calls == []

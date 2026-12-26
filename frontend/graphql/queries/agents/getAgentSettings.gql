@@ -1,0 +1,14 @@
+query GetAgentSettings($organisationId: ID!) {
+  agentSettings(organisationId: $organisationId) {
+    defaultRequestDurationSeconds
+    minDurationSeconds
+    maxDurationSeconds
+    updatedAt
+    updatedBy {
+      id
+      email
+      fullName
+      avatarUrl
+    }
+  }
+}

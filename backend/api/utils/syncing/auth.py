@@ -4,7 +4,13 @@ from django.apps import apps
 
 
 def store_oauth_token(
-    provider_id, credential_name, access_token, host_url, api_url, org_id
+    provider_id,
+    credential_name,
+    access_token,
+    host_url,
+    api_url,
+    org_id,
+    purpose="integration",
 ):
     Organisation = apps.get_model("api", "Organisation")
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
@@ -30,6 +36,7 @@ def store_oauth_token(
         name=credential_name,
         provider=provider_id,
         credentials=credentials,
+        purpose=purpose,
     )
 
     return credential
@@ -51,6 +58,26 @@ def decrypt_credential_values(credentials, keys):
             if value is not None:
                 values[key] = value
     return values
+
+
+def get_sealed_credential_keys(credential):
+    """Names of the sealed fields that hold a value on this credential.
+
+    Sealed fields are decrypted only to skip empty ones, and never leave the server.
+    """
+    provider = Providers.get_provider_config(credential.provider)
+    sealed = [
+        key
+        for key in provider["expected_credentials"] + provider["optional_credentials"]
+        if key not in provider["non_sensitive_credentials"]
+    ]
+    return [
+        key
+        for key, value in decrypt_credential_values(
+            credential.credentials, sealed
+        ).items()
+        if value
+    ]
 
 
 def get_credentials(credential_id):

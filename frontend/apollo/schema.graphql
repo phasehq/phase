@@ -41,6 +41,8 @@ type Query {
   environmentKeys(appId: ID, environmentId: ID, memberId: ID, memberType: MemberType): [EnvironmentKeyType]
   environmentTokens(environmentId: ID): [EnvironmentTokenType]
   userTokens(organisationId: ID): [UserTokenType]
+  webAuthSession(sessionId: ID!, linkKey: String!): WebAuthSessionType
+  webAuthLastOrganisationId: ID
   serviceAccounts(orgId: ID, serviceAccountId: ID): [ServiceAccountType]
   serviceAccountHandlers(orgId: ID): [OrganisationMemberType]
   serverPublicKey: String
@@ -49,7 +51,8 @@ type Query {
   services: [ServiceType]
   awsStsEndpoints: [JSONString]
   identityProviders: [IdentityProviderType]
-  savedCredentials(orgId: ID): [ProviderCredentialsType]
+  savedCredentials(orgId: ID, purpose: String): [ProviderCredentialsType]
+  providerCredential(credentialId: ID!): ProviderCredentialsType
   syncs(orgId: ID, appId: ID, envId: ID): [EnvironmentSyncType]
   envSyncs(envId: ID): [EnvironmentSyncType]
   cloudflarePagesProjects(credentialId: ID): [CloudFlarePagesType]
@@ -94,6 +97,18 @@ type Query {
   logStreamDeliveries(streamId: ID!, limit: Int, offset: Int, status: String): LogStreamDeliveryHistoryType
   logStreamProviders: [LogStreamProviderType]
   logStreamSources: [LogStreamSourceType]
+  agents(organisationId: ID!, agentId: ID): [AgentType]
+  agentWorkflows(organisationId: ID!, agentId: ID): [AgentWorkflowType]
+  agentMemberships(organisationId: ID!, agentId: ID!): [AgentMembershipType]
+  agentConnections(organisationId: ID!): [AgentConnectionType]
+  agentRequests(organisationId: ID!, requestId: ID, agentId: ID, status: String, limit: Int, scope: String): [AgentRequestType]
+  agentRequestReviewerCandidates(organisationId: ID!, requestId: ID!): [OrganisationMemberType!]!
+  agentRequestQueue(organisationId: ID!, limit: Int): AgentRequestQueueType!
+  agentEvents(organisationId: ID!, cursor: String, before: String, order: String, limit: Int = 100, agentId: ID, workflowId: ID, proxyDecision: String, eventType: String, provider: String, start: DateTime, end: DateTime): AgentEventPageType
+  agentServiceTemplates(organisationId: ID!): [AgentServiceTemplateType]
+  agentConnectionPresets(organisationId: ID!): [AgentConnectionPresetType!]!
+  agentSettings(organisationId: ID!): AgentSettingsType!
+  appAgentAccess(appId: ID!): [AppAgentAccessType!]!
 }
 
 type OrganisationType {
@@ -159,14 +174,18 @@ type OrganisationPlanType {
   maxUsers: Int
   maxApps: Int
   maxEnvsPerApp: Int
+  maxAgents: Int
+  maxWorkflowsPerAgent: Int
   seatLimit: Int
   seatsUsed: SeatsUsed
   appCount: Int
+  agentCount: Int
 }
 
 type SeatsUsed {
   users: Int
   serviceAccounts: Int
+  agents: Int
   total: Int
 }
 
@@ -319,6 +338,7 @@ type SecretEventType {
   ipAddress: String
   userAgent: String
   actorDeleted: Boolean
+  agent: SecretEventAgentType
 }
 
 """
@@ -415,6 +435,7 @@ type ServiceAccountTokenType {
   id: String!
   serviceAccount: ServiceAccountType!
   name: String!
+  device: DeviceType
   createdBy: OrganisationMemberType
   createdByServiceAccount: ServiceAccountType
   createdAt: DateTime
@@ -423,6 +444,23 @@ type ServiceAccountTokenType {
   expiresAt: DateTime
   lastUsedAt: DateTime
   lastUsed: DateTime
+}
+
+"""
+The device a token is pinned to. Only the key's short fingerprint is
+shown, and everything else is what the Phase CLI said about the machine.
+"""
+type DeviceType {
+  id: ID!
+  name: String!
+  kind: String!
+  model: String!
+  chip: String!
+  os: String!
+  osVersion: String!
+  keyKind: String!
+  createdAt: DateTime
+  fingerprint: String!
 }
 
 type NetworkAccessPolicyType {
@@ -497,6 +535,24 @@ enum ApiSecretEventEventTypeChoices {
   D
 }
 
+"""
+The Agent that made a secrets call, with the Workflow and token it
+used. Names only: nothing here reaches the Agent's credentials.
+"""
+type SecretEventAgentType {
+  id: ID!
+  name: String!
+  harnessType: String!
+  deleted: Boolean!
+  workflow: SecretEventAgentRefType
+  token: SecretEventAgentRefType
+}
+
+type SecretEventAgentRefType {
+  id: ID!
+  name: String!
+}
+
 type PersonalSecretType {
   id: String!
   secret: SecretType!
@@ -533,9 +589,14 @@ type ProviderCredentialsType {
   name: String!
   provider: ProviderType
   credentials: JSONString
+  revision: UUID!
+  purpose: String!
   createdAt: DateTime
   updatedAt: DateTime!
   syncCount: Int
+  agentConnectionCount: Int
+  agentUse: CredentialAgentUseType
+  sealedCredentials: [String!]
 }
 
 type ProviderType {
@@ -543,9 +604,25 @@ type ProviderType {
   name: String!
   expectedCredentials: [String!]!
   optionalCredentials: [String!]!
-  nonSensitiveCredentials: [String!]
-  endpointCredentials: [String!]
+  nonSensitiveCredentials: [String!]!
+  endpointCredentials: [String!]!
   authScheme: String
+}
+
+"""
+Leverages the internal Python implementation of UUID (uuid.UUID) to provide native UUID objects
+in fields, resolvers and input.
+"""
+scalar UUID
+
+type CredentialAgentUseType {
+  agents: [CredentialAgentType!]!
+  hiddenCount: Int!
+}
+
+type CredentialAgentType {
+  id: ID!
+  name: String!
 }
 
 """An enumeration."""
@@ -730,6 +807,7 @@ type UserTokenType {
   identityKey: String!
   token: String!
   wrappedKeyShare: String!
+  device: DeviceType
   createdAt: DateTime
   updatedAt: DateTime!
   expiresAt: DateTime
@@ -1004,6 +1082,7 @@ type SecretLogEntryType {
   serviceToken: LegacyServiceTokenActorType
   serviceAccount: ServiceAccountType
   serviceAccountToken: ServiceAccountTokenType
+  agent: SecretEventAgentType
   key: String!
   value: String!
   version: Int
@@ -1019,6 +1098,7 @@ type SecretLogEntryType {
 enum MemberType {
   USER
   SERVICE
+  AGENT
 }
 
 """A secret that a fetch returned."""
@@ -1112,6 +1192,15 @@ enum ApiAuditEventResourceTypeChoices {
   """LogStream"""
   STREAM
 
+  """Agent"""
+  AGENT
+
+  """AgentConnection"""
+  AGENT_CONN
+
+  """AgentRequest"""
+  AGENT_REQUEST
+
   """Organisation"""
   ORG
 }
@@ -1181,6 +1270,58 @@ type EnvironmentTokenType {
   wrappedKeyShare: String!
   createdAt: DateTime
   updatedAt: DateTime!
+}
+
+"""
+A CLI login request waiting for approval.
+
+`public_key` is the request's one-time X-Wing key in lowercase hex. The
+link carries only its BLAKE2b-256 hash, the link key, and the page seals
+to this key only after checking it against that hash. The query needs the
+link key, so the request is shown only to someone who holds its link. The
+sealed token is not a field here: it goes to the CLI alone.
+"""
+type WebAuthSessionType {
+  id: ID
+  publicKey: String
+  requestedType: String
+  tokenName: String
+  requestedLifetime: Int
+  ipAddress: String
+  client: WebAuthSessionClientType
+  status: String
+  createdAt: DateTime
+  expiresAt: DateTime
+  device: WebAuthSessionDeviceType
+}
+
+"""
+What the Phase CLI said about itself and its machine when it opened
+the login request. Shown so people can recognise it; none of it is
+checked.
+"""
+type WebAuthSessionClientType {
+  cliVersion: String
+  os: String
+  osVersion: String
+  arch: String
+  kind: String
+  model: String
+  chip: String
+  modelId: String
+  hostname: String
+  user: String
+  terminal: String
+  aiTool: String
+  ssh: Boolean
+  container: Boolean
+  ci: Boolean
+}
+
+type WebAuthSessionDeviceType {
+  name: String!
+  keyKind: String!
+  fingerprint: String!
 }
 
 type IdentityProviderType {
@@ -1749,6 +1890,314 @@ type LogStreamSourceType {
   description: String!
 }
 
+type AgentType {
+  id: String!
+  organisation: OrganisationType!
+  name: String!
+  harnessType: ApiAgentHarnessTypeChoices!
+  status: ApiAgentStatusChoices!
+  lastSeenAt: DateTime
+  detectCredentialFormats: Boolean!
+  identityKey: String!
+  createdBy: OrganisationMemberType
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  workflows: [AgentWorkflowType]!
+  memberships: [AgentMembershipType]!
+  tokens: [AgentTokenType]!
+  canManageMembers: Boolean!
+  viewerWorkflowIds: [ID!]!
+  tokenCount: Int!
+  workflowCount: Int!
+  serverSideKeyManagementEnabled: Boolean!
+  wrappedKeyring: String
+  keyRecipients: [AgentKeyRecipientType!]!
+}
+
+"""An enumeration."""
+enum ApiAgentHarnessTypeChoices {
+  """Claude Code"""
+  CLAUDE_CODE
+
+  """Codex"""
+  CODEX
+
+  """OpenCode"""
+  OPENCODE
+
+  """Other"""
+  OTHER
+}
+
+"""An enumeration."""
+enum ApiAgentStatusChoices {
+  """Active"""
+  ACTIVE
+
+  """Disabled"""
+  DISABLED
+}
+
+type AgentWorkflowType {
+  id: String!
+  organisation: OrganisationType!
+  agent: AgentType!
+  name: String!
+  contextMarkdown: String!
+  contextUpdatedAt: DateTime
+  contextUpdatedBy: OrganisationMemberType
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  grants: [AgentWorkflowGrantType!]!
+  expiredConnections: GenericScalar!
+}
+
+type AgentWorkflowGrantType {
+  id: String!
+  workflow: AgentWorkflowType!
+  connection: AgentConnectionType!
+  createdBy: OrganisationMemberType
+  expiresAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  app: AgentConnectionAppType
+  environments: [AgentConnectionEnvironmentType!]!
+  appRestricted: Boolean!
+  hiddenEnvironmentCount: Int!
+  temporaryAllows: GenericScalar!
+  access: GenericScalar
+}
+
+type AgentConnectionType {
+  id: String!
+  organisation: OrganisationType!
+  name: String!
+  serviceType: String!
+  config: GenericScalar!
+  authentication: ProviderCredentialsType
+  state: ApiAgentConnectionStateChoices!
+  hostRulesAuthoredBy: OrganisationMemberType
+  hostRulesApprovedBy: OrganisationMemberType
+  hostRulesVersion: String!
+  hostRulesApprovedVersion: String!
+  valueUpdatedAt: DateTime
+  valueUpdatedBy: OrganisationMemberType
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  app: AgentConnectionAppType
+  environments: [AgentConnectionEnvironmentType!]!
+  appRestricted: Boolean!
+  hiddenEnvironmentCount: Int!
+  definition: GenericScalar
+  encryptionPublicKey: String
+  keyVersion: Int
+  valueRevision: Int
+  takesPolicy: Boolean!
+  policy: GenericScalar!
+  managedPolicies: GenericScalar!
+}
+
+"""An enumeration."""
+enum ApiAgentConnectionStateChoices {
+  """Pending credentials"""
+  PENDING_CREDENTIALS
+
+  """Active"""
+  ACTIVE
+
+  """Disabled"""
+  DISABLED
+}
+
+"""The app an app Connection covers."""
+type AgentConnectionAppType {
+  id: ID!
+  name: String!
+  sseEnabled: Boolean!
+}
+
+"""One environment an app Connection covers."""
+type AgentConnectionEnvironmentType {
+  id: ID!
+  name: String!
+  envType: String!
+}
+
+type AgentMembershipType {
+  id: String!
+  agent: AgentType!
+  member: OrganisationMemberType!
+  assignedBy: OrganisationMemberType
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  workflows: [AgentWorkflowType!]!
+}
+
+type AgentTokenType {
+  id: String!
+  workflow: AgentWorkflowType!
+  name: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  deletedAt: DateTime
+  expiresAt: DateTime
+  lastUsedAt: DateTime
+  device: DeviceType
+}
+
+"""A member who should hold a copy of an Agent's key."""
+type AgentKeyRecipientType {
+  id: ID!
+  identityKey: String!
+}
+
+type AgentRequestType {
+  id: String!
+  workflow: AgentWorkflowType!
+  connection: AgentConnectionType
+  grant: AgentWorkflowGrantType
+  kind: String!
+  credential: ProviderCredentialsType
+  title: String!
+  markdown: String!
+  durationSeconds: Int
+  serviceType: String
+  credentialProvider: String
+  credentialName: String!
+  status: String!
+  resolutionNote: String!
+  resolvedBy: OrganisationMemberType
+  resolvedAt: DateTime
+  expiresAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  agent: AgentType!
+  reviewers: [AgentRequestReviewerType!]!
+  appRestricted: Boolean!
+  hiddenEnvironmentCount: Int!
+  progress: GenericScalar!
+  resolution: GenericScalar!
+  revision: String!
+  action: GenericScalar
+  appliedAction: GenericScalar
+  actionReview: GenericScalar
+  access: GenericScalar
+}
+
+"""A member asked to review a change request."""
+type AgentRequestReviewerType {
+  id: String!
+  member: OrganisationMemberType!
+  requestedBy: OrganisationMemberType
+  createdAt: DateTime!
+}
+
+type AgentRequestQueueType {
+  requests: [AgentRequestType!]!
+  pendingCount: Int!
+}
+
+type AgentEventPageType {
+  events: [AgentEventType]!
+  nextCursor: String
+  hasMore: Boolean!
+}
+
+type AgentEventType {
+  ingestSeq: ID!
+  eventId: String!
+  organisation: OrganisationType!
+  agent: AgentType
+  workflow: AgentWorkflowType
+  connection: AgentConnectionType
+  run: String!
+  proxyCreatedAt: DateTime!
+  ingestedAt: DateTime!
+  eventType: String!
+  protocol: String!
+  method: String!
+  host: String!
+  port: Int
+  path: String!
+  provider: String!
+  statusCode: Int
+  proxyDecision: ApiAgentEventProxyDecisionChoices!
+  outcome: String!
+  latencyMs: Int
+  credentialAction: String!
+
+  """"""
+  bytesIn: BigInt!
+
+  """"""
+  bytesOut: BigInt!
+  reason: String!
+  detail: GenericScalar!
+}
+
+"""An enumeration."""
+enum ApiAgentEventProxyDecisionChoices {
+  """Allow"""
+  ALLOW
+
+  """Block"""
+  BLOCK
+
+  """Ask"""
+  ASK
+
+  """Error"""
+  ERROR
+}
+
+type AgentServiceTemplateType {
+  serviceType: String!
+  displayName: String!
+  protocol: String!
+  provider: String
+  hosts: GenericScalar!
+  hostRulesMode: String!
+}
+
+"""A provider preset that pre-fills the custom HTTP Connection form."""
+type AgentConnectionPresetType {
+  id: ID!
+  name: String!
+  description: String!
+  docsUrl: String!
+  category: String!
+  hosts: GenericScalar!
+  hostsEditable: Boolean!
+  labels: GenericScalar!
+  definition: GenericScalar!
+}
+
+"""Organisation-wide Agent settings, with the platform's duration bounds."""
+type AgentSettingsType {
+  defaultRequestDurationSeconds: Int!
+  minDurationSeconds: Int!
+  maxDurationSeconds: Int!
+  updatedAt: DateTime
+  updatedBy: OrganisationMemberType
+}
+
+"""One Agent Workflow's access to an app, through one app Connection."""
+type AppAgentAccessType {
+  id: ID!
+  agent: AgentResourceRefType!
+  workflow: AgentResourceRefType!
+  connection: AgentResourceRefType!
+  environments: [AgentConnectionEnvironmentType!]!
+  hiddenEnvironmentCount: Int!
+  access: GenericScalar!
+  expiresAt: DateTime
+}
+
+type AgentResourceRefType {
+  id: ID!
+  name: String!
+}
+
 type Mutation {
   createOrganisation(humanCheckToken: String, id: ID!, identityKey: String!, name: String!, wrappedKeyring: String!, wrappedRecovery: String!): CreateOrganisationMutation
   bulkInviteOrganisationMembers(invites: [InviteInput]!, orgId: ID!): BulkInviteOrganisationMembersMutation
@@ -1848,29 +2297,17 @@ type Mutation {
   disableMfa(code: String, passkeyCredential: String, recoveryCode: String): DisableMfaMutation
   regenerateRecoveryCodes(code: String, passkeyCredential: String, recoveryCode: String): RegenerateRecoveryCodesMutation
 
-  """
-  Creation options for navigator.credentials.create(). Nothing is stored
-  until finishPasskeyRegistration verifies the browser's response.
-  """
+  """Creation options for navigator.credentials.create()."""
   beginPasskeyRegistration: BeginPasskeyRegistrationMutation
 
-  """
-  Verify a new passkey and describe it, without storing it or using its
-  challenge up, so the user can review it (and name it) before adding.
-  """
+  """Verify and describe a new passkey for review; stores nothing."""
   inspectPasskeyRegistration(credential: String!): InspectPasskeyRegistrationMutation
   finishPasskeyRegistration(code: String, credential: String!, name: String!, passkeyCredential: String, recoveryCode: String): FinishPasskeyRegistrationMutation
 
-  """
-  Request options for proving an existing passkey ahead of a 2FA change
-  (passed back as `passkeyCredential`).
-  """
+  """Request options for a passkey proof (sent back as passkeyCredential)."""
   beginPasskeyVerification: BeginPasskeyVerificationMutation
 
-  """
-  Remove a passkey. Removing the last factor turns 2FA off and deletes
-  the recovery codes.
-  """
+  """Removing the last factor turns 2FA off and deletes recovery codes."""
   deletePasskey(code: String, passkeyCredential: String, passkeyId: ID!, recoveryCode: String): DeletePasskeyMutation
   deleteInvitation(inviteId: ID!): DeleteInviteMutation
   createApp(appSeed: String @deprecated(reason: "Legacy KMS is retired; ignored."), appToken: String @deprecated(reason: "Legacy KMS is retired; ignored."), appVersion: Int @deprecated(reason: "Legacy KMS is retired; ignored."), id: ID!, identityKey: String @deprecated(reason: "Legacy KMS is retired; ignored."), name: String!, organisationId: ID!, wrappedKeyShare: String @deprecated(reason: "Legacy KMS is retired; ignored.")): CreateAppMutation
@@ -1959,7 +2396,7 @@ type Mutation {
   updateServiceAccountHandlers(handlers: [ServiceAccountHandlerInput], organisationId: ID): UpdateServiceAccountHandlersMutation
   updateServiceAccount(identityIds: [ID!], name: String, roleId: ID, serviceAccountId: ID): UpdateServiceAccountMutation
   deleteServiceAccount(serviceAccountId: ID): DeleteServiceAccountMutation
-  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
+  createServiceAccountToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, pinLinkKey: String, pinSessionId: ID, serviceAccountId: ID, signature: String!, token: String!, wrappedKeyShare: String!): CreateServiceAccountTokenMutation
 
   """
   Create a service account token using server-side key management.
@@ -1968,15 +2405,15 @@ type Mutation {
   and returns the full token string. Requires SSK to be enabled on the SA.
   This allows team members who are not SA handlers to create tokens.
   """
-  createServerSideServiceAccountToken(expiry: BigInt, name: String!, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
+  createServerSideServiceAccountToken(expiry: BigInt, name: String!, offlineAccess: Boolean, pinLinkKey: String, pinSessionId: ID, serviceAccountId: ID!): CreateServerSideServiceAccountTokenMutation
   deleteServiceAccountToken(tokenId: ID): DeleteServiceAccountTokenMutation
   initEnvSync(appId: ID, envKeys: [EnvironmentKeyInput]): InitEnvSync
   deleteEnvSync(syncId: ID): DeleteSync
   triggerSync(syncId: ID): TriggerSync
   toggleSyncActive(syncId: ID): ToggleSyncActive
   updateSyncAuthentication(credentialId: ID, syncId: ID): UpdateSyncAuthentication
-  createProviderCredentials(credentials: JSONString, name: String, orgId: ID, provider: String): CreateProviderCredentials
-  updateProviderCredentials(credentialId: ID, credentials: JSONString, name: String): UpdateProviderCredentials
+  createProviderCredentials(credentials: JSONString, name: String, orgId: ID, provider: String, purpose: String): CreateProviderCredentials
+  updateProviderCredentials(credentialId: ID!, credentials: JSONString!, expectedRevision: String!, name: String!): UpdateProviderCredentials
   deleteProviderCredentials(credentialId: ID): DeleteProviderCredentials
   createCloudflarePagesSync(credentialId: ID, deploymentId: ID, envId: ID, path: String, projectEnv: String, projectName: String): CreateCloudflarePagesSync
   createCloudflareWorkersSync(credentialId: ID, envId: ID, path: String, workerName: String): CreateCloudflareWorkersSync
@@ -2003,11 +2440,6 @@ type Mutation {
   the private key is never readable there.
   """
   generateGcpWorkloadIdentityKey(organisationId: ID!): GenerateGCPWorkloadIdentityKey
-
-  """
-  Make the External ID for an AWS role. Nothing is stored here: the ID
-  comes back with createProviderCredentials or updateProviderCredentials.
-  """
   generateAwsExternalId(organisationId: ID!): GenerateAWSExternalId
 
   """
@@ -2019,7 +2451,24 @@ type Mutation {
   """
   validateGcpWorkloadIdentity(credentials: JSONString!, organisationId: ID!): ValidateGCPWorkloadIdentity
   createGcpSecretManagerSync(credentialId: ID, envId: ID, kmsKeyName: String, location: String, path: String, prefix: String, projectId: String, secretName: String, syncMode: String): CreateGCPSecretManagerSync
-  createUserToken(expiry: BigInt, identityKey: String!, name: String!, orgId: ID!, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
+  createUserToken(expiry: BigInt, identityKey: String!, name: String!, offlineAccess: Boolean, orgId: ID!, pinLinkKey: String, pinSessionId: ID, token: String!, wrappedKeyShare: String!): CreateUserTokenMutation
+
+  """
+  Hand the sealed token for an approved CLI login to the backend, which
+  passes it to the CLI. The browser seals the token to the request's key
+  before this call, so the backend relays a value it cannot read.
+  
+  `linkKey` is the last part of the link: the hash of the request's key. It
+  must match, so only someone who holds the whole link can approve. Works
+  once per request.
+  """
+  submitWebAuthToken(linkKey: String!, sessionId: ID!, wrappedPayload: String!): SubmitWebAuthTokenMutation
+
+  """
+  Deny a CLI login request. The CLI is told on its next poll. Works once
+  per request, and needs the link key like an approval does.
+  """
+  denyWebAuthSession(linkKey: String!, sessionId: ID!): DenyWebAuthSessionMutation
   deleteUserToken(tokenId: ID!): DeleteUserTokenMutation
   createSecretFolder(envId: ID, name: String, path: String): CreateSecretFolderMutation
 
@@ -2073,6 +2522,110 @@ type Mutation {
   deleteLogStream(streamId: ID!): DeleteLogStreamMutation
   testLogStreamConnection(credentialId: ID!, gzip: Boolean, organisationId: ID!, provider: String!, service: String, tags: String): TestLogStreamConnectionMutation
   retryLogStreamDelivery(deliveryEventId: ID!): RetryLogStreamDeliveryMutation
+  createAgent(defaultWorkflowName: String, handlers: [AgentHandlerInput!]!, harnessType: String!, identityKey: String!, name: String!, organisationId: ID!, serverWrappedKeyring: String): CreateAgentMutation
+  updateAgent(agentId: ID!, detectCredentialFormats: Boolean, harnessType: String, name: String, status: String): UpdateAgentMutation
+  deleteAgent(agentId: ID!): DeleteAgentMutation
+  assignAgentMember(agentId: ID!, memberId: ID!, workflowIds: [ID!]!, wrappedKeyring: String): AssignAgentMemberMutation
+
+  """
+  Replace the copies of each listed Agent's key with those listed, which
+  must go to exactly the members who should hold it.
+  """
+  updateAgentHandlers(handlers: [AgentHandlerInput!]!, organisationId: ID!): UpdateAgentHandlersMutation
+  enableAgentServerSideKeyManagement(agentId: ID!, serverWrappedKeyring: String!): EnableAgentServerSideKeyManagementMutation
+
+  """
+  Set the Workflows a member is assigned to.
+  
+  With ``expectedWorkflowIds`` it refuses unless those are still the member's
+  Workflows.
+  """
+  updateAgentMemberWorkflows(expectedWorkflowIds: [ID!], membershipId: ID!, workflowIds: [ID!]!): UpdateAgentMemberWorkflowsMutation
+  removeAgentMember(membershipId: ID!): RemoveAgentMemberMutation
+  createAgentWorkflow(agentId: ID!, name: String!): CreateAgentWorkflowMutation
+  updateAgentWorkflow(name: String, workflowId: ID!): UpdateAgentWorkflowMutation
+  deleteAgentWorkflow(workflowId: ID!): DeleteAgentWorkflowMutation
+  createAgentConnection(authenticationId: ID!, config: GenericScalar, name: String!, organisationId: ID!, serviceType: String!): CreateAgentConnectionMutation
+  updateAgentConnection(authenticationId: ID, config: GenericScalar, connectionId: ID!, name: String): UpdateAgentConnectionMutation
+
+  """
+  Create a Connection for an HTTP service Phase has no integration for.
+  
+  The browser seals the secret to a new keypair, so it never arrives in the clear.
+  """
+  createCustomAgentConnection(definition: GenericScalar!, encryptionPublicKey: String!, name: String!, organisationId: ID!, sealedValue: String!, serverWrappedKey: String!): CreateCustomAgentConnectionMutation
+
+  """
+  Create a Connection to an app's secrets, for some of its environments.
+  
+  The member must reach the app and every environment, and hold the ``Secrets`` permissions.
+  """
+  createAgentAppConnection(appId: ID!, environmentIds: [ID!]!, name: String!, organisationId: ID!, policy: GenericScalar): CreateAgentAppConnectionMutation
+
+  """
+  Rename an app Connection or change the environments it covers.
+  
+  Each granted Workflow is held to the new environments from its next call.
+  """
+  updateAgentAppConnection(agentEnvironmentKeys: [AgentEnvironmentKeyInput!], connectionId: ID!, environmentIds: [ID!], expectedEnvironmentIds: [ID!], name: String): UpdateAgentAppConnectionMutation
+
+  """
+  Rename a custom Connection, change its definition, replace its secret, or any of these.
+  
+  A changed host or secret field set needs a new ``sealedValue``. The secret is never read back.
+  """
+  updateCustomAgentConnection(connectionId: ID!, definition: GenericScalar, name: String, sealedValue: String): UpdateCustomAgentConnectionMutation
+  allowAgentConnectionHost(connectionId: ID!, eventIngestSeq: ID!, expectedVersion: String!): AllowAgentConnectionHostMutation
+  approveAgentConnectionHostRules(connectionId: ID!, expectedVersion: String!): ApproveAgentConnectionHostRulesMutation
+  deleteAgentConnection(connectionId: ID!): DeleteAgentConnectionMutation
+
+  """
+  Give a Workflow a Connection, or change the grant it already has.
+  
+  A given ``expiresAt`` replaces the grant's expiry; an explicit null removes it.
+  With ``grantId`` it only changes that grant, and refuses once it is no longer
+  the one in force. With ``createOnly`` it refuses if a grant is in force.
+  """
+  grantAgentWorkflow(connectionId: ID!, createOnly: Boolean, environmentKeys: [AgentEnvironmentKeyInput!], expiresAt: String, grantId: ID, workflowId: ID!): GrantAgentWorkflowMutation
+  revokeAgentWorkflowGrant(grantId: ID!): RevokeAgentWorkflowGrantMutation
+
+  """
+  Set the access policy of an HTTP Connection.
+  
+  ``policy`` is ``{version: 1, default, rules}``; null or an empty object clears it.
+  Given ``expectedPolicy``, a save is refused once the stored policy differs from it.
+  """
+  setAgentConnectionPolicy(connectionId: ID!, expectedPolicy: GenericScalar, policy: GenericScalar): SetAgentConnectionPolicyMutation
+
+  """
+  End one temporary allow of a grant early.
+  
+  An id that is not among the grant's live allows is reported as not found.
+  """
+  removeAgentWorkflowGrantAllow(allowId: ID!, grantId: ID!): RemoveAgentWorkflowGrantAllowMutation
+
+  """Replace the markdown context an Agent reads for a Workflow."""
+  setAgentWorkflowContext(markdown: String!, workflowId: ID!): SetAgentWorkflowContextMutation
+  mintAgentToken(agentId: ID!, expiresAt: String, name: String!, pinLinkKey: String, pinSessionId: ID, workflowId: ID!): MintAgentTokenMutation
+  createAgentToken(agentId: ID!, expiresAt: String, identityKey: String!, name: String!, pinLinkKey: String, pinSessionId: ID, tokenDigest: String!, workflowId: ID!, wrappedKeyShare: String!): CreateAgentTokenMutation
+  revokeAgentToken(tokenId: ID!): RevokeAgentTokenMutation
+  resolveAgentRequest(expectedRevision: String!, requestId: ID!, resolutionNote: String): ResolveAgentRequestMutation
+
+  """
+  Choose who is asked to review a pending change request.
+  
+  Anyone who can read the request may ask, and each member asked must be able to approve it.
+  Asking only puts the request in front of them: anyone else who may approve it still can.
+  """
+  setAgentRequestReviewers(memberIds: [ID!]!, requestId: ID!): SetAgentRequestReviewersMutation
+  fulfillAgentRequest(credentialId: ID!, durationSeconds: Int, expectedCredentialRevision: String!, expectedRevision: String!, requestId: ID!, resolutionNote: String, untilRevoked: Boolean): FulfillAgentRequestMutation
+
+  """
+  Approve a request that carries a typed action, and carry the action out.
+  
+  ``inputs`` is never stored, for example a secret sealed in the reviewer's browser.
+  """
+  approveAgentRequestAction(action: GenericScalar, durationSeconds: Int, expectedRevision: String!, inputs: GenericScalar, requestId: ID!, resolutionNote: String, untilRevoked: Boolean): ApproveAgentRequestActionMutation
 }
 
 type CreateOrganisationMutation {
@@ -2239,18 +2792,12 @@ type RegenerateRecoveryCodesMutation {
   recoveryCodes: [String]
 }
 
-"""
-Creation options for navigator.credentials.create(). Nothing is stored
-until finishPasskeyRegistration verifies the browser's response.
-"""
+"""Creation options for navigator.credentials.create()."""
 type BeginPasskeyRegistrationMutation {
   options: JSONString
 }
 
-"""
-Verify a new passkey and describe it, without storing it or using its
-challenge up, so the user can review it (and name it) before adding.
-"""
+"""Verify and describe a new passkey for review; stores nothing."""
 type InspectPasskeyRegistrationMutation {
   passkey: PasskeyCandidateType
 }
@@ -2273,18 +2820,12 @@ type FinishPasskeyRegistrationMutation {
   recoveryCodes: [String]
 }
 
-"""
-Request options for proving an existing passkey ahead of a 2FA change
-(passed back as `passkeyCredential`).
-"""
+"""Request options for a passkey proof (sent back as passkeyCredential)."""
 type BeginPasskeyVerificationMutation {
   options: JSONString
 }
 
-"""
-Remove a passkey. Removing the last factor turns 2FA off and deletes
-the recovery codes.
-"""
+"""Removing the last factor turns 2FA off and deletes recovery codes."""
 type DeletePasskeyMutation {
   ok: Boolean
 }
@@ -2725,10 +3266,6 @@ type GCPWorkloadIdentityKeyType {
   sealedIdentity: String
 }
 
-"""
-Make the External ID for an AWS role. Nothing is stored here: the ID
-comes back with createProviderCredentials or updateProviderCredentials.
-"""
 type GenerateAWSExternalId {
   externalId: AWSExternalIdType
 }
@@ -2758,6 +3295,27 @@ type CreateGCPSecretManagerSync {
 type CreateUserTokenMutation {
   ok: Boolean
   userToken: UserTokenType
+}
+
+"""
+Hand the sealed token for an approved CLI login to the backend, which
+passes it to the CLI. The browser seals the token to the request's key
+before this call, so the backend relays a value it cannot read.
+
+`linkKey` is the last part of the link: the hash of the request's key. It
+must match, so only someone who holds the whole link can approve. Works
+once per request.
+"""
+type SubmitWebAuthTokenMutation {
+  ok: Boolean
+}
+
+"""
+Deny a CLI login request. The CLI is told on its next poll. Works once
+per request, and needs the link key like an approval does.
+"""
+type DenyWebAuthSessionMutation {
+  ok: Boolean
 }
 
 type DeleteUserTokenMutation {
@@ -2969,4 +3527,218 @@ type TestLogStreamConnectionMutation {
 
 type RetryLogStreamDeliveryMutation {
   ok: Boolean
+}
+
+type CreateAgentMutation {
+  agent: AgentType!
+  defaultWorkflow: AgentWorkflowType!
+}
+
+input AgentHandlerInput {
+  agentId: ID
+  memberId: ID!
+  wrappedKeyring: String!
+}
+
+type UpdateAgentMutation {
+  agent: AgentType!
+}
+
+type DeleteAgentMutation {
+  ok: Boolean!
+}
+
+type AssignAgentMemberMutation {
+  membership: AgentMembershipType!
+}
+
+"""
+Replace the copies of each listed Agent's key with those listed, which
+must go to exactly the members who should hold it.
+"""
+type UpdateAgentHandlersMutation {
+  ok: Boolean!
+}
+
+type EnableAgentServerSideKeyManagementMutation {
+  agent: AgentType!
+}
+
+"""
+Set the Workflows a member is assigned to.
+
+With ``expectedWorkflowIds`` it refuses unless those are still the member's
+Workflows.
+"""
+type UpdateAgentMemberWorkflowsMutation {
+  membership: AgentMembershipType!
+}
+
+type RemoveAgentMemberMutation {
+  ok: Boolean!
+}
+
+type CreateAgentWorkflowMutation {
+  workflow: AgentWorkflowType!
+}
+
+type UpdateAgentWorkflowMutation {
+  workflow: AgentWorkflowType!
+}
+
+type DeleteAgentWorkflowMutation {
+  ok: Boolean!
+}
+
+type CreateAgentConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+type UpdateAgentConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+"""
+Create a Connection for an HTTP service Phase has no integration for.
+
+The browser seals the secret to a new keypair, so it never arrives in the clear.
+"""
+type CreateCustomAgentConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+"""
+Create a Connection to an app's secrets, for some of its environments.
+
+The member must reach the app and every environment, and hold the ``Secrets`` permissions.
+"""
+type CreateAgentAppConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+"""
+Rename an app Connection or change the environments it covers.
+
+Each granted Workflow is held to the new environments from its next call.
+"""
+type UpdateAgentAppConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+input AgentEnvironmentKeyInput {
+  agentId: ID
+  environmentId: ID!
+  identityKey: String!
+  wrappedSeed: String!
+  wrappedSalt: String!
+}
+
+"""
+Rename a custom Connection, change its definition, replace its secret, or any of these.
+
+A changed host or secret field set needs a new ``sealedValue``. The secret is never read back.
+"""
+type UpdateCustomAgentConnectionMutation {
+  connection: AgentConnectionType!
+}
+
+type AllowAgentConnectionHostMutation {
+  connection: AgentConnectionType!
+  hostRule: GenericScalar!
+  approvalRequired: Boolean!
+}
+
+type ApproveAgentConnectionHostRulesMutation {
+  connection: AgentConnectionType!
+}
+
+type DeleteAgentConnectionMutation {
+  ok: Boolean!
+}
+
+"""
+Give a Workflow a Connection, or change the grant it already has.
+
+A given ``expiresAt`` replaces the grant's expiry; an explicit null removes it.
+With ``grantId`` it only changes that grant, and refuses once it is no longer
+the one in force. With ``createOnly`` it refuses if a grant is in force.
+"""
+type GrantAgentWorkflowMutation {
+  grant: AgentWorkflowGrantType!
+}
+
+type RevokeAgentWorkflowGrantMutation {
+  ok: Boolean!
+}
+
+"""
+Set the access policy of an HTTP Connection.
+
+``policy`` is ``{version: 1, default, rules}``; null or an empty object clears it.
+Given ``expectedPolicy``, a save is refused once the stored policy differs from it.
+"""
+type SetAgentConnectionPolicyMutation {
+  connection: AgentConnectionType!
+}
+
+"""
+End one temporary allow of a grant early.
+
+An id that is not among the grant's live allows is reported as not found.
+"""
+type RemoveAgentWorkflowGrantAllowMutation {
+  grant: AgentWorkflowGrantType!
+}
+
+"""Replace the markdown context an Agent reads for a Workflow."""
+type SetAgentWorkflowContextMutation {
+  workflow: AgentWorkflowType!
+}
+
+type MintAgentTokenMutation {
+  minted: MintedAgentTokenType!
+}
+
+type MintedAgentTokenType {
+  token: AgentTokenType!
+  fullToken: String!
+}
+
+type CreateAgentTokenMutation {
+  token: AgentTokenType!
+}
+
+type RevokeAgentTokenMutation {
+  token: AgentTokenType!
+}
+
+type ResolveAgentRequestMutation {
+  request: AgentRequestType!
+}
+
+"""
+Choose who is asked to review a pending change request.
+
+Anyone who can read the request may ask, and each member asked must be able to approve it.
+Asking only puts the request in front of them: anyone else who may approve it still can.
+"""
+type SetAgentRequestReviewersMutation {
+  request: AgentRequestType!
+}
+
+type FulfillAgentRequestMutation {
+  request: AgentRequestType!
+  connection: AgentConnectionType!
+  grant: AgentWorkflowGrantType!
+  runtimeAction: String!
+}
+
+"""
+Approve a request that carries a typed action, and carry the action out.
+
+``inputs`` is never stored, for example a secret sealed in the reviewer's browser.
+"""
+type ApproveAgentRequestActionMutation {
+  request: AgentRequestType!
+  runtimeAction: String!
 }

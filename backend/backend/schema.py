@@ -92,6 +92,68 @@ try:
     _LOG_STREAMS_AVAILABLE = True
 except ImportError:
     pass
+
+from .graphene.agents.types import (
+    AgentConnectionPresetType,
+    AgentConnectionType,
+    AgentEventPageType,
+    AgentMembershipType,
+    AgentRequestQueueType,
+    AgentRequestType,
+    AgentServiceTemplateType,
+    AgentSettingsType,
+    AgentType,
+    AgentWorkflowType,
+    AppAgentAccessType,
+)
+from .graphene.agents.queries import (
+    resolve_app_agent_access,
+    resolve_agent_connection_presets,
+    resolve_agent_connections,
+    resolve_agent_events,
+    resolve_agent_memberships,
+    resolve_agent_request_queue,
+    resolve_agent_request_reviewer_candidates,
+    resolve_agent_requests,
+    resolve_agent_service_templates,
+    resolve_agent_settings,
+    resolve_agent_workflows,
+    resolve_agents,
+)
+from .graphene.agents.mutations import (
+    ApproveAgentConnectionHostRulesMutation,
+    ApproveAgentRequestActionMutation,
+    AllowAgentConnectionHostMutation,
+    AssignAgentMemberMutation,
+    CreateAgentAppConnectionMutation,
+    CreateAgentConnectionMutation,
+    CreateAgentMutation,
+    CreateAgentTokenMutation,
+    CreateAgentWorkflowMutation,
+    CreateCustomAgentConnectionMutation,
+    DeleteAgentConnectionMutation,
+    DeleteAgentMutation,
+    DeleteAgentWorkflowMutation,
+    EnableAgentServerSideKeyManagementMutation,
+    FulfillAgentRequestMutation,
+    GrantAgentWorkflowMutation,
+    MintAgentTokenMutation,
+    RemoveAgentMemberMutation,
+    RemoveAgentWorkflowGrantAllowMutation,
+    ResolveAgentRequestMutation,
+    SetAgentRequestReviewersMutation,
+    RevokeAgentTokenMutation,
+    RevokeAgentWorkflowGrantMutation,
+    SetAgentConnectionPolicyMutation,
+    SetAgentWorkflowContextMutation,
+    UpdateAgentAppConnectionMutation,
+    UpdateAgentConnectionMutation,
+    UpdateAgentHandlersMutation,
+    UpdateAgentMemberWorkflowsMutation,
+    UpdateAgentMutation,
+    UpdateAgentWorkflowMutation,
+    UpdateCustomAgentConnectionMutation,
+)
 from backend.graphene.mutations.service_accounts import (
     CreateServiceAccountMutation,
     CreateServiceAccountTokenMutation,
@@ -176,6 +238,7 @@ from .graphene.queries.syncing import (
     resolve_services,
     resolve_sse_enabled,
     resolve_saved_credentials,
+    resolve_provider_credential,
     resolve_cloudflare_pages_projects,
     resolve_cloudflare_workers,
     resolve_syncs,
@@ -262,6 +325,15 @@ from .graphene.mutations.environment import (
     RestoreEnvironmentMutation,
     UpdateEnvironmentOrderMutation,
     UpdateMemberEnvScopeMutation,
+)
+from .graphene.mutations.webauth import (
+    DenyWebAuthSessionMutation,
+    SubmitWebAuthTokenMutation,
+)
+from .graphene.queries.webauth import (
+    WebAuthSessionType,
+    resolve_web_auth_last_organisation_id,
+    resolve_web_auth_session,
 )
 from .graphene.mutations.syncing import (
     CreateCloudflareWorkersSync,
@@ -577,6 +649,16 @@ class Query(graphene.ObjectType):
         EnvironmentTokenType, environment_id=graphene.ID()
     )
     user_tokens = graphene.List(UserTokenType, organisation_id=graphene.ID())
+    # A CLI login request waiting for approval, for someone who holds its
+    # link. Null when unknown or expired.
+    web_auth_session = graphene.Field(
+        WebAuthSessionType,
+        session_id=graphene.ID(required=True),
+        link_key=graphene.String(required=True),
+    )
+    # The organisation the signed-in user last made a token in, for the
+    # approval page to open on. Null when they have made none.
+    web_auth_last_organisation_id = graphene.ID()
 
     service_accounts = graphene.List(
         ServiceAccountType,
@@ -598,7 +680,12 @@ class Query(graphene.ObjectType):
     aws_sts_endpoints = graphene.List(graphene.JSONString)
     identity_providers = graphene.List(IdentityProviderType)
 
-    saved_credentials = graphene.List(ProviderCredentialsType, org_id=graphene.ID())
+    saved_credentials = graphene.List(
+        ProviderCredentialsType, org_id=graphene.ID(), purpose=graphene.String()
+    )
+    provider_credential = graphene.Field(
+        ProviderCredentialsType, credential_id=graphene.ID(required=True)
+    )
 
     syncs = graphene.List(
         EnvironmentSyncType,
@@ -779,6 +866,84 @@ class Query(graphene.ObjectType):
         log_stream_providers = graphene.List(LogStreamProviderType)
         log_stream_sources = graphene.List(LogStreamSourceType)
 
+    # AI Agents
+    agents = graphene.List(
+        AgentType,
+        organisation_id=graphene.ID(required=True),
+        agent_id=graphene.ID(required=False),
+    )
+    agent_workflows = graphene.List(
+        AgentWorkflowType,
+        organisation_id=graphene.ID(required=True),
+        agent_id=graphene.ID(required=False),
+    )
+    agent_memberships = graphene.List(
+        AgentMembershipType,
+        organisation_id=graphene.ID(required=True),
+        agent_id=graphene.ID(required=True),
+    )
+    agent_connections = graphene.List(
+        AgentConnectionType,
+        organisation_id=graphene.ID(required=True),
+    )
+    agent_requests = graphene.List(
+        AgentRequestType,
+        organisation_id=graphene.ID(required=True),
+        request_id=graphene.ID(required=False),
+        agent_id=graphene.ID(required=False),
+        status=graphene.String(required=False),
+        limit=graphene.Int(required=False),
+        # "all" (the default), "mine" or "review_requested".
+        scope=graphene.String(required=False),
+    )
+    agent_request_reviewer_candidates = graphene.List(
+        graphene.NonNull(OrganisationMemberType),
+        organisation_id=graphene.ID(required=True),
+        request_id=graphene.ID(required=True),
+        required=True,
+    )
+    agent_request_queue = graphene.Field(
+        AgentRequestQueueType,
+        organisation_id=graphene.ID(required=True),
+        limit=graphene.Int(required=False),
+        required=True,
+    )
+    agent_events = graphene.Field(
+        AgentEventPageType,
+        organisation_id=graphene.ID(required=True),
+        cursor=graphene.String(required=False),
+        before=graphene.String(required=False),
+        order=graphene.String(required=False),
+        limit=graphene.Int(default_value=100),
+        agent_id=graphene.ID(required=False),
+        workflow_id=graphene.ID(required=False),
+        proxy_decision=graphene.String(required=False),
+        event_type=graphene.String(required=False),
+        provider=graphene.String(required=False),
+        start=graphene.DateTime(required=False),
+        end=graphene.DateTime(required=False),
+    )
+    agent_service_templates = graphene.List(
+        AgentServiceTemplateType,
+        organisation_id=graphene.ID(required=True),
+    )
+    agent_connection_presets = graphene.List(
+        graphene.NonNull(AgentConnectionPresetType),
+        organisation_id=graphene.ID(required=True),
+        required=True,
+    )
+    agent_settings = graphene.Field(
+        AgentSettingsType,
+        organisation_id=graphene.ID(required=True),
+        required=True,
+    )
+    # Agent Workflows with access to an app's secrets, for its access screen.
+    app_agent_access = graphene.List(
+        graphene.NonNull(AppAgentAccessType),
+        app_id=graphene.ID(required=True),
+        required=True,
+    )
+
     # --------------------------------------------------------------------
 
     resolve_server_public_key = resolve_server_public_key
@@ -792,6 +957,7 @@ class Query(graphene.ObjectType):
     resolve_services = resolve_services
 
     resolve_saved_credentials = resolve_saved_credentials
+    resolve_provider_credential = resolve_provider_credential
 
     resolve_syncs = resolve_syncs
 
@@ -854,6 +1020,21 @@ class Query(graphene.ObjectType):
         resolve_log_stream_deliveries = resolve_log_stream_deliveries
         resolve_log_stream_providers = resolve_log_stream_providers
         resolve_log_stream_sources = resolve_log_stream_sources
+
+    resolve_agents = resolve_agents
+    resolve_agent_workflows = resolve_agent_workflows
+    resolve_agent_memberships = resolve_agent_memberships
+    resolve_agent_connections = resolve_agent_connections
+    resolve_agent_requests = resolve_agent_requests
+    resolve_agent_request_queue = resolve_agent_request_queue
+    resolve_agent_request_reviewer_candidates = (
+        resolve_agent_request_reviewer_candidates
+    )
+    resolve_agent_events = resolve_agent_events
+    resolve_agent_service_templates = resolve_agent_service_templates
+    resolve_agent_connection_presets = resolve_agent_connection_presets
+    resolve_agent_settings = resolve_agent_settings
+    resolve_app_agent_access = resolve_app_agent_access
 
     def resolve_organisations(root, info):
         memberships = OrganisationMember.objects.filter(
@@ -1043,6 +1224,8 @@ class Query(graphene.ObjectType):
     def resolve_app_environments(
         root, info, app_id, environment_id, member_id=None, member_type=MemberType.USER
     ):
+        if member_type == MemberType.AGENT:
+            raise GraphQLError("Agents cannot be app members")
 
         app = App.objects.get(id=app_id)
 
@@ -1203,6 +1386,9 @@ class Query(graphene.ObjectType):
         member_id=None,
         member_type=MemberType.USER,
     ):
+        if member_type == MemberType.AGENT:
+            raise GraphQLError("Agents cannot be app members")
+
         if app_id is None and environment_id is None:
             return None
         elif app_id is not None:
@@ -1258,7 +1444,12 @@ class Query(graphene.ObjectType):
         org_member = OrganisationMember.objects.get(
             user=info.context.user, organisation_id=organisation_id, deleted_at=None
         )
-        return UserToken.objects.filter(user=org_member, deleted_at=None)
+        return UserToken.objects.filter(
+            user=org_member, deleted_at=None
+        ).select_related("device")
+
+    resolve_web_auth_session = resolve_web_auth_session
+    resolve_web_auth_last_organisation_id = resolve_web_auth_last_organisation_id
 
     resolve_service_accounts = resolve_service_accounts
     resolve_service_account_handlers = resolve_service_account_handlers
@@ -1469,6 +1660,8 @@ class Query(graphene.ObjectType):
                 base_filter["user_id"] = member_id
             elif member_type == MemberType.SERVICE:
                 base_filter["service_account_id"] = member_id
+            elif member_type == MemberType.AGENT:
+                base_filter["agent_id"] = member_id
 
         after_events, after_reads = (
             page_after(before, before_id) if before is not None else (Q(), Q())
@@ -1479,7 +1672,7 @@ class Query(graphene.ObjectType):
             SecretEvent.objects.filter(
                 after_events, environment_id=env_id, **base_filter
             )
-            .select_related("secret")
+            .select_related("secret", "agent", "agent_workflow", "agent_token")
             .order_by("-timestamp", "-id")[:PAGE_SIZE]
             for env_id in env_ids
         ]
@@ -1490,8 +1683,10 @@ class Query(graphene.ObjectType):
         count_qs = SecretEvent.objects.filter(environment_id__in=env_ids, **base_filter)
         count = get_approximate_count(count_qs)
 
-        # Reads logged per fetch
-        if not event_types or SecretEvent.READ in event_types:
+        # Reads logged per fetch. None is an Agent's: those are secret events
+        if "agent_id" not in base_filter and (
+            not event_types or SecretEvent.READ in event_types
+        ):
             by_actor = Q(
                 **{
                     key: value
@@ -1734,6 +1929,8 @@ class Mutation(graphene.ObjectType):
     create_gcp_secret_manager_sync = CreateGCPSecretManagerSync.Field()
 
     create_user_token = CreateUserTokenMutation.Field()
+    submit_web_auth_token = SubmitWebAuthTokenMutation.Field()
+    deny_web_auth_session = DenyWebAuthSessionMutation.Field()
     delete_user_token = DeleteUserTokenMutation.Field()
 
 
@@ -1792,6 +1989,44 @@ class Mutation(graphene.ObjectType):
         delete_log_stream = DeleteLogStreamMutation.Field()
         test_log_stream_connection = TestLogStreamConnectionMutation.Field()
         retry_log_stream_delivery = RetryLogStreamDeliveryMutation.Field()
+
+    # AI Agents
+    create_agent = CreateAgentMutation.Field()
+    update_agent = UpdateAgentMutation.Field()
+    delete_agent = DeleteAgentMutation.Field()
+    assign_agent_member = AssignAgentMemberMutation.Field()
+    update_agent_handlers = UpdateAgentHandlersMutation.Field()
+    enable_agent_server_side_key_management = (
+        EnableAgentServerSideKeyManagementMutation.Field()
+    )
+    update_agent_member_workflows = UpdateAgentMemberWorkflowsMutation.Field()
+    remove_agent_member = RemoveAgentMemberMutation.Field()
+    create_agent_workflow = CreateAgentWorkflowMutation.Field()
+    update_agent_workflow = UpdateAgentWorkflowMutation.Field()
+    delete_agent_workflow = DeleteAgentWorkflowMutation.Field()
+    create_agent_connection = CreateAgentConnectionMutation.Field()
+    update_agent_connection = UpdateAgentConnectionMutation.Field()
+    create_custom_agent_connection = CreateCustomAgentConnectionMutation.Field()
+    create_agent_app_connection = CreateAgentAppConnectionMutation.Field()
+    update_agent_app_connection = UpdateAgentAppConnectionMutation.Field()
+    update_custom_agent_connection = UpdateCustomAgentConnectionMutation.Field()
+    allow_agent_connection_host = AllowAgentConnectionHostMutation.Field()
+    approve_agent_connection_host_rules = (
+        ApproveAgentConnectionHostRulesMutation.Field()
+    )
+    delete_agent_connection = DeleteAgentConnectionMutation.Field()
+    grant_agent_workflow = GrantAgentWorkflowMutation.Field()
+    revoke_agent_workflow_grant = RevokeAgentWorkflowGrantMutation.Field()
+    set_agent_connection_policy = SetAgentConnectionPolicyMutation.Field()
+    remove_agent_workflow_grant_allow = RemoveAgentWorkflowGrantAllowMutation.Field()
+    set_agent_workflow_context = SetAgentWorkflowContextMutation.Field()
+    mint_agent_token = MintAgentTokenMutation.Field()
+    create_agent_token = CreateAgentTokenMutation.Field()
+    revoke_agent_token = RevokeAgentTokenMutation.Field()
+    resolve_agent_request = ResolveAgentRequestMutation.Field()
+    set_agent_request_reviewers = SetAgentRequestReviewersMutation.Field()
+    fulfill_agent_request = FulfillAgentRequestMutation.Field()
+    approve_agent_request_action = ApproveAgentRequestActionMutation.Field()
 
 
 schema = graphene.Schema(query=Query, mutation=Mutation)

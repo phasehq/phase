@@ -34,7 +34,7 @@ def _patch(
     credential = SimpleNamespace(id="cred-1", organisation=org, provider=provider)
 
     mock_creds_model = MagicMock()
-    lookup = mock_creds_model.objects.filter.return_value.select_related.return_value
+    lookup = mock_creds_model.integrations.filter.return_value.select_related.return_value
     lookup.first.return_value = credential if exists else None
     monkeypatch.setattr(syncing_queries, "ProviderCredentials", mock_creds_model)
 

@@ -39,6 +39,17 @@ query GetAppSecretsLogs($appId: ID!, $start: BigInt, $end: BigInt, $eventTypes: 
 }
 """
 
+AGENT_QUERY = """
+query Logs($appId: ID!, $memberId: ID) {
+  secretLogs(appId: $appId, memberId: $memberId, memberType: AGENT) {
+    logs {
+      id eventType secretCount
+      agent { id name harnessType deleted workflow { id name } token { id name } }
+    }
+  }
+}
+"""
+
 
 class TestSchema:
     def test_the_query_of_the_last_release_is_still_valid(self):
@@ -65,6 +76,13 @@ class TestSchema:
         history = schema.graphql_schema.query_type.fields["secretHistory"]
 
         assert history.type.of_type.name == "SecretEventType"
+
+    def test_an_entry_names_the_agent_as_a_secret_event_does(self):
+        entry = schema.graphql_schema.type_map["SecretLogEntryType"].fields
+        event = schema.graphql_schema.type_map["SecretEventType"].fields
+
+        assert entry["agent"].type is event["agent"].type
+        assert validate(schema.graphql_schema, parse(AGENT_QUERY)) == []
 
 
 def _read_event(row_id=7, secret_count=3, **overrides):
@@ -214,6 +232,37 @@ class TestEntryResolvers:
         info = SimpleNamespace(context=SimpleNamespace(can_view_members=False))
 
         assert SecretLogEntryType.resolve_user(entry, info) is None
+
+    def test_a_fetch_has_no_agent(self):
+        entry = ReadLogEntry(_read_event())
+
+        assert SecretLogEntryType.resolve_agent(entry, self.info) is None
+
+    def test_a_secret_event_an_agent_made_names_its_workflow_and_token(self):
+        row = SimpleNamespace(
+            agent_id="agent-1",
+            agent=SimpleNamespace(
+                id="agent-1", name="Deploy Agent", harness_type="other", deleted_at=None
+            ),
+            agent_workflow_id="wf-1",
+            agent_workflow=SimpleNamespace(id="wf-1", name="Release"),
+            agent_token_id="agt-1",
+            agent_token=SimpleNamespace(id="agt-1", name="ci-runner"),
+        )
+
+        assert SecretLogEntryType.resolve_agent(row, self.info) == {
+            "id": "agent-1",
+            "name": "Deploy Agent",
+            "harness_type": "other",
+            "deleted": False,
+            "workflow": {"id": "wf-1", "name": "Release"},
+            "token": {"id": "agt-1", "name": "ci-runner"},
+        }
+
+    def test_a_secret_event_no_agent_made_has_none(self):
+        row = SimpleNamespace(agent_id=None)
+
+        assert SecretLogEntryType.resolve_agent(row, self.info) is None
 
 
 def _stored_secret(secret_id, key, path="/", deleted_at=None):
@@ -463,6 +512,29 @@ class TestResolveSecretLogs:
         assert logs.events.objects.filter.call_args_list[0].kwargs[
             "service_account_id"
         ] == "sa-1"
+
+    def test_an_agent_filter_leaves_the_read_log_alone(self):
+        # No fetch there is an Agent's, and it has no column to filter on
+        from backend.schema import MemberType
+
+        logs = _Logs([_event("agent-read", 10)], reads=[_fetch(1, 5)])
+        result = logs(member_id="agent-1", member_type=MemberType.AGENT)
+
+        logs.newest_reads.assert_not_called()
+        logs.count_reads.assert_not_called()
+        assert _listed(result) == ["agent-read"]
+        assert result.count == 40
+        assert logs.events.objects.filter.call_args_list[0].kwargs["agent_id"] == (
+            "agent-1"
+        )
+
+    def test_secret_events_are_loaded_with_the_agent_that_made_them(self):
+        logs = _Logs()
+        logs()
+
+        logs.events.objects.filter.return_value.select_related.assert_called_with(
+            "secret", "agent", "agent_workflow", "agent_token"
+        )
 
     def test_without_the_logs_permission_nothing_is_read(self):
         logs = _Logs(reads=[_fetch(1)], can_read_logs=False)

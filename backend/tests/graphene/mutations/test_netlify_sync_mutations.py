@@ -34,7 +34,7 @@ def _patch_create(
 
     credential = MagicMock(id="cred-1", organisation=credential_org or org, provider=provider)
     creds_model = MagicMock()
-    creds_model.objects.get.return_value = credential
+    creds_model.integrations.get.return_value = credential
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
 
     sync_model = MagicMock()

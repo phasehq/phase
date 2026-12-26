@@ -1,5 +1,8 @@
+import hmac
 import json
 import re
+from copy import deepcopy
+from uuid import uuid4
 
 from api.tasks.syncing import trigger_sync_tasks
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
@@ -56,27 +59,46 @@ from api.utils.syncing.gitlab.main import (
 )
 from api.utils.syncing.render.main import RenderResourceType
 import graphene
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from graphql import GraphQLError
+from api.utils.agent_credentials import (
+    CredentialResolutionError,
+    credential_sets_endpoint,
+    resolve_encrypted_connection_config,
+)
 from api.utils.access.permissions import (
     user_can_access_app,
     user_can_access_environment,
+    user_can_create_credential,
+    user_has_credential_permission,
     user_has_permission,
     user_is_org_member,
 )
+from api.utils.agent_access import end_allows_on_moved_hosts
+from api.utils.agent_runtime import connection_workflow_ids, move_config_generation
 from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql
 from api.utils.rest import get_resolver_request_meta
+from backend.graphene.queries.syncing import require_credential_network_access
 from backend.graphene.types import AppType, EnvironmentSyncType, ProviderCredentialsType
 from .environment import EnvironmentKeyInput
 from api.models import (
+    AgentConnection,
     App,
+    AuditEvent,
     Environment,
     EnvironmentSync,
     Organisation,
+    OrganisationMember,
     ProviderCredentials,
     ServerEnvironmentKey,
 )
 from api.services import Providers, ServiceConfig
+from api.utils.agent_config import ConfigRegistryError, get_config_registry
+from api.utils.syncing.auth import (
+    decrypt_credential_values,
+    get_sealed_credential_keys,
+)
 
 
 class RailwayResourceInput(graphene.InputObjectType):
@@ -230,6 +252,9 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
     bad value only surfaces at ship time — enforce the allowlist here, not
     just in the console picker. Values arrive encrypted with the server
     public key, so validation decrypts the field it checks.
+
+    For PostgreSQL it returns the Agent Connection config the credential
+    implies (host, port, database).
     """
     if provider_id != Providers.AWS_ASSUME_ROLE["id"] and {
         "role_arn",
@@ -241,6 +266,19 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
         )
     if provider_id == Providers.GCP["id"]:
         validate_gcp_credential_values(credentials, organisation_id)
+        return
+    if provider_id == "postgres":
+        try:
+            config = resolve_encrypted_connection_config("postgres", credentials)
+            return get_config_registry().validate_service_config("postgres", config)
+        except CredentialResolutionError as exc:
+            raise GraphQLError(
+                "PostgreSQL credential is incomplete or invalid"
+            ) from exc
+        except ConfigRegistryError as exc:
+            raise GraphQLError(str(exc)) from exc
+    if provider_id == Providers.GITLAB["id"]:
+        _reject_gitlab_host_userinfo(credentials)
         return
     if provider_id != "datadog":
         return
@@ -258,6 +296,26 @@ def validate_credential_values(provider_id, credentials, organisation_id=None):
     if normalize_datadog_site(site) not in DATADOG_SITES:
         raise GraphQLError(
             "Unknown Datadog site. Choose one of the supported Datadog regions."
+        )
+
+
+def _reject_gitlab_host_userinfo(credentials):
+    """Refuse a GitLab host that carries a username or password: the host is
+    shown to everyone who can read the credential."""
+
+    try:
+        host = decrypt_credential_values(credentials, ["gitlab_host"]).get(
+            "gitlab_host"
+        )
+    except Exception:
+        raise GraphQLError("Could not read the GitLab host value")
+    # Everything before the path, whichever way a URL parser would split it.
+    host = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", (host or "").strip())
+    authority = re.split(r"[/?#]", host, maxsplit=1)[0]
+    if "@" in authority:
+        raise GraphQLError(
+            "The GitLab host must not include a username or password. Remove "
+            "them from the host and save again."
         )
 
 
@@ -440,6 +498,25 @@ class ValidateGCPWorkloadIdentity(graphene.Mutation):
         return ValidateGCPWorkloadIdentity(valid=True, error=None)
 
 
+def _credential_labels(keys):
+    """Field names as the console labels them, e.g. VAULT SECRET ID."""
+    return ", ".join(key.replace("_", " ").upper() for key in keys)
+
+
+def _reject_undeclared_credential_keys(provider_id, credentials):
+    """Readers branch on key presence (e.g. role_arn), so reject undeclared keys."""
+    try:
+        provider = Providers.get_provider_config(provider_id)
+    except ValueError as exc:
+        raise GraphQLError("Unsupported integration provider") from exc
+    declared = set(provider["expected_credentials"] + provider["optional_credentials"])
+    undeclared = sorted(set(credentials) - declared)
+    if undeclared:
+        raise GraphQLError(
+            f"Unknown credential fields: {_credential_labels(undeclared)}"
+        )
+
+
 class AWSExternalIdType(graphene.ObjectType):
     external_id = graphene.String()
     sealed_external_id = graphene.String()
@@ -532,29 +609,50 @@ class CreateProviderCredentials(graphene.Mutation):
         provider = graphene.String()
         name = graphene.String()
         credentials = graphene.JSONString()
+        purpose = graphene.String(required=False)
 
     credential = graphene.Field(ProviderCredentialsType)
 
     @classmethod
-    def mutate(cls, root, info, org_id, provider, name, credentials):
+    def mutate(
+        cls,
+        root,
+        info,
+        org_id,
+        provider,
+        name,
+        credentials,
+        purpose=ProviderCredentials.INTEGRATION,
+    ):
 
         org = Organisation.objects.get(id=org_id)
 
-        if not user_has_permission(
-            info.context.user, "create", "IntegrationCredentials", org
-        ):
+        if not user_can_create_credential(info.context.user, org, purpose):
             raise GraphQLError(
                 "You don't have permission to create Integration Credentials"
             )
+
+        name = (name or "").strip()
+        if not name or len(name) > 64:
+            raise GraphQLError("Credential name must be between 1 and 64 characters")
+        if not isinstance(credentials, dict):
+            raise GraphQLError("Credentials must be an object")
+        if purpose not in dict(ProviderCredentials.PURPOSES):
+            raise GraphQLError("Unknown credential purpose")
 
         if provider == Providers.GCP["id"]:
             credentials = gcp_credentials_from_identity(credentials, org.id)
         if provider == Providers.AWS_ASSUME_ROLE["id"]:
             credentials = aws_assume_role_credentials(credentials, org.id)
+        _reject_undeclared_credential_keys(provider, credentials)
         validate_credential_values(provider, credentials, org.id)
 
         credential = ProviderCredentials.objects.create(
-            organisation=org, name=name, provider=provider, credentials=credentials
+            organisation=org,
+            name=name,
+            provider=provider,
+            credentials=credentials,
+            purpose=purpose,
         )
 
         return CreateProviderCredentials(credential=credential)
@@ -562,58 +660,242 @@ class CreateProviderCredentials(graphene.Mutation):
 
 class UpdateProviderCredentials(graphene.Mutation):
     class Arguments:
-        credential_id = graphene.ID()
-        name = graphene.String()
-        credentials = graphene.JSONString()
+        credential_id = graphene.ID(required=True)
+        expected_revision = graphene.String(required=True)
+        name = graphene.String(required=True)
+        credentials = graphene.JSONString(required=True)
 
     credential = graphene.Field(ProviderCredentialsType)
 
     @classmethod
-    def mutate(cls, root, info, credential_id, name, credentials):
-        credential = ProviderCredentials.objects.get(id=credential_id)
+    def mutate(
+        cls, root, info, credential_id, expected_revision, name, credentials
+    ):
+        name = (name or "").strip()
+        if not name or len(name) > 64:
+            raise GraphQLError("Credential name must be between 1 and 64 characters")
+        if not isinstance(credentials, dict):
+            raise GraphQLError("Credentials must be an object")
 
-        if not user_has_permission(
-            info.context.user,
-            "update",
-            "IntegrationCredentials",
-            credential.organisation,
-        ):
-            raise GraphQLError(
-                "You don't have permission to update Integration Credentials"
-            )
+        with transaction.atomic():
+            try:
+                credential = ProviderCredentials.objects.select_for_update().get(
+                    id=credential_id, deleted_at__isnull=True
+                )
+            except ProviderCredentials.DoesNotExist as exc:
+                raise GraphQLError("Integration Credential not found") from exc
+            if not user_has_credential_permission(
+                info.context.user, "update", credential
+            ):
+                raise GraphQLError(
+                    "You don't have permission to update Integration Credentials"
+                )
+            require_credential_network_access(info, credential)
+            if not hmac.compare_digest(
+                str(credential.revision), str(expected_revision or "")
+            ):
+                raise GraphQLError(
+                    "Integration Credential revision changed; refresh and try again"
+                )
 
-        if credential.provider == Providers.GCP["id"]:
-            # Only the provider name can change. Phase made the signing
-            # identity, so no request can set any part of it: this runs
-            # before anything else looks at the submitted values.
+            if credential.provider == Providers.GCP["id"]:
+                # Only the provider name can change. Phase made the signing
+                # identity, so no request can set any part of it: this runs
+                # before anything else looks at the submitted values.
+                credentials = {
+                    **credential.credentials,
+                    "workload_identity_provider": (credentials or {}).get(
+                        "workload_identity_provider"
+                    ),
+                }
+            if credential.provider == Providers.AWS_ASSUME_ROLE["id"]:
+                credentials = aws_assume_role_credentials(
+                    credentials,
+                    credential.organisation_id,
+                    stored=credential.credentials,
+                )
+            _reject_undeclared_credential_keys(credential.provider, credentials)
+
+            # An optional value left out keeps what is stored, so replacing only
+            # the secret cannot move the endpoint. A blank one clears it.
+            provider_config = Providers.get_provider_config(credential.provider)
             credentials = {
-                **credential.credentials,
-                "workload_identity_provider": (credentials or {}).get(
-                    "workload_identity_provider"
-                ),
+                **{
+                    key: credential.credentials[key]
+                    for key in provider_config["optional_credentials"]
+                    if key in provider_config["non_sensitive_credentials"]
+                    and key in credential.credentials
+                },
+                **credentials,
             }
-        if credential.provider == Providers.AWS_ASSUME_ROLE["id"]:
-            credentials = aws_assume_role_credentials(
-                credentials, credential.organisation_id, stored=credential.credentials
-            )
-        validate_credential_values(
-            credential.provider, credentials, credential.organisation_id
-        )
 
-        if credential.provider == Providers.GITLAB["id"]:
-            check_gitlab_host_change(
-                EnvironmentSync.objects.filter(
-                    authentication=credential,
-                    service=ServiceConfig.GITLAB_CI["id"],
-                    deleted_at=None,
-                ).select_related("authentication", "environment__app"),
-                get_gitlab_host(credentials),
-                info.context.user,
+            # Sealed values never reach the client, so omitting one keeps the
+            # stored value. Moving an endpoint requires re-entering them, or an
+            # editor could point a stored secret at a server they control.
+            omitted = [
+                key
+                for key in provider_config["expected_credentials"]
+                + provider_config["optional_credentials"]
+                if key not in provider_config["non_sensitive_credentials"]
+                and key in credential.credentials
+                and key not in credentials
+            ]
+            kept = [
+                key
+                for key in get_sealed_credential_keys(credential)
+                if key not in credentials
+            ]
+            if kept:
+                endpoints = Providers.get_provider_config(credential.provider)[
+                    "endpoint_credentials"
+                ]
+                stored_endpoints = decrypt_credential_values(
+                    credential.credentials, endpoints
+                )
+                next_endpoints = decrypt_credential_values(credentials, endpoints)
+                # The console sends a blank optional endpoint as ""
+                moved_endpoints = [
+                    key
+                    for key in endpoints
+                    if (stored_endpoints.get(key) or "")
+                    != (next_endpoints.get(key) or "")
+                ]
+                if moved_endpoints:
+                    raise GraphQLError(
+                        f"Re-enter {_credential_labels(kept)} to change "
+                        f"{_credential_labels(moved_endpoints)}"
+                    )
+            credentials = {
+                **{key: credential.credentials[key] for key in omitted},
+                **credentials,
+            }
+
+            connection_config = validate_credential_values(
+                credential.provider, credentials, credential.organisation_id
             )
 
-        credential.name = name
-        credential.credentials = credentials
-        credential.save()
+            if credential.provider == Providers.GITLAB["id"]:
+                check_gitlab_host_change(
+                    EnvironmentSync.objects.filter(
+                        authentication=credential,
+                        service=ServiceConfig.GITLAB_CI["id"],
+                        deleted_at=None,
+                    ).select_related("authentication", "environment__app"),
+                    get_gitlab_host(credentials),
+                    info.context.user,
+                )
+
+            bound_connections = list(
+                credential.agent_connections.select_for_update(of=("self",)).filter(
+                    deleted_at__isnull=True,
+                )
+            )
+            if (
+                connection_config is None
+                and bound_connections
+                and credential_sets_endpoint(credential.provider)
+            ):
+                # A GitHub or GitLab credential may name any endpoint a sync
+                # accepts. Once an Agent Connection uses it, the endpoint has
+                # to be one a Connection can take its hosts from. The service
+                # of such a provider has the provider's own name.
+                try:
+                    connection_config = get_config_registry().validate_service_config(
+                        credential.provider,
+                        resolve_encrypted_connection_config(
+                            credential.provider, credentials
+                        ),
+                    )
+                except (CredentialResolutionError, ConfigRegistryError) as exc:
+                    raise GraphQLError(
+                        f"This credential is used by an Agent Connection. {exc}"
+                    ) from exc
+            # A Connection of a service whose hosts come from its credential
+            # (PostgreSQL, GitHub, GitLab) copies them, so it moves with the
+            # credential.
+            moved = [
+                connection
+                for connection in bound_connections
+                if connection_config is not None
+                and connection.config != connection_config
+            ]
+            if moved:
+                editor = OrganisationMember.objects.get(
+                    organisation=credential.organisation,
+                    user=info.context.user,
+                    deleted_at__isnull=True,
+                )
+
+            credential.name = name
+            credential.credentials = credentials
+            credential.save()
+
+            previous_configs = {}
+            ended_allows = {}
+            for connection in moved:
+                previous_configs[connection.id] = deepcopy(connection.config or {})
+                if (connection.config or {}).get("hosts") != connection_config.get(
+                    "hosts"
+                ):
+                    connection.host_rules_version = str(uuid4())
+                    connection.host_rules_approved_version = ""
+                    connection.host_rules_approved_by = None
+                    connection.host_rules_authored_by = editor
+                elif (
+                    connection_config.get("hosts")
+                    and connection.host_rules_authored_by_id is None
+                ):
+                    # The author's account is gone; the editor keeps the hosts.
+                    connection.host_rules_authored_by = editor
+                connection.config = connection_config
+                connection.updated_by = editor
+                try:
+                    connection.full_clean()
+                except ValidationError as exc:
+                    raise GraphQLError("; ".join(exc.messages)) from exc
+                connection.save()
+                ended_allows[connection.id] = end_allows_on_moved_hosts(
+                    connection, previous_configs[connection.id]
+                )
+
+            # Every Workflow that uses the credential fetches it again,
+            # whether or not its Connection moved.
+            workflow_ids = connection_workflow_ids(
+                item.id
+                for item in bound_connections
+                if item.state == AgentConnection.ACTIVE
+            )
+            # Event ingest locks a Workflow before its Connection.
+            transaction.on_commit(lambda: move_config_generation(workflow_ids))
+
+        if moved:
+            actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
+                info, organisation=credential.organisation
+            )
+            ip_address, user_agent = get_resolver_request_meta(info.context)
+            for connection in moved:
+                log_audit_event(
+                    organisation=credential.organisation,
+                    event_type=AuditEvent.UPDATE,
+                    resource_type=AuditEvent.AGENT_CONNECTION,
+                    resource_id=str(connection.id),
+                    actor_type=actor_type,
+                    actor_id=actor_id,
+                    actor_metadata=actor_metadata,
+                    resource_metadata={
+                        "service_type": connection.service_type,
+                        "credential_id": str(credential.id),
+                        **ended_allows[connection.id],
+                    },
+                    old_values={"config": previous_configs[connection.id]},
+                    new_values={"config": connection.config},
+                    description=(
+                        f"Moved Agent Connection '{connection.name}' with its "
+                        f"credential '{credential.name}'"
+                    ),
+                    ip_address=ip_address,
+                    user_agent=user_agent,
+                )
 
         return UpdateProviderCredentials(credential=credential)
 
@@ -626,19 +908,28 @@ class DeleteProviderCredentials(graphene.Mutation):
 
     @classmethod
     def mutate(cls, root, info, credential_id):
-        credential = ProviderCredentials.objects.get(id=credential_id)
+        with transaction.atomic():
+            try:
+                credential = ProviderCredentials.objects.select_for_update().get(
+                    id=credential_id, deleted_at=None
+                )
+            except ProviderCredentials.DoesNotExist as exc:
+                raise GraphQLError("Integration Credential not found") from exc
 
-        if not user_has_permission(
-            info.context.user,
-            "delete",
-            "IntegrationCredentials",
-            credential.organisation,
-        ):
-            raise GraphQLError(
-                "You don't have permission to delete Integration Credentials"
-            )
+            if not user_has_credential_permission(
+                info.context.user, "delete", credential
+            ):
+                raise GraphQLError(
+                    "You don't have permission to delete Integration Credentials"
+                )
+            require_credential_network_access(info, credential)
 
-        credential.delete()
+            if credential.agent_connections.filter(deleted_at=None).exists():
+                raise GraphQLError(
+                    "This credential is used by an Agent Connection and cannot be deleted"
+                )
+
+            credential.delete()
 
         return DeleteProviderCredentials(ok=True)
 
@@ -671,7 +962,7 @@ class CreateCloudflarePagesSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -741,7 +1032,7 @@ class CreateAWSSecretsManagerSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -833,7 +1124,7 @@ class CreateAWSParameterStoreSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -931,7 +1222,7 @@ class CreateGitHubActionsSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1062,7 +1353,7 @@ class CreateGitHubDependabotSync(graphene.Mutation):
                 raise GraphQLError("Repository name is required for repository syncs")
             sync_options = {"repo_name": repo_name, "owner": owner}
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1116,7 +1407,7 @@ class CreateVaultSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1183,7 +1474,7 @@ class CreateNomadSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1265,7 +1556,7 @@ class CreateGitLabCISync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1361,7 +1652,7 @@ class CreateRailwaySync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1449,7 +1740,7 @@ class CreateSupabaseSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1535,7 +1826,7 @@ class CreateCoolifySync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1627,7 +1918,7 @@ class CreateVercelSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1715,7 +2006,7 @@ class CreateNetlifySync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1822,7 +2113,7 @@ class CreateAzureKeyVaultSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -1933,7 +2224,7 @@ class CreateGCPSecretManagerSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2135,7 +2426,7 @@ class UpdateSyncAuthentication(graphene.Mutation):
         ):
             raise GraphQLError("You don't have permission to update Integrations")
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env_sync.environment.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2179,7 +2470,7 @@ class CreateCloudflareWorkersSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."
@@ -2259,7 +2550,7 @@ class CreateRenderSync(graphene.Mutation):
 
         env = Environment.objects.get(id=env_id)
 
-        authentication = ProviderCredentials.objects.get(id=credential_id)
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
         if authentication.organisation != env.app.organisation:
             raise GraphQLError(
                 "The credential provided does not belong to this organization."

@@ -31,6 +31,7 @@ from api.utils.access.permissions import (
 )
 from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql
 from api.utils.rest import get_resolver_request_meta
+from backend.graphene.mutations.webauth import create_token, session_for_pin
 from backend.graphene.types import ServiceAccountTokenType, ServiceAccountType
 from datetime import datetime, timezone as dt_timezone
 from django.conf import settings
@@ -532,6 +533,37 @@ class DeleteServiceAccountMutation(graphene.Mutation):
         return DeleteServiceAccountMutation(ok=True)
 
 
+def _audit_sa_token_created(info, service_account, token):
+    organisation = service_account.organisation
+    actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(
+        info, organisation=organisation
+    )
+    ip_address, user_agent = get_resolver_request_meta(info.context)
+    log_audit_event(
+        organisation=organisation,
+        event_type="C",
+        resource_type="sa_token",
+        resource_id=token.id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        actor_metadata=actor_metadata,
+        resource_metadata={
+            "name": token.name,
+            "service_account": service_account.name,
+            "service_account_id": str(service_account.id),
+            "device_id": str(token.device_id) if token.device_id else None,
+            "offline_access": token.offline_access,
+        },
+        new_values={
+            "name": token.name,
+            "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+        },
+        description=f"Created service account token '{token.name}' for '{service_account.name}'",
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
 class CreateServiceAccountTokenMutation(graphene.Mutation):
     class Arguments:
         service_account_id = graphene.ID()
@@ -541,6 +573,13 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         wrapped_key_share = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
         signature = graphene.String(required=True)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_link_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     token = graphene.Field(ServiceAccountTokenType)
 
@@ -556,6 +595,9 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         wrapped_key_share,
         expiry,
         signature,
+        pin_session_id=None,
+        pin_link_key=None,
+        offline_access=None,
     ):
         user = info.context.user
         service_account = ServiceAccount.objects.get(
@@ -582,12 +624,19 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
         ):
             raise GraphQLError("Invalid service account token material")
 
+        # Raises when a pin was asked for and cannot be made: no token then.
+        pin_session = session_for_pin(pin_session_id, pin_link_key)
+
         if expiry is not None:
             expires_at = datetime.fromtimestamp(expiry / 1000, tz=dt_timezone.utc)
         else:
             expires_at = None
 
-        token = ServiceAccountToken.objects.create(
+        token = create_token(
+            ServiceAccountToken,
+            pin_session,
+            service_account.organisation,
+            org_member,
             service_account=service_account,
             name=name,
             identity_key=identity_key,
@@ -595,27 +644,10 @@ class CreateServiceAccountTokenMutation(graphene.Mutation):
             wrapped_key_share=wrapped_key_share,
             created_by=org_member,
             expires_at=expires_at,
+            offline_access=offline_access is not False,
         )
 
-        actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=service_account.organisation)
-        ip_address, user_agent = get_resolver_request_meta(info.context)
-        log_audit_event(
-            organisation=service_account.organisation,
-            event_type="C",
-            resource_type="sa_token",
-            resource_id=token.id,
-            actor_type=actor_type,
-            actor_id=actor_id,
-            actor_metadata=actor_metadata,
-            resource_metadata={"name": name, "service_account": service_account.name, "service_account_id": str(service_account.id)},
-            new_values={
-                "name": name,
-                "expires_at": token.expires_at.isoformat() if token.expires_at else None,
-            },
-            description=f"Created service account token '{name}' for '{service_account.name}'",
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
+        _audit_sa_token_created(info, service_account, token)
 
         return CreateServiceAccountTokenMutation(token=token)
 
@@ -677,12 +709,29 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         service_account_id = graphene.ID(required=True)
         name = graphene.String(required=True)
         expiry = graphene.BigInt(required=False)
+        # Give both to pin the token to the device behind a pending CLI login
+        # request, or neither.
+        pin_session_id = graphene.ID(required=False)
+        pin_link_key = graphene.String(required=False)
+        # False keeps the CLI from storing this token's key share on disk, so
+        # PHASE_OFFLINE does not work with it. Left out, offline use stays on.
+        offline_access = graphene.Boolean(required=False)
 
     token_string = graphene.String()
     token = graphene.Field(ServiceAccountTokenType)
 
     @classmethod
-    def mutate(cls, root, info, service_account_id, name, expiry=None):
+    def mutate(
+        cls,
+        root,
+        info,
+        service_account_id,
+        name,
+        expiry=None,
+        pin_session_id=None,
+        pin_link_key=None,
+        offline_access=None,
+    ):
         from api.utils.crypto import (
             split_secret_hex,
             wrap_share_hex,
@@ -715,6 +764,9 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
             raise GraphQLError(str(e))
         kx_pub, kx_priv = ed25519_to_kx(keyring["publicKey"], keyring["privateKey"])
 
+        # Raises when a pin was asked for and cannot be made: no token then.
+        pin_session = session_for_pin(pin_session_id, pin_link_key)
+
         # Generate token material
         wrap_key = random_hex(32)
         token_value = random_hex(32)
@@ -726,7 +778,11 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
         else:
             expires_at = None
 
-        token = ServiceAccountToken.objects.create(
+        token = create_token(
+            ServiceAccountToken,
+            pin_session,
+            service_account.organisation,
+            org_member,
             service_account=service_account,
             name=name,
             identity_key=kx_pub,
@@ -734,9 +790,12 @@ class CreateServerSideServiceAccountTokenMutation(graphene.Mutation):
             wrapped_key_share=wrapped_share_b,
             created_by=org_member,
             expires_at=expires_at,
+            offline_access=offline_access is not False,
         )
 
         full_token = f"pss_service:v2:{token_value}:{kx_pub}:{share_a}:{wrap_key}"
+
+        _audit_sa_token_created(info, service_account, token)
 
         return CreateServerSideServiceAccountTokenMutation(
             token_string=full_token,

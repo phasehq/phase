@@ -1,15 +1,12 @@
 from api.utils.access.permissions import user_is_org_member
 from api.models import (
     ActivatedPhaseLicense,
+    Agent,
     App,
     Organisation,
-    OrganisationMember,
-    OrganisationMemberInvite,
-    ServiceAccount,
 )
 from django.conf import settings
-from backend.quotas import PLAN_CONFIG
-from django.utils import timezone
+from backend.quotas import PLAN_CONFIG, get_org_seats_used
 
 CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
@@ -19,33 +16,10 @@ def resolve_organisation_plan(self, info, organisation_id):
 
         organisation = Organisation.objects.get(id=organisation_id)
 
-        plan = PLAN_CONFIG[organisation.plan]
+        # Copy: the counts below are per organisation, and PLAN_CONFIG is shared.
+        plan = dict(PLAN_CONFIG[organisation.plan])
 
-        plan["seats_used"] = {
-            "users": (
-                OrganisationMember.objects.filter(
-                    organisation=organisation, deleted_at=None
-                ).count()
-                + OrganisationMemberInvite.objects.filter(
-                    organisation=organisation,
-                    valid=True,
-                    expires_at__gte=timezone.now(),
-                ).count()
-            ),
-            "service_accounts": ServiceAccount.objects.filter(
-                organisation=organisation, deleted_at=None
-            ).count(),
-        }
-
-        if (
-            organisation.pricing_version == Organisation.PRICING_V2
-            and organisation.plan != Organisation.FREE_PLAN
-        ):
-            plan["seats_used"]["total"] = plan["seats_used"]["users"]
-        else:
-            plan["seats_used"]["total"] = (
-                plan["seats_used"]["users"] + plan["seats_used"]["service_accounts"]
-            )
+        plan["seats_used"] = get_org_seats_used(organisation)
 
         if not CLOUD_HOSTED and organisation.plan == Organisation.FREE_PLAN:
             seat_limit = None
@@ -58,6 +32,10 @@ def resolve_organisation_plan(self, info, organisation_id):
         plan["seat_limit"] = seat_limit
 
         plan["app_count"] = App.objects.filter(
+            organisation=organisation, deleted_at=None
+        ).count()
+
+        plan["agent_count"] = Agent.objects.filter(
             organisation=organisation, deleted_at=None
         ).count()
 

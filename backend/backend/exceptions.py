@@ -59,6 +59,11 @@ def custom_exception_handler(exc, context):
     if response is not None:
         if "detail" in response.data:
             response.data["error"] = response.data.pop("detail")
+        # DRF has already set the authenticator's own challenge; a refused
+        # device proof replaces it so clients can tell the two 401s apart.
+        proof_challenge = getattr(exc, "proof_challenge", None)
+        if proof_challenge:
+            response["WWW-Authenticate"] = proof_challenge
         return response
 
     # No DRF mapping → unhandled. Log the stack and return JSON 500

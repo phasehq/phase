@@ -15,9 +15,11 @@ const OnboardingNavbar = () => {
   usePageTitle(generatePageTitle({ route, routeParam }))
 
   return (
-    // z-10: above page content, below dialogs (same z, portaled later in DOM)
+    // z-10: above page content, below dialogs (same z, portaled later in DOM).
+    // left-0: a page that pads its sides would otherwise push the bar, and its last item, past
+    // the right edge.
     <header
-      className="fixed z-10 w-full bg-neutral-100/90 backdrop-blur-md dark:bg-neutral-900/90 md:bg-transparent md:backdrop-blur-none md:dark:bg-transparent"
+      className="fixed left-0 z-10 w-full bg-neutral-100/90 backdrop-blur-md dark:bg-neutral-900/90 md:bg-transparent md:backdrop-blur-none md:dark:bg-transparent"
       data-testid="navbar"
     >
       <nav className="mx-auto flex w-full items-center justify-between p-4">

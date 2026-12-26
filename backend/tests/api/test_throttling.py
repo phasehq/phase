@@ -170,3 +170,111 @@ class TestPlanBasedRateThrottle:
         allowed = self.throttle.allow_request(request, None)
 
         assert allowed is True
+
+
+class TestAgentTokenRateThrottles:
+    @pytest.fixture(autouse=True)
+    def setup_test_env(self, settings):
+        settings.CACHES = {
+            "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+        }
+        from django.core.cache import caches, cache
+
+        try:
+            del caches["default"]
+        except (AttributeError, KeyError):
+            pass
+        cache.clear()
+        self.factory = APIRequestFactory()
+
+    def _request(self, **auth):
+        request = self.factory.get("/")
+        request.user = Mock(is_authenticated=True)
+        request.auth = auth
+        return request
+
+    def _throttle(self, cls, rate):
+        from django.core.cache import cache
+
+        throttle = cls()
+        throttle.cache = cache
+        throttle.rate = rate
+        throttle.num_requests, throttle.duration = throttle.parse_rate(rate)
+        return throttle
+
+    def test_each_token_has_its_own_allowance(self):
+        from api.throttling import AgentRuntimeRateThrottle
+
+        agent = Mock(pk="agent-1")
+        first = self._request(agent=agent, agent_token=Mock(pk="token-1"))
+        second = self._request(agent=agent, agent_token=Mock(pk="token-2"))
+        throttle = self._throttle(AgentRuntimeRateThrottle, "2/min")
+        assert throttle.allow_request(first, None)
+        assert throttle.allow_request(first, None)
+        assert not throttle.allow_request(first, None)
+        assert throttle.allow_request(second, None)
+        assert "agent_token_token-1" in throttle.get_cache_key(first, None)
+        personal = self._request(org_member=Mock(pk=7), user_token=Mock(pk="pat-1"))
+        assert "user_token_pat-1" in throttle.get_cache_key(personal, None)
+
+    def test_a_limit_reached_is_logged_once_a_window(self):
+        from api.throttling import AgentRequestsRateThrottle
+
+        request = self._request(agent_token=Mock(pk="token-1"))
+        throttle = self._throttle(AgentRequestsRateThrottle, "1/min")
+        with patch("api.throttling.logger") as logger:
+            assert throttle.allow_request(request, None)
+            for _ in range(3):
+                assert not throttle.allow_request(request, None)
+        assert logger.warning.call_count == 1
+        assert "agent_requests" in logger.warning.call_args.args
+
+    def test_agent_routes_use_their_own_limits(self):
+        from api.throttling import (
+            AgentRequestsRateThrottle,
+            AgentRuntimeRateThrottle,
+        )
+        from api.views.agents.app_secrets import AgentAppAccessView
+        from api.views.agents.events import AgentRuntimeEventsView
+        from api.views.agents.management import AgentRegistryView
+        from api.views.agents.views import (
+            AgentIdentityView,
+            AgentRequestCancelView,
+            AgentRequestCollectionView,
+            AgentRequestDetailView,
+            AgentRuntimeCapabilitiesView,
+            AgentRuntimeConfigView,
+            AgentRuntimeContextView,
+        )
+
+        for view in (
+            AgentIdentityView,
+            AgentRegistryView,
+            AgentRuntimeConfigView,
+            AgentRuntimeContextView,
+            AgentRuntimeCapabilitiesView,
+            AgentRuntimeEventsView,
+        ):
+            assert view.throttle_classes == [AgentRuntimeRateThrottle], view
+        for view in (
+            AgentRequestCollectionView,
+            AgentRequestDetailView,
+            AgentRequestCancelView,
+        ):
+            assert view.throttle_classes == [AgentRequestsRateThrottle], view
+        assert AgentAppAccessView.throttle_classes == [PlanBasedRateThrottle]
+
+    def test_a_login_request_limit_reached_is_logged_once(self, settings):
+        from api.utils import webauth
+
+        settings.WEBAUTH_MAX_OPENS_PER_MINUTE = 2
+        with patch("api.utils.webauth.logger") as logger:
+            for _ in range(2):
+                webauth.limit("open", "203.0.113.9", 2)
+                webauth.limit_instance_opens()
+            for _ in range(3):
+                with pytest.raises(webauth.RateLimited):
+                    webauth.limit("open", "203.0.113.9", 2)
+                with pytest.raises(webauth.RateLimited):
+                    webauth.limit_instance_opens()
+        assert logger.warning.call_count == 2

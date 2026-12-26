@@ -102,9 +102,9 @@ export default function Settings() {
               {userCanManageBilling && (
                 <Tab.Panel>
                   <div className="space-y-4 sm:space-y-6 lg:space-y-8 py-4">
-                    <div className="space-y-1">
-                      <h2 className="text-base sm:text-lg font-semibold">Organisation</h2>
-                      <p className="text-neutral-500">Organisation info and settings</p>
+                    <div className="space-y-0.5">
+                      <h2 className="text-base font-semibold">Organisation</h2>
+                      <p className="text-sm text-neutral-500">Organisation info and settings</p>
                     </div>
                     <PlanInfo />
                     <OrganisationDangerZone />
