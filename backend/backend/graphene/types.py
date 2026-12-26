@@ -85,6 +85,8 @@ class OrganisationPlanType(ObjectType):
     seats_used = graphene.Field(SeatsUsed)
     app_count = graphene.Int()
     agent_count = graphene.Int()
+    # Whether the viewer ever created an Agent here, deleted ones included.
+    viewer_has_created_agent = graphene.Boolean()
 
 
 class RoleType(DjangoObjectType):

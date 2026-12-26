@@ -351,16 +351,32 @@ function NoAgentSeat({ seatLimit }: { seatLimit?: number | null }) {
   )
 }
 
-/** What a new Agent costs: a seat on Pro and Enterprise, billed or counted against the license. */
-function agentSeatNote(plan?: {
-  maxAgents?: number | null
-  seatLimit?: number | null
-  seatsUsed?: { total?: number | null } | null
-}) {
+/**
+ * What a new Agent costs: a seat on Pro and Enterprise, billed or counted against the license.
+ * Spelled out for a member's first Agent.
+ */
+function agentSeatNote(
+  plan:
+    | {
+        maxAgents?: number | null
+        seatLimit?: number | null
+        seatsUsed?: { total?: number | null } | null
+      }
+    | null
+    | undefined,
+  firstAgent: boolean
+) {
   if (!plan || typeof plan.maxAgents === 'number') return null
-  if (typeof plan.seatLimit === 'number')
-    return `Each Agent takes a seat, like a member: ${plan.seatsUsed?.total ?? 0} of ${plan.seatLimit} seats are in use.`
-  if (isCloudHosted()) return 'Each Agent takes a seat, billed like a member.'
+  if (typeof plan.seatLimit === 'number') {
+    const inUse = `${plan.seatsUsed?.total ?? 0} of ${plan.seatLimit} seats are in use.`
+    return firstAgent
+      ? `Note: Agents use license seats, like members. Creating this Agent uses one. ${inUse}`
+      : `Each Agent takes a seat, like a member: ${inUse}`
+  }
+  if (isCloudHosted())
+    return firstAgent
+      ? 'Note: Agents are billed like members. Creating this Agent adds a seat to your subscription.'
+      : 'Each Agent takes a seat, billed like a member.'
   return null
 }
 
@@ -403,7 +419,8 @@ export function CreateAgentDialog({
   })
   const quotaReached = agentQuotaReached(planData?.organisationPlan)
   const atAgentLimit = quotaReached !== null
-  const seatNote = agentSeatNote(planData?.organisationPlan)
+  const firstAgent = planData?.organisationPlan?.viewerHasCreatedAgent === false
+  const seatNote = agentSeatNote(planData?.organisationPlan, firstAgent)
   const dialogRef = useRef<DialogHandle>(null)
   const [name, setName] = useState(generateAgentName)
   const [harnessType, setHarnessType] = useState(initialHarness)
@@ -550,7 +567,14 @@ export function CreateAgentDialog({
               <FieldLabel required>Harness</FieldLabel>
               <AgentHarnessPicker value={harnessType} onChange={setHarnessType} />
             </div>
-            {seatNote && <p className="text-xs text-neutral-500">{seatNote}</p>}
+            {seatNote &&
+              (firstAgent ? (
+                <Alert variant="info" icon size="sm">
+                  {seatNote}
+                </Alert>
+              ) : (
+                <p className="text-xs text-neutral-500">{seatNote}</p>
+              ))}
             <div className="flex justify-end pt-2">
               <Button
                 type="submit"

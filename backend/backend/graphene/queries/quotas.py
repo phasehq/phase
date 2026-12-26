@@ -39,4 +39,8 @@ def resolve_organisation_plan(self, info, organisation_id):
             organisation=organisation, deleted_at=None
         ).count()
 
+        plan["viewer_has_created_agent"] = Agent.objects.filter(
+            organisation=organisation, created_by__user=info.context.user
+        ).exists()
+
         return plan

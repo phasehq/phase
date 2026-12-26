@@ -444,6 +444,42 @@ describe('CreateAgentDialog', () => {
     cloud.mockRestore()
   })
 
+  test("spells out what a member's first Agent costs", async () => {
+    const cloud = jest.spyOn(appConfig, 'isCloudHosted')
+    const billed =
+      'Note: Agents are billed like members. Creating this Agent adds a seat to your subscription.'
+    const licensed =
+      'Note: Agents use license seats, like members. Creating this Agent uses one. 4 of 10 seats are in use.'
+    const pro = { maxAgents: null, seatLimit: null, seatsUsed: { total: 4 } }
+    const license = { maxAgents: null, seatLimit: 10, seatsUsed: { total: 4 } }
+    const free = { maxAgents: 3, agentCount: 0 }
+    for (const [plan, viewerHasCreatedAgent, onCloud, note] of [
+      [pro, false, true, billed],
+      [pro, true, true, null],
+      [license, false, false, licensed],
+      [license, true, false, null],
+      [free, false, true, null],
+    ] as const) {
+      cloud.mockReturnValue(onCloud)
+      ;(useQuery as jest.Mock).mockReturnValue({
+        data: { organisationPlan: { ...plan, viewerHasCreatedAgent } },
+        loading: false,
+      })
+      await act(async () => {
+        root.render(
+          <CreateAgentDialog
+            key={`${plan.maxAgents}-${onCloud}-${viewerHasCreatedAgent}`}
+            organisationId="org-1"
+          />
+        )
+      })
+      const form = container.querySelector('form')!
+      if (note) expect(form.textContent).toContain(note)
+      else expect(form.textContent).not.toContain('Note:')
+    }
+    cloud.mockRestore()
+  })
+
   test('keeps the setup steps on screen when the new Agent used the last slot', async () => {
     ;(useQuery as jest.Mock).mockReturnValue({
       data: { organisationPlan: { maxAgents: 3, agentCount: 2 } },

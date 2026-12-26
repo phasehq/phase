@@ -15,5 +15,6 @@ query GetOrganisationPlan($organisationId: ID!) {
     seatLimit
     appCount
     agentCount
+    viewerHasCreatedAgent
   }
 }
