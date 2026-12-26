@@ -6,7 +6,7 @@ Stripe at the member price. On Free they take no seat: Free has its own limit of
 """
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 from uuid import uuid4
 
 import pytest
@@ -32,7 +32,7 @@ from ee.billing.utils import get_org_billable_seats, plan_for
 
 from .agent_keys import new_agent_variables, server_held_keys
 
-UPDATE_SEATS = "ee.billing.stripe.update_stripe_subscription_seats"
+SEAT_SYNC = "ee.billing.seats._enqueue_seat_sync"
 
 
 def _organisation(plan=Organisation.PRO_PLAN, name=None, **fields):
@@ -277,15 +277,13 @@ def test_the_plan_query_reports_agent_seats():
 
 @pytest.mark.django_db(transaction=True)
 @override_settings(APP_HOST="cloud")
-def test_adding_and_removing_an_agent_updates_the_stripe_seats():
+def test_adding_and_removing_an_agent_schedules_a_seat_sync():
     organisation = _organisation(stripe_subscription_id="sub_123")
     owner = _member(organisation)
 
-    with patch(UPDATE_SEATS) as update_seats:
+    with patch(SEAT_SYNC) as seat_sync:
         agent = _agent(organisation, owner)
-        assert update_seats.call_count == 1
-        # Billed for the Agent it just saved
-        assert get_org_billable_seats(update_seats.call_args.args[0]) == 2
+        seat_sync.assert_called_once_with(str(organisation.id))
 
         result = _execute(
             """
@@ -295,44 +293,39 @@ def test_adding_and_removing_an_agent_updates_the_stripe_seats():
             {"agentId": str(agent.id)},
         )
         assert result.errors is None, result.errors
-        assert update_seats.call_count == 2
-        assert get_org_billable_seats(update_seats.call_args.args[0]) == 1
+        assert seat_sync.call_args_list == [call(str(organisation.id))] * 2
 
 
 @pytest.mark.django_db(transaction=True)
 @override_settings(APP_HOST="cloud")
-def test_stripe_is_only_told_once_the_agent_is_saved():
+def test_the_seat_sync_is_only_scheduled_once_the_agent_is_saved():
     organisation = _organisation(stripe_subscription_id="sub_123")
     owner = _member(organisation)
 
-    with patch(UPDATE_SEATS) as update_seats:
+    with patch(SEAT_SYNC) as seat_sync:
         with pytest.raises(RuntimeError):
             with transaction.atomic():
                 _agent(organisation, owner)
-                assert update_seats.call_count == 0
+                assert seat_sync.call_count == 0
                 raise RuntimeError("rolled back")
 
-    assert update_seats.call_count == 0
+    assert seat_sync.call_count == 0
     assert not Agent.objects.filter(organisation=organisation).exists()
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "app_host, plan, subscription",
-    [
-        ("cloud", Organisation.FREE_PLAN, "sub_123"),
-        ("self", Organisation.PRO_PLAN, "sub_123"),
-        ("cloud", Organisation.PRO_PLAN, None),
-    ],
+    "app_host, plan",
+    [("cloud", Organisation.FREE_PLAN), ("self", Organisation.PRO_PLAN)],
 )
-def test_stripe_is_not_called_where_nothing_is_billed(app_host, plan, subscription):
-    organisation = _organisation(plan=plan, stripe_subscription_id=subscription)
+def test_no_seat_sync_where_agents_are_not_billed(app_host, plan):
+    organisation = _organisation(plan=plan, stripe_subscription_id="sub_123")
     owner = _member(organisation)
 
-    with override_settings(APP_HOST=app_host), patch(UPDATE_SEATS) as update_seats:
+    with override_settings(APP_HOST=app_host), patch(SEAT_SYNC) as seat_sync:
         _agent(organisation, owner)
 
-    assert update_seats.call_count == 0
+    assert seat_sync.call_count == 0
 
 
 @pytest.mark.django_db(transaction=True)

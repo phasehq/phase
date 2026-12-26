@@ -17,12 +17,12 @@ def _info(user):
     return info
 
 
-@patch("backend.graphene.mutations.organisation.settings")
+@patch("backend.graphene.mutations.organisation.schedule_seat_sync")
 @patch("ee.authentication.scim.utils.deactivate_scim_user")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 def test_non_scim_member_soft_deletes_om(
-    _mock_perm, MockOM, mock_deactivate, mock_settings
+    _mock_perm, MockOM, mock_deactivate, mock_seats
 ):
     """Non-SCIM members keep the existing soft-delete behavior."""
     from backend.graphene.mutations.organisation import DeleteOrganisationMemberMutation
@@ -32,22 +32,21 @@ def test_non_scim_member_soft_deletes_om(
     target.scimuser_set.all.return_value = []
     MockOM.objects.get.return_value = target
 
-    mock_settings.APP_HOST = "self"
-
     DeleteOrganisationMemberMutation.mutate(
         None, _info(MagicMock()), member_id="m1"
     )
 
+    mock_seats.assert_called_once_with(target.organisation)
     target.delete.assert_called_once()
     mock_deactivate.assert_not_called()
 
 
-@patch("backend.graphene.mutations.organisation.settings")
+@patch("backend.graphene.mutations.organisation.schedule_seat_sync")
 @patch("ee.authentication.scim.utils.deactivate_scim_user")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 def test_scim_member_routes_through_deactivate_and_hard_deletes_scim_user(
-    _mock_perm, MockOM, mock_deactivate, mock_settings
+    _mock_perm, MockOM, mock_deactivate, mock_seats
 ):
     """SCIM-linked OMs go through deactivate_scim_user (crypto wipe,
     team-key revoke, OM soft-delete) and then the SCIMUser is hard-deleted
@@ -60,12 +59,11 @@ def test_scim_member_routes_through_deactivate_and_hard_deletes_scim_user(
     target.scimuser_set.all.return_value = [scim_user]
     MockOM.objects.get.return_value = target
 
-    mock_settings.APP_HOST = "self"
-
     DeleteOrganisationMemberMutation.mutate(
         None, _info(MagicMock()), member_id="m1"
     )
 
+    mock_seats.assert_called_once_with(target.organisation)
     mock_deactivate.assert_called_once_with(scim_user)
     scim_user.delete.assert_called_once()
     # Don't double-soft-delete the OM — deactivate_scim_user already does.

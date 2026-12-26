@@ -57,14 +57,16 @@ def update_stripe_subscription_seats(organisation):
             raise ValueError("No items found in the subscription.")
 
         # Assume we're updating the first item in the subscription
-        item_id = subscription["items"]["data"][0]["id"]
+        item = subscription["items"]["data"][0]
+        if item["quantity"] == new_seat_count:
+            return subscription
 
         # Modify the subscription with the new seat count
         updated_subscription = stripe.Subscription.modify(
             organisation.stripe_subscription_id,
             items=[
                 {
-                    "id": item_id,
+                    "id": item["id"],
                     "quantity": new_seat_count,
                 }
             ],

@@ -33,6 +33,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 from backend.quotas import can_add_account
+from ee.billing.seats import schedule_seat_sync
 import graphene
 from django.db import transaction
 from graphql import GraphQLError
@@ -575,10 +576,7 @@ class CreateOrganisationMemberMutation(graphene.Mutation):
             invite.valid = False
             invite.save()
 
-            if settings.APP_HOST == "cloud":
-                from ee.billing.stripe import update_stripe_subscription_seats
-
-                update_stripe_subscription_seats(org)
+            schedule_seat_sync(org)
 
             try:
                 send_user_joined_email(invite, org_member)
@@ -702,10 +700,7 @@ class DeleteOrganisationMemberMutation(graphene.Mutation):
         else:
             org_member.delete()
 
-        if settings.APP_HOST == "cloud":
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(member_org)
+        schedule_seat_sync(member_org)
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=member_org)
         ip_address, user_agent = get_resolver_request_meta(info.context)

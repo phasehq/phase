@@ -3,7 +3,6 @@
 from datetime import timedelta
 import re
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -39,6 +38,7 @@ from api.utils.crypto import (
 from api.utils.webauth import device_for_session
 from api.utils.service_accounts import unwrap_server_managed_sa_keyring
 from backend.quotas import PLAN_CONFIG, can_add_agent, can_add_agent_workflow
+from ee.billing.seats import schedule_seat_sync
 
 
 class InvalidAgentKeyring(ValueError):
@@ -62,20 +62,13 @@ def agent_limit_message(organisation):
 
 
 def update_agent_seats(organisation):
-    """Bill an Agent added or removed, as a member is, once the change is saved.
+    """Bill an Agent added or removed, as a member is.
 
     On Free, Agents take no seat, so nothing is billed.
     """
 
-    if (
-        settings.APP_HOST != "cloud"
-        or organisation.plan == Organisation.FREE_PLAN
-        or not organisation.stripe_subscription_id
-    ):
-        return
-    from ee.billing.stripe import update_stripe_subscription_seats
-
-    transaction.on_commit(lambda: update_stripe_subscription_seats(organisation))
+    if organisation.plan != Organisation.FREE_PLAN:
+        schedule_seat_sync(organisation)
 
 
 class AgentTokenNotAllowed(ValueError):

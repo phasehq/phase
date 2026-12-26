@@ -1031,13 +1031,13 @@ class TestPublicMemberDetailViewDelete:
     @patch("api.views.members.log_audit_event")
     @patch("api.views.members.get_actor_info", return_value=("user", "uid", {}))
     @patch("api.views.members.get_resolver_request_meta", return_value=("127.0.0.1", "pytest"))
-    @patch("api.views.members.CLOUD_HOSTED", False)
+    @patch("api.views.members.schedule_seat_sync")
     @patch("api.views.members.OrganisationMember")
     @patch("api.views.members.user_has_permission", return_value=True)
     @patch("api.views.members.PlanBasedRateThrottle.allow_request", return_value=True)
     @patch("api.views.members.IsIPAllowed.has_permission", return_value=True)
     def test_delete_success_soft_deletes_member(
-        self, _ip, _throttle, _perm, mock_member_model, _meta, _actor, _audit
+        self, _ip, _throttle, _perm, mock_member_model, seat_sync, _meta, _actor, _audit
     ):
         target = _make_org_member(org=self.org, role_name="Developer", email="target@example.com")
         mock_member_model.objects.select_related.return_value.get.return_value = target
@@ -1051,6 +1051,7 @@ class TestPublicMemberDetailViewDelete:
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
         target.delete.assert_called_once()
+        seat_sync.assert_called_once_with(self.org)
 
     @patch("api.views.members.OrganisationMember")
     @patch("api.views.members.user_has_permission", return_value=True)
