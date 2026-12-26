@@ -10,7 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from django.middleware.csrf import get_token
 from api.utils.syncing.auth import store_oauth_token
-from api.utils.access.permissions import user_has_permission
+from api.utils.access.permissions import user_can_create_credential
 from api.utils import human_check
 
 from backend.graphene.middleware import org_refuses_session
@@ -170,9 +170,11 @@ def github_integration_authorize(request):
     except (Organisation.DoesNotExist, ValidationError, ValueError):
         return redirect(f"{FRONTEND_URL}{return_url}?error=org_not_found")
 
-    if not user_has_permission(
-        request.user, "create", "IntegrationCredentials", org
-    ):
+    # Started from an Agent Connection, the credential is saved for Connections.
+    purpose = (
+        "connection" if _github_param(request, "purpose") == "connection" else "integration"
+    )
+    if not user_can_create_credential(request.user, org, purpose):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
 
     if org_refuses_session(request, org.id):
@@ -204,6 +206,7 @@ def github_integration_authorize(request):
     request.session["gh_int_is_enterprise"] = is_enterprise
     request.session["gh_int_name"] = name
     request.session["gh_int_return_url"] = return_url
+    request.session["gh_int_purpose"] = purpose
     request.session.save()
 
     params = {
@@ -232,6 +235,7 @@ def github_integration_callback(request):
     is_enterprise = request.session.get("gh_int_is_enterprise", False)
     name = request.session.get("gh_int_name")
     return_url = _safe_return_url(request.session.get("gh_int_return_url", "/"))
+    purpose = request.session.get("gh_int_purpose", "integration")
     for key in (
         "gh_int_state",
         "gh_int_org_id",
@@ -240,6 +244,7 @@ def github_integration_callback(request):
         "gh_int_is_enterprise",
         "gh_int_name",
         "gh_int_return_url",
+        "gh_int_purpose",
     ):
         request.session.pop(key, None)
 
@@ -254,9 +259,7 @@ def github_integration_callback(request):
     except (Organisation.DoesNotExist, ValidationError, ValueError):
         return redirect(f"{FRONTEND_URL}{return_url}?error=org_not_found")
 
-    if not user_has_permission(
-        request.user, "create", "IntegrationCredentials", org
-    ):
+    if not user_can_create_credential(request.user, org, purpose):
         return redirect(f"{FRONTEND_URL}{return_url}?error=permission_denied")
 
     if org_refuses_session(request, org.id):
@@ -304,7 +307,9 @@ def github_integration_callback(request):
     if not access_token:
         return redirect(f"{FRONTEND_URL}{return_url}?error=token_exchange_failed")
 
-    store_oauth_token("github", name, access_token, host_url, api_url, str(org.id))
+    store_oauth_token(
+        "github", name, access_token, host_url, api_url, str(org.id), purpose=purpose
+    )
 
     # Redirect back to Next.js app
     return redirect(f"{FRONTEND_URL}{return_url}")

@@ -34,8 +34,8 @@ import {
   SiVisa,
 } from 'react-icons/si'
 import { toast } from 'react-toastify'
+import { MdError, MdVerified } from 'react-icons/md'
 import clsx from 'clsx'
-import { Alert } from '@/components/common/Alert'
 import { userHasPermission } from '@/utils/access/permissions'
 import { loadStripe, StripeElementsOptions } from '@stripe/stripe-js'
 import { Elements } from '@stripe/react-stripe-js'
@@ -384,9 +384,9 @@ const CancelSubscriptionDialog = ({ subscriptionId }: { subscriptionId: string }
       <div>
         <div className="py-4">
           <p className="text-neutral-500">
-            Are you sure you want to cancel your Phase {planName} subscription? You will lose
-            access to all current and future Phase {planName} features at the end of the current
-            billing cycle.
+            Are you sure you want to cancel your Phase {planName} subscription? You will lose access
+            to all current and future Phase {planName} features at the end of the current billing
+            cycle.
           </p>
         </div>
         <div className="flex items-center justify-end">
@@ -431,144 +431,120 @@ export const StripeBillingInfo = () => {
       ? subscriptionData?.paymentMethods[0]
       : subscriptionData?.paymentMethods!.find((paymentMethod) => paymentMethod?.isDefault)
 
-  const topBorderColor = () => {
-    const classMap: Record<string, string> = {
-      free: 'border-t-neutral-500', // For free plan
-      pro_active: 'border-t-emerald-500', // For active pro plan
-      enterprise_active: 'border-t-emerald-500', // For active pro plan
-      cancelled: 'border-t-amber-500', // For cancelled pro plan
-    }
+  const cancelled = !!subscriptionData?.cancelAtPeriodEnd
+  const isPaid = activeOrganisation?.plan !== ApiOrganisationPlanChoices.Fr
 
-    if (billingIssue) return 'border-t-red-500'
+  // The status's colour: a paid plan in good standing, cancelled, or with a payment problem
+  const statusTone = billingIssue
+    ? { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' }
+    : cancelled
+      ? { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' }
+      : isPaid
+        ? { dot: 'bg-emerald-500', text: 'text-neutral-500' }
+        : { dot: 'bg-neutral-500', text: 'text-neutral-500' }
 
-    if (activeOrganisation?.plan === ApiOrganisationPlanChoices.Fr) {
-      return classMap.free
-    } else if (activeOrganisation?.plan === ApiOrganisationPlanChoices.Pr) {
-      if (subscriptionData?.cancelAtPeriodEnd) {
-        return classMap.cancelled
-      } else {
-        return classMap.pro_active
-      }
-    } else if (activeOrganisation?.plan === ApiOrganisationPlanChoices.En) {
-      if (subscriptionData?.cancelAtPeriodEnd) {
-        return classMap.cancelled
-      } else {
-        return classMap.enterprise_active
-      }
-    }
-    return '' // Default case if no condition matches
-  }
-
-  if (loading || !subscriptionData)
-    return (
-      <div className="flex items-center justify-center p-40 mx-auto">
-        <Spinner size="md" />
-      </div>
-    )
+  const statusLabel = billingIssue
+    ? BILLING_ISSUE_MESSAGES[billingIssue.status].title
+    : cancelled
+      ? 'Cancelled'
+      : (subscriptionData?.status ?? '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
 
   if (!userCanReadBilling) return <></>
 
-  return (
-    <div className="space-y-6">
-      <div className="font-semibold text-xl">Current Subscription</div>
-      <div
-        className={clsx(
-          'p-4 rounded-lg border-b border-x border-t-8 border-neutral-500/40  bg-zinc-100 dark:bg-zinc-800 flex items-center justify-between gap-4',
-          topBorderColor()
-        )}
-      >
-        <div className="flex flex-col gap-4">
-          <div className="font-medium">
-            {subscriptionData.planName}{' '}
-            {activeOrganisation?.plan !== ApiOrganisationPlanChoices.Fr && (
-              <span className="capitalize">
-                (
-                {subscriptionData.cancelAtPeriodEnd
-                  ? 'Cancelled'
-                  : subscriptionData.status?.replace(/_/g, ' ')}
-                )
-              </span>
+  if (loading || !subscriptionData)
+    return (
+      <div className="flex items-center justify-center py-3">
+        <Spinner size="sm" />
+      </div>
+    )
+
+  const details = (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex items-center gap-2.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+        {subscriptionData.planName}
+        {isPaid && statusLabel && (
+          <span
+            className={clsx(
+              'flex items-center gap-1.5 text-xs font-normal whitespace-nowrap',
+              statusTone.text
             )}
+          >
+            <span className={clsx('size-1.5 rounded-full', statusTone.dot)} />
+            {statusLabel}
+          </span>
+        )}
+      </div>
+
+      {isPaid && (
+        <>
+          <div className="text-xs text-neutral-500">
+            Billing cycle {new Date(subscriptionData.currentPeriodStart! * 1000).toDateString()}
+            {' \u2013 '}
+            {new Date(subscriptionData.currentPeriodEnd! * 1000).toDateString()}
           </div>
 
-          {activeOrganisation?.plan !== ApiOrganisationPlanChoices.Fr && (
-            <div>
-              <div className="text-neutral-500 text-sm">
-                Current billing cycle:{' '}
-                {new Date(subscriptionData.currentPeriodStart! * 1000).toDateString()}
-                {' - '}
-                {new Date(subscriptionData.currentPeriodEnd! * 1000).toDateString()}
-              </div>
-
-              {billingIssue ? (
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-red-600 dark:text-red-400">
-                  <FaExclamationTriangle className="shrink-0" />
-                  <span>
-                    {BILLING_ISSUE_MESSAGES[billingIssue.status].title}.{' '}
-                    {BILLING_ISSUE_MESSAGES[billingIssue.status].detail}
-                  </span>
-                </div>
-              ) : (
-                <div className="text-neutral-500 text-sm flex items-center gap-1 font-semibold">
-                  {!subscriptionData.cancelAtPeriodEnd
-                    ? `Next payment ${relativeTimeFromDates(new Date(subscriptionData.renewalDate! * 1000))} for $${(subscriptionData.nextPaymentAmount! / 100).toFixed(2)}`
-                    : `Ends ${relativeTimeFromDates(new Date(subscriptionData.cancelAt! * 1000))}`}
-
-                  {!subscriptionData.cancelAtPeriodEnd && (
-                    <div className="flex items-center gap-2">
-                      {defaultPaymentMethod && ` on card ending in ${defaultPaymentMethod.last4}`}
-                      {defaultPaymentMethod && <BrandIcon brand={defaultPaymentMethod.brand!} />}
-                    </div>
-                  )}
-                </div>
+          {billingIssue ? (
+            <div className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
+              <FaExclamationTriangle className="shrink-0" />
+              <span>{BILLING_ISSUE_MESSAGES[billingIssue.status].detail}</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 text-xs text-neutral-500">
+              {!cancelled
+                ? `Next payment ${relativeTimeFromDates(new Date(subscriptionData.renewalDate! * 1000))} for $${(subscriptionData.nextPaymentAmount! / 100).toFixed(2)}`
+                : `Ends ${relativeTimeFromDates(new Date(subscriptionData.cancelAt! * 1000))}`}
+              {!cancelled && defaultPaymentMethod && (
+                <span className="flex items-center gap-1.5">
+                  {` on card ending in ${defaultPaymentMethod.last4}`}
+                  <BrandIcon brand={defaultPaymentMethod.brand!} />
+                </span>
               )}
             </div>
           )}
-        </div>
+        </>
+      )}
+    </div>
+  )
 
-        <div className="flex flex-col items-end h-full gap-4">
-          {subscriptionData.cancelAtPeriodEnd && (
-            <Alert variant="warning" size="sm" icon={true}>
-              Your subscription will end{' '}
-              {relativeTimeFromDates(new Date(subscriptionData.cancelAt! * 1000))}{' '}
-            </Alert>
-          )}
+  const actions = userCanUpdateBilling && (
+    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+      {billingIssue?.invoiceUrl && (
+        <Button
+          variant="danger"
+          icon={FaExternalLinkAlt}
+          onClick={() => window.open(billingIssue.invoiceUrl!, '_blank', 'noopener,noreferrer')}
+        >
+          Pay invoice
+        </Button>
+      )}
+      {isPaid && !cancelled && <ModifySubscriptionDialog />}
+      <StripeCustomerPortalLink />
+      {isPaid &&
+        (!cancelled ? (
+          <CancelSubscriptionDialog subscriptionId={subscriptionData?.subscriptionId!} />
+        ) : (
+          <ResumeSubscription subscriptionData={subscriptionData} />
+        ))}
+    </div>
+  )
 
-          {userCanUpdateBilling && (
-            <div className="flex flex-col items-end gap-4">
-              <div className="flex items-center gap-2">
-                {/* {activeOrganisation?.plan === ApiOrganisationPlanChoices.Pr && <UpsellDialog />} */}
-                {activeOrganisation?.plan !== ApiOrganisationPlanChoices.Fr && (
-                  <div className="flex items-center justify-end gap-4">
-                    {!subscriptionData.cancelAtPeriodEnd && <ModifySubscriptionDialog />}
-                    {!subscriptionData.cancelAtPeriodEnd ? (
-                      <CancelSubscriptionDialog
-                        subscriptionId={subscriptionData?.subscriptionId!}
-                      />
-                    ) : (
-                      <ResumeSubscription subscriptionData={subscriptionData} />
-                    )}
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {billingIssue?.invoiceUrl && (
-                  <Button
-                    variant="danger"
-                    icon={FaExternalLinkAlt}
-                    onClick={() =>
-                      window.open(billingIssue.invoiceUrl!, '_blank', 'noopener,noreferrer')
-                    }
-                  >
-                    Pay invoice
-                  </Button>
-                )}
-                <StripeCustomerPortalLink />
-              </div>
-            </div>
-          )}
-        </div>
+  return (
+    <div className="flex w-full flex-col gap-3 rounded-lg border border-neutral-500/20 bg-neutral-500/5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex min-w-0 items-center gap-3">
+        {/* A payment problem is a warning, not a verified plan */}
+        {billingIssue ? (
+          <MdError className="shrink-0 text-xl text-red-500" />
+        ) : (
+          <MdVerified
+            className={clsx(
+              'shrink-0 text-xl',
+              cancelled ? 'text-amber-500' : isPaid ? 'text-emerald-500' : 'text-neutral-500'
+            )}
+          />
+        )}
+        {details}
       </div>
+      {actions}
     </div>
   )
 }

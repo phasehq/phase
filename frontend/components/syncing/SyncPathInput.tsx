@@ -43,13 +43,13 @@ const pathFromRowValue = (value: string) =>
 
 const pluralize = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
-const Kbd = ({ children }: { children: React.ReactNode }) => (
+export const Kbd = ({ children }: { children: React.ReactNode }) => (
   <kbd className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded border border-neutral-500/40 bg-zinc-100 dark:bg-zinc-900 font-sans text-[10px] text-neutral-500">
     {children}
   </kbd>
 )
 
-const EnterHint = () => (
+export const EnterHint = () => (
   <span className="hidden sm:group-data-[focus]:inline-flex">
     <Kbd>
       <FaLevelDownAlt className="rotate-90" />

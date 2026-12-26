@@ -8,6 +8,24 @@ logger = logging.getLogger(__name__)
 
 VERCEL_API_BASE_URL = "https://api.vercel.com"
 
+VERCEL_RESERVED_KEYS = {
+    "AWS_SECRET_KEY",
+    "AWS_EXECUTION_ENV",
+    "AWS_LAMBDA_LOG_GROUP_NAME",
+    "AWS_LAMBDA_LOG_STREAM_NAME",
+    "AWS_LAMBDA_FUNCTION_NAME",
+    "AWS_LAMBDA_FUNCTION_MEMORY_SIZE",
+    "AWS_LAMBDA_FUNCTION_VERSION",
+    "NOW_REGION",
+    "TZ",
+    "LAMBDA_TASK_ROOT",
+    "LAMBDA_RUNTIME_DIR",
+    "PATH",
+    "HOME",
+}
+VERCEL_COMMENT_MAX_LENGTH = 500
+MAX_REPORTED_ITEMS = 10
+
 
 class VercelEnvironmentType(ObjectType):
     id = ID(required=True)
@@ -92,15 +110,78 @@ def test_vercel_creds(credential_id):
         return False
 
 
-def delete_env_var(token, project_id, team_id, env_var_id):
-    """Delete a Vercel environment variable using its ID."""
-    url = f"{VERCEL_API_BASE_URL}/v9/projects/{project_id}/env/{env_var_id}"
+def delete_env_vars(token, project_id, team_id, env_var_ids):
+    """Delete environment variables by ID. Returns an error message if it fails."""
+    if not env_var_ids:
+        return None
+
+    url = f"{VERCEL_API_BASE_URL}/v1/projects/{project_id}/env"
     if team_id is not None:
         url += f"?teamId={team_id}"
 
-    response = vercel_request("DELETE", url, headers=get_vercel_headers(token))
-    if response.status_code != 200:
-        raise Exception(f"Error deleting environment variable: {response.text}")
+    try:
+        response = vercel_request(
+            "DELETE", url, headers=get_vercel_headers(token), json={"ids": env_var_ids}
+        )
+    except Exception as e:
+        return str(e)
+
+    if response.status_code not in [200, 404]:
+        return get_error_message(response)
+    return None
+
+
+def upsert_env_vars(token, project_id, team_id, payload):
+    """Bulk upsert. Returns the response and the variables it reports as not saved."""
+    url = f"{VERCEL_API_BASE_URL}/v10/projects/{project_id}/env?upsert=true"
+    if team_id is not None:
+        url += f"&teamId={team_id}"
+
+    response = vercel_request(
+        "POST", url, headers=get_vercel_headers(token), json=payload
+    )
+    return response, get_refused_env_vars(response)
+
+
+def format_names(names):
+    shown = ", ".join(names[:MAX_REPORTED_ITEMS])
+    if len(names) > MAX_REPORTED_ITEMS:
+        shown += f" and {len(names) - MAX_REPORTED_ITEMS} more"
+    return shown
+
+
+def get_refused_env_vars(response):
+    """Variables a bulk upsert reports as not saved, mapped to Vercel's error code."""
+    try:
+        body = response.json()
+        created = body.get("created") or []
+        if isinstance(created, dict):
+            created = [created]
+        saved = {env.get("key") for env in created}
+
+        refused = {}
+        for failure in body.get("failed") or []:
+            error = failure.get("error") or {}
+            key = error.get("envVarKey") or "unknown"
+            if key not in saved:
+                refused[key] = str(error.get("code") or "unknown")
+    except (ValueError, AttributeError, TypeError):
+        return {}
+
+    return refused
+
+
+def format_refused(refused):
+    return format_names([f"{key} ({code})" for key, code in refused.items()])
+
+
+def get_error_message(response):
+    """Vercel's own message for a failed call, without the raw body."""
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        message = "Unexpected response"
+    return f"{message} (HTTP {response.status_code})"
 
 
 def get_project_custom_environments(token, project_id, team_id=None):
@@ -272,7 +353,7 @@ def get_existing_env_vars(token, project_id, team_id, target_environment):
         target_environment (str): Specific environment to filter by (REQUIRED)
 
     Returns:
-        dict: Dictionary mapping variable keys to their metadata (id, value, target, comment)
+        dict: Dictionary mapping variable keys to their metadata (id, git_branch)
     """
     url = f"{VERCEL_API_BASE_URL}/v9/projects/{project_id}/env"
     if team_id is not None:
@@ -280,7 +361,9 @@ def get_existing_env_vars(token, project_id, team_id, target_environment):
 
     response = vercel_request("GET", url, headers=get_vercel_headers(token))
     if response.status_code != 200:
-        raise Exception(f"Error retrieving environment variables: {response.text}")
+        raise Exception(
+            f"Error retrieving environment variables: {get_error_message(response)}"
+        )
 
     envs = response.json().get("envs", [])
     filtered_envs = []
@@ -317,15 +400,14 @@ def get_existing_env_vars(token, project_id, team_id, target_environment):
         f"Found {len(filtered_envs)} variables exclusively targeting environment: {target_environment}"
     )
 
-    return {
-        env["key"]: {
-            "id": env["id"],
-            "value": env["value"],
-            "target": env["target"],
-            "comment": env.get("comment"),
-        }
-        for env in filtered_envs
-    }
+    existing_env_vars = {}
+    for env in filtered_envs:
+        git_branch = env.get("gitBranch")
+        if git_branch and env["key"] in existing_env_vars:
+            continue
+        existing_env_vars[env["key"]] = {"id": env["id"], "git_branch": git_branch}
+
+    return existing_env_vars
 
 
 def sync_vercel_secrets(
@@ -370,6 +452,10 @@ def sync_vercel_secrets(
                 f"Environment '{environment}' not found. Available environments: {available_envs}"
             )
 
+        skipped_keys = sorted(key for key, _, _ in secrets if key in VERCEL_RESERVED_KEYS)
+        secrets = [secret for secret in secrets if secret[0] not in VERCEL_RESERVED_KEYS]
+        secrets_to_keep = {secret[0] for secret in secrets}
+
         logger.info(f"Syncing {len(secrets)} secrets to environment: {environment}")
 
         # Determine target environments to sync to
@@ -404,15 +490,8 @@ def sync_vercel_secrets(
             updated_count = 0
 
             for key, value, comment in secrets:
-                # Check if the environment variable exists and needs updating
                 if key in existing_env_vars:
-                    existing_var = existing_env_vars[key]
-                    if value != existing_var["value"] or comment != existing_var.get(
-                        "comment"
-                    ):
-                        logger.info(f"Updating variable in environment: {target_env}")
-                        delete_env_var(token, project_id, team_id, existing_var["id"])
-                        updated_count += 1
+                    updated_count += 1
 
                 # Create environment variable with proper targeting for this specific environment
                 env_var = {
@@ -422,7 +501,7 @@ def sync_vercel_secrets(
                 }
 
                 if comment:
-                    env_var["comment"] = comment
+                    env_var["comment"] = comment[:VERCEL_COMMENT_MAX_LENGTH]
 
                 # Always create single-environment variables
                 if target_env in custom_env_map:
@@ -434,17 +513,7 @@ def sync_vercel_secrets(
 
                 payload.append(env_var)
 
-            # Handle deletion of variables not in the source for this specific environment
-            secrets_to_keep = {secret[0] for secret in secrets}
-            deleted_count = 0
-
-            for key, env_var in existing_env_vars.items():
-                if key not in secrets_to_keep:
-                    logger.info(
-                        f"Deleting unused variable from environment: {target_env}"
-                    )
-                    delete_env_var(token, project_id, team_id, env_var["id"])
-                    deleted_count += 1
+            refused = {}
 
             # Bulk create environment variables for this environment
             if payload:
@@ -452,29 +521,79 @@ def sync_vercel_secrets(
                     f"Syncing {len(payload)} variables to environment: {target_env}"
                 )
 
-                url = f"{VERCEL_API_BASE_URL}/v10/projects/{project_id}/env?upsert=true"
-                if team_id is not None:
-                    url += f"&teamId={team_id}"
-
-                response = vercel_request(
-                    "POST", url, headers=get_vercel_headers(token), json=payload
+                response, refused = upsert_env_vars(
+                    token, project_id, team_id, payload
                 )
+
+                # Vercel won't write over some variables, such as an integration's
+                blocked = [
+                    existing_env_vars[key]["id"]
+                    for key, code in refused.items()
+                    if code.upper() == "ENV_CONFLICT"
+                    and key in existing_env_vars
+                    and not existing_env_vars[key]["git_branch"]
+                ]
+                if blocked:
+                    error = delete_env_vars(token, project_id, team_id, blocked)
+                    if not error:
+                        response, refused = upsert_env_vars(
+                            token, project_id, team_id, payload
+                        )
 
                 if response.status_code not in [200, 201]:
                     all_success = False
-                    error_msg = (
-                        f"Failed to sync secrets to {target_env}: {response.text}"
+                    reason = (
+                        f"Vercel refused {format_refused(refused)}"
+                        if refused
+                        else get_error_message(response)
                     )
-                    logger.error(error_msg)
-                    messages.append(error_msg)
-                else:
-                    success_msg = f"Successfully synced to {target_env}: {len(payload)} total, {updated_count} updated, {deleted_count} deleted"
-                    logger.info(success_msg)
-                    messages.append(success_msg)
+                    logger.error(
+                        f"Failed to sync secrets to {target_env}: HTTP {response.status_code}"
+                    )
+                    messages.append(f"Failed to sync secrets to {target_env}: {reason}")
+                    continue
+
+            # Handle deletion of variables not in the source for this specific environment
+            unused = [
+                env_var["id"]
+                for key, env_var in existing_env_vars.items()
+                if key not in secrets_to_keep
+            ]
+            if unused:
+                logger.info(
+                    f"Deleting {len(unused)} unused variables from environment: {target_env}"
+                )
+            removal_error = delete_env_vars(token, project_id, team_id, unused)
+
+            if refused:
+                all_success = False
+                logger.error(
+                    f"Failed to sync {len(refused)} of {len(payload)} secrets to {target_env}"
+                )
+                messages.append(
+                    f"Failed to sync {len(refused)} of {len(payload)} secrets to {target_env}: Vercel refused {format_refused(refused)}"
+                )
+            elif payload:
+                success_msg = f"Successfully synced to {target_env}: {len(payload)} total, {updated_count} updated, {0 if removal_error else len(unused)} deleted"
+                logger.info(success_msg)
+                messages.append(success_msg)
             else:
                 messages.append(f"No secrets to sync for environment: {target_env}")
 
-        return all_success, {"message": "\n".join(messages)}
+            if removal_error:
+                all_success = False
+                logger.error(
+                    f"Failed to remove unused variables from {target_env}: {removal_error}"
+                )
+                messages.append(
+                    f"Failed to remove unused variables from {target_env}: {removal_error}"
+                )
+
+        message = "\n".join(messages)
+        if skipped_keys:
+            message += f"\nSkipped keys reserved by Vercel: {format_names(skipped_keys)}"
+
+        return all_success, {"message": message}
 
     except Exception as e:
         error_msg = f"Failed to sync secrets: {str(e)}"

@@ -13,12 +13,12 @@ export const OrganisationDangerZone = () => {
   if (!isOwner) return null
 
   return (
-    <div className="space-y-6 border-t border-neutral-500/40 pt-6">
-      <div className="border-b border-neutral-500/20 pb-2">
-        <div className="text-lg font-medium py-2 text-red-500">Danger Zone</div>
-        <div className="text-neutral-500">
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold text-red-500">Danger Zone</h3>
+        <p className="mt-0.5 text-xs text-neutral-500">
           Proceed with caution. These actions may have unintended consequences.
-        </div>
+        </p>
       </div>
 
       <TransferOwnershipSection />

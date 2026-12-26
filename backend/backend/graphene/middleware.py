@@ -381,10 +381,11 @@ class OrgSSOEnforcementMiddleware:
     @classmethod
     def _lookup_token_org(cls, request, token_id):
         """token_id spans UserToken / ServiceAccountToken /
-        EnvironmentToken / SCIMToken; probe in order, stop
+        EnvironmentToken / SCIMToken / AgentToken; probe in order, stop
         on first hit. UUIDs are globally unique so collisions can't
         happen."""
         from api.models import (
+            AgentToken,
             EnvironmentToken,
             SCIMToken,
             ServiceAccountToken,
@@ -437,6 +438,15 @@ class OrgSSOEnforcementMiddleware:
                 st = SCIMToken.objects.only("organisation_id").get(id=token_id)
                 org_id = str(st.organisation_id)
             except SCIMToken.DoesNotExist:
+                pass
+
+        if not org_id:
+            try:
+                agent_id = AgentToken.objects.values_list(
+                    "workflow__agent_id", flat=True
+                ).get(id=token_id)
+                org_id = resolve_org_id("agent_id", agent_id, request_cache)
+            except AgentToken.DoesNotExist:
                 pass
 
         request_cache[cache_key] = org_id

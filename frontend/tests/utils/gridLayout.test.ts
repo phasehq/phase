@@ -23,19 +23,20 @@ const base = {
 }
 
 describe('gridLayout', () => {
-  it('keeps the single-env proportions with one env checked', () => {
-    const layout = gridLayout({ ...base, checkedCount: 1 })
-    expect(layout.keyColumnWidth).toBe('33.333%')
-    // The key's third still holds the key column's floor: 3 × 15.125rem
-    expect(layout.tableMinWidth).toBe('46rem')
-  })
-
   it('fits the key column to the longest key with several envs checked', () => {
     // 3.75rem chrome + 1.5rem gutter + 40 chars × 0.75rem × 0.625 = 24rem = 384px
     const layout = gridLayout({ ...base, checkedCount: 3, longestKeyChars: 40 })
     expect(layout.keyColumnWidth).toBe('384px')
     // From xl up every env column keeps 24rem, plus the trailing column
     expect(layout.tableMinWidth).toBe('calc(384px + 74.75rem)')
+  })
+
+  it('keeps the key column where it is with one env checked', () => {
+    const layout = gridLayout({ ...base, checkedCount: 1, longestKeyChars: 40 })
+    expect(layout.keyColumnWidth).toBe('384px')
+    // The env takes the rest of the grid, and no less than its 24rem
+    expect(layout.tableWidth).toBe('100%')
+    expect(layout.tableMinWidth).toBe('calc(384px + 26.75rem)')
   })
 
   it('narrows env columns below xl', () => {
@@ -160,36 +161,37 @@ describe('gridLayout', () => {
   it('fills the grid with a single env until its column is dragged', () => {
     const filling = gridLayout({ ...base, checkedCount: 1 })
     expect(filling.tableWidth).toBe('100%')
-    expect(filling.keyColumnInset).toBe('33.333%')
+    expect(filling.keyColumnInset).toBe('248px')
 
-    // Dragged, the table stops at its columns. The key keeps the width it had: a third of the
-    // grid, or of the table's 46rem minimum where the grid is narrower
+    // Dragged, the table stops at its columns. The key keeps the width it had
     const dragged = gridLayout({ ...base, checkedCount: 1, customWidthsPx: [700] })
-    expect(dragged.keyColumnWidth).toBe('max(33.333cqw, 15.333rem)')
-    expect(dragged.tableWidth).toBe('calc(max(33.333cqw, 15.333rem) + 700px + 2.75rem)')
+    expect(dragged.keyColumnWidth).toBe('248px')
+    expect(dragged.tableWidth).toBe('calc(948px + 2.75rem)')
     expect(dragged.tableMinWidth).toBe(dragged.tableWidth)
-    // The scroller can't measure itself in cqw: its scroll padding reads the same third as a percentage
-    expect(dragged.keyColumnInset).toBe('max(33.333%, 15.333rem)')
   })
 
-  it("counts the hidden envs' slim columns in a dragged single env's table", () => {
+  it('still spans the grid when no env is checked', () => {
+    expect(gridLayout({ ...base, checkedCount: 0, slimCount: 2 }).tableWidth).toBe('100%')
+  })
+
+  it("counts the slim columns in a dragged single env's table", () => {
     const layout = gridLayout({ ...base, checkedCount: 1, slimCount: 2, customWidthsPx: [700] })
-    // 2 × 2.25rem slim + 2.75rem trailing; the minimum's third grows with them (47rem / 3)
-    expect(layout.tableWidth).toBe('calc(max(33.333cqw, 15.667rem) + 700px + 7.25rem)')
+    // 2 × 2.25rem slim + 2.75rem trailing
+    expect(layout.tableWidth).toBe('calc(948px + 7.25rem)')
   })
 
   it('uses a user-set key width in place of the fitted one', () => {
     const layout = gridLayout({ ...base, checkedCount: 3, longestKeyChars: 40, customKeyPx: 150 })
     expect(layout.keyColumnWidth).toBe('150px')
     expect(layout.tableMinWidth).toBe('calc(150px + 74.75rem)')
-    // ...and in place of the single-env ⅓
+    // ...with one env checked too
     const single = gridLayout({ ...base, checkedCount: 1, customKeyPx: 150 })
     expect(single.keyColumnWidth).toBe('150px')
     expect(single.tableMinWidth).toBe('calc(150px + 26.75rem)')
     // ...and beside a dragged single env, where both widths are the user's
     const both = gridLayout({ ...base, checkedCount: 1, customKeyPx: 150, customWidthsPx: [700] })
     expect(both.keyColumnWidth).toBe('150px')
-    expect(both.tableWidth).toBe('calc(150px + 700px + 2.75rem)')
+    expect(both.tableWidth).toBe('calc(850px + 2.75rem)')
   })
 
   it('makes room for the new-environment column', () => {

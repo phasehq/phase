@@ -1,0 +1,11 @@
+query GetAgentKeyRecipients($organisationId: ID!) {
+  agents(organisationId: $organisationId) {
+    id
+    identityKey
+    wrappedKeyring
+    keyRecipients {
+      id
+      identityKey
+    }
+  }
+}

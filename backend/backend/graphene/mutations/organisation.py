@@ -14,6 +14,7 @@ from api.utils.access.roles import (
     role_has_managed_key,
 )
 from api.utils import human_check
+from api.utils.agents import retire_unusable_agent_tokens
 from api.utils.audit_logging import log_audit_event, get_actor_info_from_graphql, get_member_display_name
 from api.utils.keys import provision_pending_team_keys
 from api.utils.reauth import relogin_preserving_session
@@ -799,8 +800,12 @@ class UpdateOrganisationMemberRole(graphene.Mutation):
 
         old_role_name = org_member.role.name
 
-        org_member.role = new_role
-        org_member.save()
+        with transaction.atomic():
+            org_member.role = new_role
+            org_member.save()
+            # Tokens the member minted under the old role and cannot use under
+            # the new one are retired now, so no later change brings them back.
+            retire_unusable_agent_tokens(member=org_member)
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org_member.organisation)
         ip_address, user_agent = get_resolver_request_meta(info.context)
@@ -890,6 +895,16 @@ class TransferOrganisationOwnershipMutation(graphene.Mutation):
 
         # Transfer ownership atomically to prevent inconsistent state
         with transaction.atomic():
+            # The organisation, then both members in id order, as creating an
+            # Agent locks them.
+            Organisation.objects.select_for_update(no_key=True).get(pk=org.pk)
+            list(
+                OrganisationMember.objects.select_for_update(no_key=True)
+                .filter(id__in=[current_member.id, new_owner_member.id])
+                .order_by("id")
+                .values_list("id", flat=True)
+            )
+
             # 1. Set new owner's role to Owner
             new_owner_member.role = owner_role
             new_owner_member.save()

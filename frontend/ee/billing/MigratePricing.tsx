@@ -131,7 +131,7 @@ export const MigratePricingDialog = (props: { title?: string; buttonText?: strin
         <div className="space-y-4 pt-4">
           <p className="text-zinc-600 dark:text-zinc-400 text-sm">
             Your organisation is currently on the legacy pricing model. We have updated our pricing
-            to bill only for User accounts.
+            to bill only for members and AI Agents.
           </p>
           <p className="text-zinc-600 dark:text-zinc-400 text-sm">
             Please see the{' '}
@@ -186,7 +186,7 @@ export const MigratePricingDialog = (props: { title?: string; buttonText?: strin
                   {v2Data.estimateStripeSubscription.seatCount <
                     v1Data.estimateStripeSubscription.seatCount && (
                     <span className="text-emerald-600 dark:text-emerald-400 ml-2 text-xs">
-                      (User accounts only)
+                      (members and Agents only)
                     </span>
                   )}
                 </div>
@@ -204,7 +204,7 @@ export const MigratePricingDialog = (props: { title?: string; buttonText?: strin
           )}
 
           <ul className="list-disc list-inside  text-zinc-600 dark:text-zinc-400 ml-2 text-sm">
-            <li>Your organisation will be switched to the new per-user pricing model</li>
+            <li>Your organisation will be switched to the new per-seat pricing model</li>
             <li>Service Accounts will not be billed</li>
             <li>This action is permanent</li>
           </ul>

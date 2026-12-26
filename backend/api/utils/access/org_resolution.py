@@ -35,6 +35,12 @@ KWARG_MODEL_ALIASES = {
     "authentication_id": "ProviderCredentials",
     "source_rotating_secret_id": "RotatingSecret",
     "source_dynamic_secret_id": "DynamicSecret",
+    "agent_id": "Agent",
+    "workflow_id": "AgentWorkflow",
+    "membership_id": "AgentMembership",
+    "connection_id": "AgentConnection",
+    "request_id": "AgentRequest",
+    "grant_id": "AgentWorkflowGrant",
 }
 
 # Handled by the middleware's dedicated probe (multiple backing models).
