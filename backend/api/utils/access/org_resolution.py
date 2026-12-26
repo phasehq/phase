@@ -83,7 +83,7 @@ def _shortest_fk_path(Model, Organisation, non_null: bool):
     while queue:
         cls, path = queue.popleft()
         for field in cls._meta.get_fields():
-            if not (field.is_relation and field.many_to_one and not field.auto_created):
+            if field.auto_created or not (field.many_to_one or field.one_to_one):
                 continue
             related = field.related_model
             if related is None or (non_null and field.null):

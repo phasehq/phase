@@ -53,6 +53,8 @@ NAME_NO_ORGANISATION = {
     "services",
     "testVercelCreds",
     "verifyPassword",
+    "webAuthLastOrganisationId",
+    "webAuthSession",
     # mutations
     "activateMfa",
     "beginPasskeyRegistration",
@@ -62,12 +64,14 @@ NAME_NO_ORGANISATION = {
     "createOrganisation",
     "deleteAccount",
     "deletePasskey",
+    "denyWebAuthSession",
     "disableMfa",
     "enrollMfa",
     "finishPasskeyRegistration",
     "inspectPasskeyRegistration",
     "regenerateRecoveryCodes",
     "requestEmailChange",
+    "submitWebAuthToken",
     "unlinkIdentity",
     "updateAccountProfile",
 }
@@ -75,6 +79,7 @@ NAME_NO_ORGANISATION = {
 # These refuse the sample values before they look up any row. The model that
 # their IDs mean is stated here instead.
 VALIDATES_VALUES_FIRST = {
+    "allowAgentConnectionHost": "AgentConnection",
     "changeAccountPassword": "Organisation",
     "createAwsParameterStoreSync": "Environment",
     "createAzureKeyVaultSync": "Environment",
@@ -82,6 +87,7 @@ VALIDATES_VALUES_FIRST = {
     "createGcpSecretManagerSync": "Environment",
     "createNetlifySync": "Environment",
     "rotationProviderImportTemplate": "ProviderCredentials",
+    "updateProviderCredentials": "ProviderCredentials",
 }
 
 # What the exempt operations may show of an organisation: the lobby, before one
@@ -103,7 +109,13 @@ SHOWN_UNCHECKED = {
 ALWAYS_EMPTY = {"AppMembershipType.environments"}
 
 # What `_lookup_token_org` finds a `tokenId` in.
-TOKEN_MODELS = {"UserToken", "ServiceAccountToken", "EnvironmentToken", "SCIMToken"}
+TOKEN_MODELS = {
+    "AgentToken",
+    "EnvironmentToken",
+    "SCIMToken",
+    "ServiceAccountToken",
+    "UserToken",
+}
 
 
 def _operations():

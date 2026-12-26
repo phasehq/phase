@@ -166,7 +166,7 @@ class TestGithubIntegrationAuthorize:
         request.user = _user()
 
         with _patch_apps(_org_model(org)), patch.object(
-            auth_views, "user_has_permission", return_value=True
+            auth_views, "user_can_create_credential", return_value=True
         ):
             response = auth_views.github_integration_authorize(request)
 
@@ -623,7 +623,7 @@ class TestGithubIntegrationCallback:
         request.user = _user()
 
         with _patch_apps(_org_model(org)), patch.object(
-            auth_views, "user_has_permission", return_value=True
+            auth_views, "user_can_create_credential", return_value=True
         ), patch.object(auth_views.requests, "post") as mock_post, patch.object(
             auth_views, "store_oauth_token"
         ) as mock_store:
