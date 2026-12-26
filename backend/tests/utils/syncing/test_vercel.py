@@ -16,13 +16,13 @@ def _response(status, body=None):
     )
 
 
-def _env(key, value, var_type="encrypted"):
+def _env(key, value, var_type="encrypted", target="production"):
     return {
         "id": f"id-{key}",
         "key": key,
         "value": value,
         "type": var_type,
-        "target": ["production"],
+        "target": [target],
     }
 
 
@@ -34,28 +34,48 @@ class FakeVercel:
         self.calls = []
         self.payload = None
         self.upsert_response = None
+        self.delete_response = None
+        self.custom_environments = []
 
     def ids(self):
         return {env["key"]: env["id"] for env in self.envs}
+
+    @staticmethod
+    def _written_by(env, var):
+        return (
+            env["key"] == var["key"]
+            and not env.get("gitBranch")
+            and env.get("target") == var.get("target")
+            and env.get("customEnvironmentIds") == var.get("customEnvironmentIds")
+        )
 
     def request(self, method, url, headers=None, json=None):
         self.calls.append(method)
         if method == "GET":
             return _response(200, {"envs": [dict(env) for env in self.envs]})
         if method == "DELETE":
+            if self.delete_response:
+                response, self.delete_response = self.delete_response, None
+                return response
             self.envs = [env for env in self.envs if env["id"] not in json["ids"]]
             return _response(200)
         assert method == "POST" and "upsert=true" in url
         self.payload = json
         if self.upsert_response:
             return self.upsert_response
+        created, failed = [], []
         for var in json:
-            current = [env for env in self.envs if env["key"] == var["key"]]
-            if current:
-                current[0].update(var)
-            else:
+            current = next((e for e in self.envs if self._written_by(e, var)), None)
+            if current is None:
                 self.envs.append({"id": f"new-{var['key']}", **var})
-        return _response(201, {"created": json, "failed": []})
+            elif current.get("configurationId"):
+                error = {"code": "ENV_CONFLICT", "envVarKey": var["key"]}
+                failed.append({"error": error})
+                continue
+            else:
+                current.update(var)
+            created.append(var)
+        return _response(201, {"created": created, "failed": failed})
 
 
 @pytest.fixture
@@ -64,18 +84,22 @@ def api():
     with (
         patch.object(vercel.requests, "request", side_effect=fake.request),
         patch.object(vercel, "get_vercel_credentials", return_value="token"),
-        patch.object(vercel, "get_project_custom_environments", return_value=[]),
+        patch.object(
+            vercel,
+            "get_project_custom_environments",
+            side_effect=lambda *args: fake.custom_environments,
+        ),
     ):
         yield fake
 
 
-def _sync(secrets, secret_type="encrypted"):
+def _sync(secrets, secret_type="encrypted", environment="production"):
     return sync_vercel_secrets(
         [(s[0], s[1], s[2] if len(s) > 2 else "") for s in secrets],
         "cred-1",
         "prj_1",
         "team_1",
-        "production",
+        environment,
         secret_type,
     )
 
@@ -105,14 +129,38 @@ def test_reserved_keys_are_skipped_and_long_comments_cut(api):
     assert meta["message"].endswith("Skipped keys reserved by Vercel: TZ")
 
 
-def test_variable_created_by_an_integration_is_replaced(api):
-    api.envs = [{**_env("OWNED", "ciphertext"), "configurationId": "icfg_1"}]
+def test_variable_vercel_will_not_write_over_is_replaced(api):
+    owned = _env("OWNED", "ciphertext", target="preview")
+    owned["configurationId"] = "icfg_1"
+    api.envs = [owned, {**owned, "id": "id-OWNED-branch", "gitBranch": "feature"}]
 
-    ok, meta = _sync([("OWNED", "new")])
+    ok, meta = _sync([("OWNED", "new")], environment="preview")
 
     assert ok, meta
-    assert api.ids() == {"OWNED": "new-OWNED"}
-    assert api.calls == ["GET", "DELETE", "POST"]
+    assert [env["id"] for env in api.envs] == ["id-OWNED-branch", "new-OWNED"]
+    # It is deleted only once Vercel has refused the write
+    assert api.calls == ["GET", "POST", "DELETE", "POST"]
+
+
+def test_failed_removal_does_not_stop_the_other_environments(api):
+    api.custom_environments = [{"id": "env_ci", "slug": "ci"}]
+    api.envs = [_env("REMOVED", "ciphertext")]
+    api.delete_response = _response(
+        403, {"error": {"code": "forbidden", "message": "Not allowed."}}
+    )
+
+    ok, meta = _sync([("KEPT", "value")], environment="all")
+
+    assert not ok
+    assert meta["message"].split("\n")[:2] == [
+        "Successfully synced to production: 1 total, 0 updated, 0 deleted",
+        "Failed to remove unused variables from production: Not allowed. (HTTP 403)",
+    ]
+    assert meta["message"].endswith(
+        "Successfully synced to ci: 1 total, 0 updated, 0 deleted"
+    )
+    written = [e.get("target") or e["customEnvironmentIds"] for e in api.envs[1:]]
+    assert written == [["production"], ["preview"], ["development"], ["env_ci"]]
 
 
 def test_failed_request_removes_nothing(api):
