@@ -121,8 +121,8 @@ class OrganisationSSOProviderType(DjangoObjectType):
             "updated_at",
         )
 
-    created_by = graphene.Field(lambda: OrganisationMemberType)
-    updated_by = graphene.Field(lambda: OrganisationMemberType)
+    created_by = graphene.Field(lambda: MemberSummaryType)
+    updated_by = graphene.Field(lambda: MemberSummaryType)
 
     def resolve_public_config(self, info):
         """Return only fields that are explicitly marked public in the
@@ -364,7 +364,33 @@ class OrganisationMemberType(DjangoObjectType):
         return list(chain(account_policies, global_policies))
 
 
+class MemberSummaryType(ObjectType):
+    """Who a member is, without their apps, tokens or policies. For queries
+    that don't name an organisation, and for invites."""
+
+    id = graphene.ID(required=True)
+    email = graphene.String()
+    full_name = graphene.String()
+    avatar_url = graphene.String()
+    self = graphene.Boolean()
+
+    resolve_email = OrganisationMemberType.resolve_email
+    resolve_full_name = OrganisationMemberType.resolve_full_name
+    resolve_avatar_url = OrganisationMemberType.resolve_avatar_url
+    resolve_self = OrganisationMemberType.resolve_self
+
+
+class ServiceAccountSummaryType(ObjectType):
+    """`MemberSummaryType` for a service account."""
+
+    id = graphene.ID(required=True)
+    name = graphene.String(required=True)
+
+
 class OrganisationMemberInviteType(DjangoObjectType):
+    invited_by = graphene.Field(MemberSummaryType)
+    invited_by_service_account = graphene.Field(ServiceAccountSummaryType)
+
     class Meta:
         model = OrganisationMemberInvite
         fields = (
@@ -1737,7 +1763,7 @@ class PhaseLicenseType(graphene.ObjectType):
     signature_date = graphene.String()
     issuing_authority = graphene.String()
     is_activated = graphene.Boolean()
-    organisation_owner = graphene.Field(OrganisationMemberType)
+    organisation_owner = graphene.Field(MemberSummaryType)
 
     def resolve_is_activated(self, info):
         return ActivatedPhaseLicense.objects.filter(id=self.id).exists()

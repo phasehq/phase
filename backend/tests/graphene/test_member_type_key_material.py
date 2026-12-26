@@ -9,6 +9,7 @@ import pytest
 
 from api.models import (
     CustomUser,
+    NetworkAccessPolicy,
     Organisation,
     OrganisationMember,
     OrganisationMemberInvite,
@@ -86,15 +87,17 @@ def test_members_query_returns_identity_keys():
 
 
 def test_member_nested_under_another_type_returns_identity_key():
-    invite = OrganisationMemberInvite(id="invite", invited_by=_member("m-peer", PEER))
+    policy = NetworkAccessPolicy(id="policy", created_by=_member("m-peer", PEER))
 
     data = _execute(
-        '{ validateInvite(inviteId: "invite") { invitedBy { identityKey } } }',
-        "validateInvite",
-        invite,
+        '{ networkAccessPolicies(organisationId: "org") { createdBy { identityKey } } }',
+        "networkAccessPolicies",
+        [policy],
     )
 
-    assert data["validateInvite"]["invitedBy"] == {"identityKey": "pub-m-peer"}
+    assert data["networkAccessPolicies"] == [
+        {"createdBy": {"identityKey": "pub-m-peer"}}
+    ]
 
 
 def test_caller_reads_their_own_keyring_from_the_organisation():
@@ -111,3 +114,27 @@ def test_caller_reads_their_own_keyring_from_the_organisation():
     ]
     # The lookup is for the caller's own membership of that organisation
     get.assert_called_once_with(user=ME, organisation=org, deleted_at=None)
+
+
+def test_a_summary_says_who_a_member_is():
+    peer = CustomUser(userId="user-peer", email="peer@example.com", full_name="Peer P.")
+    social = SimpleNamespace(provider="google", extra_data={"picture": "https://a/p"})
+    invite = OrganisationMemberInvite(id="invite", invited_by=_member("m-peer", peer))
+
+    with patch.object(CustomUser, "socialaccount_set") as accounts:
+        accounts.first.return_value = social
+        data = _execute(
+            """{ validateInvite(inviteId: "invite") {
+              invitedBy { id email fullName avatarUrl self }
+            } }""",
+            "validateInvite",
+            invite,
+        )
+
+    assert data["validateInvite"]["invitedBy"] == {
+        "id": "m-peer",
+        "email": "peer@example.com",
+        "fullName": "Peer P.",
+        "avatarUrl": "https://a/p",
+        "self": False,
+    }

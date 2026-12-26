@@ -10,6 +10,9 @@ from api.models import (
 
 from collections import defaultdict
 from itertools import chain
+from typing import NamedTuple, Optional
+from uuid import UUID
+
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -44,8 +47,10 @@ def _bypasses_sso_enforcement(info: GraphQLResolveInfo) -> bool:
 
 def _model_for_mutation(info: GraphQLResolveInfo):
     """Derive the Django model a mutation operates on for the bare-`id`/
-    `ids` case. Reads `org_resource_model` if declared, else picks the
-    first `DjangoObjectType`-backed field on the mutation's output."""
+    `ids` case. Reads `org_resource_model` if declared, else the model of
+    a query's own `DjangoObjectType` output (e.g. `secrets(id)`), else
+    picks the first `DjangoObjectType`-backed field on the mutation's
+    output."""
     graphene_type = _output_graphene_type(info)
     if graphene_type is None:
         return None
@@ -53,6 +58,10 @@ def _model_for_mutation(info: GraphQLResolveInfo):
     explicit = getattr(graphene_type, "org_resource_model", None)
     if explicit:
         return explicit
+
+    own_model = getattr(getattr(graphene_type, "_meta", None), "model", None)
+    if own_model is not None:
+        return own_model.__name__
 
     return_type = info.return_type
     while isinstance(return_type, (GraphQLNonNull, GraphQLList)):
@@ -69,6 +78,18 @@ def _model_for_mutation(info: GraphQLResolveInfo):
         if model is not None:
             return model.__name__
     return None
+
+
+def _input_fields(value):
+    """The (name, value) pairs of an input object, or of each one in a list."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    for item in items:
+        if item is None:
+            continue
+        if hasattr(item, "items"):
+            yield from item.items()
+        else:
+            yield from getattr(item, "__dict__", {}).items()
 
 
 class IPRestrictedError(GraphQLError):
@@ -141,7 +162,7 @@ class OrgSSOEnforcementMiddleware:
         request = info.context
         user = getattr(request, "user", None)
 
-        if not user or not user.is_authenticated:
+        if not kwargs or not user or not user.is_authenticated:
             return next(root, info, **kwargs)
 
         # SSO admin mutations carry an opt-in bypass so a misconfigured
@@ -150,37 +171,47 @@ class OrgSSOEnforcementMiddleware:
         if _bypasses_sso_enforcement(info):
             return next(root, info, **kwargs)
 
-        org_id = self._resolve_org_id(request, kwargs, info)
-        if not org_id:
-            return next(root, info, **kwargs)
+        # Refused if any org the arguments name requires SSO for this session.
+        for org_id in sorted(self._org_ids(request, kwargs, info)):
+            org_name = self.sso_required_by(request, user, org_id)
+            if org_name is None:
+                continue
 
+            # Invite bootstrap exemption — checked last so the invite query
+            # only runs when we would otherwise refuse.
+            if _is_invite_bootstrap_field(info) and self._holds_valid_invite(
+                request, user, org_id
+            ):
+                continue
+
+            raise SSORequiredError(org_name, org_id)
+
+        return next(root, info, **kwargs)
+
+    @classmethod
+    def sso_required_by(cls, request, user, org_id):
+        """The org's name if it requires an SSO session that this one isn't,
+        else None."""
         # Skip enforcement when the session is already SSO-bound to this
         # org — it would have been blocked at sign-in otherwise.
         session = getattr(request, "session", None)
-        session_method = session.get("auth_method") if session else None
-        session_org_id = session.get("auth_sso_org_id") if session else None
-        if session_method == "sso" and session_org_id == str(org_id):
-            return next(root, info, **kwargs)
+        if (
+            session
+            and session.get("auth_method") == "sso"
+            and session.get("auth_sso_org_id") == org_id
+        ):
+            return None
 
-        decision = self._get_org_decision(request, org_id)
+        decision = cls._get_org_decision(request, org_id)
         if decision is None:
-            return next(root, info, **kwargs)
-
-        require_sso, org_name = decision
+            return None
 
         # Block on require_sso OR per-member SCIM (IdP is the source of
         # truth for SCIM-provisioned access to this org).
-        if not (require_sso or self._is_scim_managed(request, user, org_id)):
-            return next(root, info, **kwargs)
-
-        # Invite bootstrap exemption — checked last so the invite query
-        # only runs when we would otherwise refuse.
-        if _is_invite_bootstrap_field(info) and self._holds_valid_invite(
-            request, user, org_id
-        ):
-            return next(root, info, **kwargs)
-
-        raise SSORequiredError(org_name, str(org_id))
+        require_sso, org_name = decision
+        if require_sso or cls._is_scim_managed(request, user, org_id):
+            return org_name
+        return None
 
     @classmethod
     def _get_org_decision(cls, request, org_id):
@@ -278,90 +309,84 @@ class OrgSSOEnforcementMiddleware:
         return result
 
     @classmethod
-    def _resolve_org_id(cls, request, kwargs, info=None):
+    def _org_ids(cls, request, kwargs, info=None):
+        """Every org the arguments name: each ID of a list, each item of a
+        `*_data` / `*_inputs` input list, and bare `id`s inside those items.
+        Other input objects aren't walked: `confirmEmailChange(keyrings)`
+        names each of the user's orgs.
+
+        An argument's name says which model its ID belongs to. A mutation
+        where that is wrong sets `org_argument_models`."""
         request_cache = getattr(request, cls._ID_CACHE_ATTR, None)
         if request_cache is None:
             request_cache = {}
             setattr(request, cls._ID_CACHE_ATTR, request_cache)
 
-        for direct in ("organisation_id", "org_id"):
-            val = kwargs.get(direct)
-            if val:
-                return str(val)
+        org_ids = set()
+        bare_ids = []
+        # (model, kwarg name or None if the name doesn't say the model) -> IDs
+        named = defaultdict(list)
+        argument_models = getattr(
+            _output_graphene_type(info) if info else None, "org_argument_models", {}
+        )
+
+        def add(name, value):
+            if not value or not isinstance(name, str):
+                return
+            values = value if isinstance(value, (list, tuple)) else [value]
+            values = [item for item in values if isinstance(item, (str, int, UUID))]
+            kwarg = name[:-1] if name.endswith("_ids") else name
+            if kwarg in argument_models:
+                named[(argument_models[kwarg], None)].extend(values)
+            elif name in ("organisation_id", "org_id"):
+                org_ids.update(str(item) for item in values)
+            elif name in ("id", "ids"):
+                bare_ids.extend(values)
+            elif name == "token_id":
+                org_ids.update(cls._lookup_token_org(request, item) for item in values)
+            elif model_name := model_for_kwarg(kwarg):
+                named[(model_name, kwarg)].extend(values)
 
         for name, value in kwargs.items():
-            if not value or not isinstance(name, str):
-                continue
+            if isinstance(name, str) and name.endswith(("_data", "_inputs")):
+                for field, field_value in _input_fields(value):
+                    add(field, field_value)
+            else:
+                add(name, value)
 
-            # `<model>_id` — FK auto-discovery in org_resolution.
-            if name.endswith("_id"):
-                org_id = resolve_org_id(name, value, request_cache)
-                if org_id:
-                    return org_id
-                continue
+        # Bare `id` / `ids` — model derived from the mutation's return type
+        # or an `org_resource_model` class attribute.
+        if bare_ids and info is not None:
+            model_name = _model_for_mutation(info)
+            if model_name:
+                named[(model_name, None)].extend(bare_ids)
 
-            # Bare `id` / `ids` — model derived from the mutation's
-            # return type or an `org_resource_model` class attribute.
-            if name in ("id", "ids"):
-                if info is None:
-                    continue
-                model_name = _model_for_mutation(info)
-                if not model_name:
-                    continue
-                pk = value[0] if name == "ids" and value else value
-                if pk and not isinstance(pk, (str, int)):
-                    continue
-                org_id = resolve_via_model(model_name, pk, request_cache)
-                if org_id:
-                    return org_id
-                continue
-
-            # `*_data` input objects — recurse into their `*_id` fields.
-            if name.endswith("_data"):
-                org_id = cls._resolve_from_input_value(value, request_cache)
-                if org_id:
-                    return org_id
-
-        token_id = kwargs.get("token_id")
-        if token_id:
-            return cls._lookup_token_org(request, token_id)
-
-        return None
-
-    @classmethod
-    def _resolve_from_input_value(cls, value, request_cache):
-        """Walk an input object (or list of them) for any `<model>_id`."""
-        items = value if isinstance(value, (list, tuple)) else [value]
-        for item in items:
-            if item is None:
-                continue
-            try:
-                entries = (
-                    item.items()
-                    if hasattr(item, "items")
-                    else getattr(item, "__dict__", {}).items()
+        for (model_name, kwarg), values in named.items():
+            values = list(dict.fromkeys(values))
+            # One ID: the shared lookup, cached in Redis. A miss there may be
+            # stale, so a miss, and every list, takes one query.
+            if len(values) == 1:
+                org_id = (
+                    resolve_org_id(kwarg, values[0], request_cache)
+                    if kwarg
+                    else resolve_via_model(model_name, values[0], request_cache)
                 )
-            except Exception:
-                continue
-            for key, val in entries:
-                if not val or not isinstance(key, str):
+                if org_id:
+                    org_ids.add(org_id)
                     continue
-                if key in ("organisation_id", "org_id"):
-                    return str(val)
-                if key.endswith("_id"):
-                    org_id = resolve_org_id(key, val, request_cache)
-                    if org_id:
-                        return org_id
-        return None
+            org_ids |= resolve_org_ids_via_model(model_name, values, request_cache)
+
+        return {str(org_id) for org_id in org_ids if org_id}
 
     @classmethod
     def _lookup_token_org(cls, request, token_id):
         """token_id spans UserToken / ServiceAccountToken /
-        EnvironmentToken; probe in order, stop
+        EnvironmentToken / SCIMToken; probe in order, stop
         on first hit. UUIDs are globally unique so collisions can't
         happen."""
         from api.models import (
             EnvironmentToken,
+            SCIMToken,
             ServiceAccountToken,
             UserToken,
         )
@@ -407,20 +432,15 @@ class OrgSSOEnforcementMiddleware:
             except EnvironmentToken.DoesNotExist:
                 pass
 
+        if not org_id:
+            try:
+                st = SCIMToken.objects.only("organisation_id").get(id=token_id)
+                org_id = str(st.organisation_id)
+            except SCIMToken.DoesNotExist:
+                pass
+
         request_cache[cache_key] = org_id
         return org_id
-
-
-def _input_fields(value):
-    """The (name, value) pairs of an input object, or of each one in a list."""
-    items = value if isinstance(value, (list, tuple)) else [value]
-    for item in items:
-        if item is None:
-            continue
-        if hasattr(item, "items"):
-            yield from item.items()
-        else:
-            yield from getattr(item, "__dict__", {}).items()
 
 
 class OrgPendingDeletionError(GraphQLError):
@@ -443,14 +463,6 @@ class OrgDeletionLockMiddleware:
 
     _LOCK_CACHE_ATTR = "_org_deletion_lock_cache"
 
-    # Argument names the shared resolver doesn't map to a model.
-    _KWARG_MODELS = {
-        "folder_id": "SecretFolder",
-        "authentication_id": "ProviderCredentials",
-        "source_rotating_secret_id": "RotatingSecret",
-        "source_dynamic_secret_id": "DynamicSecret",
-    }
-
     def resolve(self, next, root, info: GraphQLResolveInfo, **kwargs):
         request = info.context
         user = getattr(request, "user", None)
@@ -458,7 +470,8 @@ class OrgDeletionLockMiddleware:
         if not kwargs or not user or not user.is_authenticated:
             return next(root, info, **kwargs)
 
-        for org_id in sorted(self._org_ids(request, kwargs, info)):
+        org_ids = OrgSSOEnforcementMiddleware._org_ids(request, kwargs, info)
+        for org_id in sorted(org_ids):
             if not self._is_locked(request, org_id):
                 continue
             if getattr(_output_graphene_type(info), "bypass_org_deletion_lock", False):
@@ -466,67 +479,6 @@ class OrgDeletionLockMiddleware:
             raise OrgPendingDeletionError(org_id)
 
         return next(root, info, **kwargs)
-
-    @classmethod
-    def _org_ids(cls, request, kwargs, info):
-        """Every org the arguments name. The shared resolver stops at the first
-        match and skips bare `id`s inside input objects, so a bulk mutation could
-        list a locked org's objects after another org's."""
-        id_cache_attr = OrgSSOEnforcementMiddleware._ID_CACHE_ATTR
-        request_cache = getattr(request, id_cache_attr, None)
-        if request_cache is None:
-            request_cache = {}
-            setattr(request, id_cache_attr, request_cache)
-
-        org_ids = {OrgSSOEnforcementMiddleware._resolve_org_id(request, kwargs, info)}
-        bare_ids = []
-        # (model, kwarg name or None for a bare id) -> IDs
-        named = defaultdict(list)
-
-        def add(name, value):
-            if not value or not isinstance(name, str):
-                return
-            values = value if isinstance(value, (list, tuple)) else [value]
-            values = [item for item in values if isinstance(item, (str, int))]
-            if name in ("organisation_id", "org_id"):
-                org_ids.update(str(item) for item in values)
-            elif name in ("id", "ids"):
-                bare_ids.extend(values)
-            elif name in cls._KWARG_MODELS:
-                named[(cls._KWARG_MODELS[name], None)].extend(values)
-            else:
-                kwarg = name[:-1] if name.endswith("_ids") else name
-                model_name = model_for_kwarg(kwarg)
-                if model_name:
-                    named[(model_name, kwarg)].extend(values)
-
-        for name, value in kwargs.items():
-            if isinstance(name, str) and name.endswith(("_data", "_inputs")):
-                for field, field_value in _input_fields(value):
-                    add(field, field_value)
-            else:
-                add(name, value)
-
-        if bare_ids and info is not None:
-            model_name = _model_for_mutation(info)
-            if model_name:
-                named[(model_name, None)].extend(bare_ids)
-
-        for (model_name, kwarg), values in named.items():
-            # One ID: the shared, cached lookup. Its FK path can cross a NULL,
-            # so what it can't resolve, and every list, takes one query.
-            if len(values) == 1:
-                org_id = (
-                    resolve_org_id(kwarg, values[0], request_cache)
-                    if kwarg
-                    else resolve_via_model(model_name, values[0], request_cache)
-                )
-                if org_id:
-                    org_ids.add(org_id)
-                    continue
-            org_ids |= resolve_org_ids_via_model(model_name, values, request_cache)
-
-        return {str(org_id) for org_id in org_ids if org_id}
 
     @classmethod
     def _is_locked(cls, request, org_id):
@@ -541,17 +493,28 @@ class OrgDeletionLockMiddleware:
         return request_cache[key]
 
 
+class IPDecision(NamedTuple):
+    """What an organisation's network policies say about a user's address."""
+
+    # Only looked up on paid plans, the free one has no policies
+    is_outsider: bool = False
+    # The organisation's name, if it refuses the address
+    refused_by: Optional[str] = None
+
+
 class IPWhitelistMiddleware:
     """
     Graphene middleware to enforce network access policy for human users
-    based on their organisation membership and IP address.
+    based on their organisation membership and IP address, for every
+    organisation the arguments name.
     """
+
+    _DECISION_CACHE_ATTR = "_org_ip_decision_cache"
 
     def resolve(self, next, root, info: GraphQLResolveInfo, **kwargs):
         request = info.context
         user = getattr(request, "user", None)
 
-        organisation_id = kwargs.get("organisation_id")
         if not user or not user.is_authenticated:
             # Only top-level fields need the check; nested ones resolve under a
             # field that passed it. A mutation that ends the session (account
@@ -560,47 +523,94 @@ class IPWhitelistMiddleware:
                 return next(root, info, **kwargs)
             raise GraphQLError("Authentication required")
 
-        if not organisation_id:
-            # If the operation doesn't involve an org, skip check
+        if not kwargs:
             return next(root, info, **kwargs)
 
-        org = Organisation.objects.get(id=organisation_id)
-
-        if org.plan == Organisation.FREE_PLAN:
-            return next(root, info, **kwargs)
-
-        else:
-            from ee.access.utils.network import is_ip_allowed
-
-            try:
-                org_member = OrganisationMember.objects.get(
-                    organisation_id=organisation_id,
-                    user_id=user.userId,
-                    deleted_at__isnull=True,
-                )
-            except OrganisationMember.DoesNotExist:
+        organisation_id = str(kwargs.get("organisation_id"))
+        org_ids = OrgSSOEnforcementMiddleware._org_ids(request, kwargs, info)
+        for org_id in sorted(org_ids):
+            decision = self._get_decision(request, user, org_id)
+            # Other arguments can name an org the user isn't in yet, such as an
+            # invite's. The resolver decides about those.
+            if decision.is_outsider and org_id == organisation_id:
                 raise GraphQLError("You are not a member of this organisation")
+            if decision.refused_by is not None:
+                raise IPRestrictedError(decision.refused_by)
 
-            ip = get_client_ip(request)
+        return next(root, info, **kwargs)
 
-            # Only this organisation's policies are ever enforced
-            account_policies = org_member.network_policies.filter(
-                organisation_id=organisation_id
+    @classmethod
+    def ip_restricted_by(cls, request, user, org_id):
+        """The org's name if its policies don't allow this member's address,
+        else None."""
+        return cls._get_decision(request, user, org_id).refused_by
+
+    @classmethod
+    def _get_decision(cls, request, user, org_id):
+        """Decided once per org and request, except for an outsider: accepting
+        an invite can make them a member, and the rest of the request must then
+        follow the org's policies."""
+        decisions = getattr(request, cls._DECISION_CACHE_ATTR, None)
+        if decisions is None:
+            decisions = {}
+            setattr(request, cls._DECISION_CACHE_ATTR, decisions)
+
+        if org_id in decisions:
+            return decisions[org_id]
+
+        decision = cls._decide(request, user, org_id)
+        if not decision.is_outsider:
+            decisions[org_id] = decision
+        return decision
+
+    @staticmethod
+    def _decide(request, user, org_id):
+        try:
+            org = Organisation.objects.get(id=org_id)
+        except Organisation.DoesNotExist:
+            return IPDecision()
+
+        # Network policies aren't part of the free plan
+        if org.plan == Organisation.FREE_PLAN:
+            return IPDecision()
+
+        from ee.access.utils.network import is_ip_allowed
+
+        try:
+            org_member = OrganisationMember.objects.get(
+                organisation_id=org_id,
+                user_id=user.userId,
+                deleted_at__isnull=True,
             )
-            global_policies = (
-                NetworkAccessPolicy.objects.filter(
-                    organisation_id=organisation_id, is_global=True
-                )
-                if org.plan == Organisation.ENTERPRISE_PLAN
-                else []
-            )
+        except OrganisationMember.DoesNotExist:
+            return IPDecision(is_outsider=True)
 
-            all_policies = list(chain(account_policies, global_policies))
+        ip = get_client_ip(request)
 
-            if not all_policies or is_ip_allowed(ip, all_policies):
-                return next(root, info, **kwargs)
+        # Only this organisation's policies are ever enforced
+        account_policies = org_member.network_policies.filter(organisation_id=org_id)
+        global_policies = (
+            NetworkAccessPolicy.objects.filter(organisation_id=org_id, is_global=True)
+            if org.plan == Organisation.ENTERPRISE_PLAN
+            else []
+        )
 
-            raise IPRestrictedError(org_member.organisation.name)
+        all_policies = list(chain(account_policies, global_policies))
+
+        if not all_policies or is_ip_allowed(ip, all_policies):
+            return IPDecision()
+        return IPDecision(refused_by=org.name)
 
     def get_client_ip(self, request):
         return get_client_ip(request)
+
+
+def org_refuses_session(request, org_id) -> bool:
+    """Whether the SSO or network middleware would refuse a request that names
+    this org. For views outside GraphQL that act on an org with the browser
+    session."""
+    user, org_id = request.user, str(org_id)
+    return (
+        OrgSSOEnforcementMiddleware.sso_required_by(request, user, org_id) is not None
+        or IPWhitelistMiddleware.ip_restricted_by(request, user, org_id) is not None
+    )

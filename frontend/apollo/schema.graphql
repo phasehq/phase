@@ -178,8 +178,8 @@ type OrganisationSSOProviderType {
   createdAt: DateTime!
   updatedAt: DateTime!
   publicConfig: JSONString
-  createdBy: OrganisationMemberType
-  updatedBy: OrganisationMemberType
+  createdBy: MemberSummaryType
+  updatedBy: MemberSummaryType
 }
 
 """An enumeration."""
@@ -189,6 +189,33 @@ enum ApiOrganisationSSOProviderProviderTypeChoices {
 
   """Okta"""
   OKTA
+}
+
+"""
+Who a member is, without their apps, tokens or policies. For queries
+that don't name an organisation, and for invites.
+"""
+type MemberSummaryType {
+  id: ID!
+  email: String
+  fullName: String
+  avatarUrl: String
+  self: Boolean
+}
+
+type NetworkAccessPolicyType {
+  id: String!
+  name: String!
+
+  """
+  Comma-separated list of IP addresses or CIDR ranges (e.g. 192.168.1.1, 10.0.0.0/24)
+  """
+  allowedIps: String!
+  isGlobal: Boolean!
+  createdAt: DateTime!
+  createdBy: OrganisationMemberType
+  updatedAt: DateTime!
+  updatedBy: OrganisationMemberType
 }
 
 type OrganisationMemberType {
@@ -423,21 +450,6 @@ type ServiceAccountTokenType {
   expiresAt: DateTime
   lastUsedAt: DateTime
   lastUsed: DateTime
-}
-
-type NetworkAccessPolicyType {
-  id: String!
-  name: String!
-
-  """
-  Comma-separated list of IP addresses or CIDR ranges (e.g. 192.168.1.1, 10.0.0.0/24)
-  """
-  allowedIps: String!
-  isGlobal: Boolean!
-  createdAt: DateTime!
-  createdBy: OrganisationMemberType
-  updatedAt: DateTime!
-  updatedBy: OrganisationMemberType
 }
 
 type IdentityType {
@@ -917,7 +929,7 @@ type PhaseLicenseType {
   signatureDate: String
   issuingAuthority: String
   isActivated: Boolean
-  organisationOwner: OrganisationMemberType
+  organisationOwner: MemberSummaryType
 }
 
 enum PlanTier {
@@ -966,13 +978,19 @@ type OrganisationMemberInviteType {
   organisation: OrganisationType!
   apps: [AppMembershipType!]!
   role: RoleType
-  invitedBy: OrganisationMemberType
-  invitedByServiceAccount: ServiceAccountType
+  invitedBy: MemberSummaryType
+  invitedByServiceAccount: ServiceAccountSummaryType
   inviteeEmail: String!
   valid: Boolean!
   createdAt: DateTime
   updatedAt: DateTime!
   expiresAt: DateTime!
+}
+
+"""`MemberSummaryType` for a service account."""
+type ServiceAccountSummaryType {
+  id: ID!
+  name: String!
 }
 
 """

@@ -17,8 +17,11 @@ jest.mock('@/contexts/userContext', () => ({
 let mockOrganisations: object[] = []
 jest.mock('@apollo/client', () => ({
   useLazyQuery: () => [jest.fn(), { data: { organisations: mockOrganisations }, loading: false }],
-  useMutation: () => [jest.fn()],
+  useMutation: (_mutation: unknown, options: object) => [
+    (variables: object) => mockSend({ ...options, ...variables }),
+  ],
 }))
+const mockSend = jest.fn()
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -61,6 +64,20 @@ describe('OrganisationProvider', () => {
     await render()
 
     expect(active()).toBe('Acme')
+  })
+
+  it('restores keys the server is missing without the user noticing', async () => {
+    const { getLocalKeyring } = require('@/utils/localStorage')
+    getLocalKeyring.mockReturnValue({ keyring: 'local-k', recovery: 'local-r' })
+    mockOrganisations = [{ ...acme, keyring: '', recovery: '', identityKey: 'id' }]
+    await render()
+
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: { background: true },
+        variables: expect.objectContaining({ orgId: 'org-1', wrappedKeyring: 'local-k' }),
+      })
+    )
   })
 
   it('does not select an only org that is pending deletion', async () => {
