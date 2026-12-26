@@ -1,5 +1,5 @@
-"""Seat changes are billed once the count has settled: an hour after the last
-one, or every six hours while they keep coming."""
+"""An organisation's seats are synced to Stripe in the background, once an hour
+at most, however many changes were made."""
 
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
@@ -26,9 +26,6 @@ class Worker:
         self.now = 1_000_000.0
         self.jobs = []
 
-    def time(self):
-        return self.now
-
     def enqueue_in(self, delay, func, *args, queue_name):
         assert queue_name == "default"
         self.jobs.append((self.now + delay.total_seconds(), func, args))
@@ -47,8 +44,8 @@ class Worker:
 def worker():
     worker = Worker()
     with override_settings(APP_HOST="cloud", CACHES=LOCMEM), patch.object(
-        seats, "time", worker
-    ), patch.object(seats.django_rq, "get_scheduler", return_value=worker):
+        seats.django_rq, "get_scheduler", return_value=worker
+    ):
         seats.cache.clear()
         yield worker
 
@@ -71,7 +68,7 @@ def organisation(transactional_db):
     return Organisation.objects.get(id=organisation.id)
 
 
-class TestSettling:
+class TestHourlySync:
     def test_a_change_is_billed_an_hour_later(self, worker, bill, organisation):
         seats.schedule_seat_sync(organisation)
         worker.advance(59 * MINUTE)
@@ -80,42 +77,34 @@ class TestSettling:
         worker.advance(MINUTE)
         bill.assert_called_once_with(organisation)
 
-    def test_a_burst_is_billed_once(self, worker, bill, organisation):
+    def test_changes_within_the_hour_share_one_sync(self, worker, bill, organisation):
         for _ in range(10):
             seats.schedule_seat_sync(organisation)
-            worker.advance(1)
+            worker.advance(5 * MINUTE)
+        assert len(worker.jobs) == 1
+
         worker.advance(3 * HOUR)
-
         assert bill.call_count == 1
 
-    def test_a_later_change_gets_its_own_hour(self, worker, bill, organisation):
+    def test_steady_changes_are_billed_every_hour(self, worker, bill, organisation):
+        for _ in range(6 * 4):
+            seats.schedule_seat_sync(organisation)
+            worker.advance(15 * MINUTE)
+
+        assert 5 <= bill.call_count <= 6
+
+    def test_a_change_during_the_sync_gets_its_own(self, worker, bill, organisation):
+        bill.side_effect = lambda org: (
+            bill.call_count == 1 and seats.schedule_seat_sync(org)
+        )
         seats.schedule_seat_sync(organisation)
-        worker.advance(55 * MINUTE)
-        seats.schedule_seat_sync(organisation)
-
-        # The first change is due, but the second may still be undone.
-        worker.advance(59 * MINUTE)
-        bill.assert_not_called()
-        worker.advance(MINUTE)
+        worker.advance(HOUR)
         assert bill.call_count == 1
 
-    def test_changes_that_never_settle_are_still_billed(
-        self, worker, bill, organisation
-    ):
-        def keep_changing(hours):
-            for _ in range(hours * 2):
-                seats.schedule_seat_sync(organisation)
-                worker.advance(30 * MINUTE)
+        worker.advance(HOUR)
+        assert bill.call_count == 2
 
-        keep_changing(hours=5)
-        bill.assert_not_called()
-        keep_changing(hours=2)
-        assert bill.call_count == 1
-        # The six hours start again.
-        keep_changing(hours=4)
-        assert bill.call_count == 1
-
-    def test_organisations_settle_separately(self, worker, bill, organisation):
+    def test_organisations_are_synced_separately(self, worker, bill, organisation):
         other = Organisation.objects.create(
             name="Other", identity_key="00" * 32, stripe_subscription_id="sub_456"
         )
@@ -126,9 +115,14 @@ class TestSettling:
 
         bill.assert_called_once_with(organisation)
 
-    def test_a_lost_cache_does_not_lose_the_change(self, worker, bill, organisation):
+    def test_a_queue_error_does_not_block_the_next_change(
+        self, worker, bill, organisation
+    ):
+        with patch.object(
+            seats.django_rq, "get_scheduler", side_effect=ConnectionError
+        ):
+            seats.schedule_seat_sync(organisation)
         seats.schedule_seat_sync(organisation)
-        seats.cache.clear()
         worker.advance(HOUR)
 
         bill.assert_called_once_with(organisation)

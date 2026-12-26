@@ -1,10 +1,6 @@
-"""Bills seat changes once the count has settled, not as each one is made.
+"""Syncs an organisation's seat count to Stripe in the background, at most
+once an hour, so changes made close together are billed as one."""
 
-A seat added and removed again within the hour is never billed, and a burst of
-changes is billed as one.
-"""
-
-import time
 from datetime import timedelta
 
 import django_rq
@@ -15,19 +11,11 @@ from django.db import transaction
 from api.models import Organisation
 from ee.billing.stripe import update_stripe_subscription_seats
 
-SEAT_SYNC_DELAY = timedelta(hours=1)
-# Seats that keep changing are still billed this often.
-SEAT_SYNC_MAX_WAIT = timedelta(hours=6)
-
-_CACHE_TTL = 24 * 60 * 60
+SEAT_SYNC_INTERVAL = timedelta(hours=1)
 
 
-def _first_change_key(organisation_id):
-    return f"ee.billing.seats.first_change:{organisation_id}"
-
-
-def _last_change_key(organisation_id):
-    return f"ee.billing.seats.last_change:{organisation_id}"
+def _pending_key(organisation_id):
+    return f"ee.billing.seat_sync_pending:{organisation_id}"
 
 
 def schedule_seat_sync(organisation):
@@ -40,29 +28,19 @@ def schedule_seat_sync(organisation):
 
 
 def _enqueue_seat_sync(organisation_id):
-    changed_at = time.time()
-    cache.add(_first_change_key(organisation_id), changed_at, timeout=_CACHE_TTL)
-    cache.set(_last_change_key(organisation_id), changed_at, timeout=_CACHE_TTL)
-    # One job per change, not one shared id: a job rescheduled while it runs
-    # would inherit the expiry of the run that is ending, and be lost.
-    django_rq.get_scheduler("scheduled-jobs").enqueue_in(
-        SEAT_SYNC_DELAY,
-        sync_seats,
-        organisation_id,
-        changed_at,
-        queue_name="default",
-    )
-
-
-def sync_seats(organisation_id, changed_at):
-    """Bill the organisation for the seats it has now, unless a later change
-    is still settling: that change has its own job."""
-    last_change = cache.get(_last_change_key(organisation_id), changed_at)
-    first_change = cache.get(_first_change_key(organisation_id), changed_at)
-    waited = time.time() - first_change
-    if last_change > changed_at and waited < SEAT_SYNC_MAX_WAIT.total_seconds():
+    key = _pending_key(organisation_id)
+    if cache.get(key):
         return
-    cache.delete(_first_change_key(organisation_id))
+    django_rq.get_scheduler("scheduled-jobs").enqueue_in(
+        SEAT_SYNC_INTERVAL, sync_seats, organisation_id, queue_name="default"
+    )
+    # Outlives the wait, but not by much: a lost job must not block the next.
+    cache.set(key, True, timeout=2 * SEAT_SYNC_INTERVAL.total_seconds())
+
+
+def sync_seats(organisation_id):
+    # Cleared before counting, so a change made from here on gets its own sync.
+    cache.delete(_pending_key(organisation_id))
 
     # Pending deletion: not billed. Restoring the organisation syncs its seats.
     organisation = Organisation.objects.filter(
