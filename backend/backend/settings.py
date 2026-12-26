@@ -234,6 +234,7 @@ SITE_ID = 1
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     # Strip /service prefix so cloud (ALB forwards /service/* verbatim) and
     # self-hosted (nginx strips /service/) hit the same routes.
     "backend.middleware.ServicePrefixMiddleware",
