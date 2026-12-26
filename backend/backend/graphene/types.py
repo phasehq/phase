@@ -1583,16 +1583,12 @@ class ProviderCredentialsType(DjangoObjectType):
         )
 
     def resolve_sync_count(self, info):
-        """Count the sync jobs and the Logstreams that will be disrupted if a third-party credential is deleted."""
-        from api.models import LogStream
+        """Count everything that will be disrupted if a third-party credential is deleted."""
+        from api.models import DynamicSecret, LogStream, RotatingSecret
 
-        return (
-            EnvironmentSync.objects.filter(
-                authentication_id=self.id, deleted_at=None
-            ).count()
-            + LogStream.objects.filter(
-                authentication_id=self.id, deleted_at=None
-            ).count()
+        return sum(
+            model.objects.filter(authentication_id=self.id, deleted_at=None).count()
+            for model in (EnvironmentSync, LogStream, DynamicSecret, RotatingSecret)
         )
 
     def resolve_provider(self, info):

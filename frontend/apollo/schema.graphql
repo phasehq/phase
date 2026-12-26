@@ -87,8 +87,9 @@ type Query {
   dynamicSecretCloneSpec(sourceDynamicSecretId: ID!): DynamicSecretCloneSpecType
   rotationProviders: [RotationProviderType]
   rotatingSecrets(secretId: ID, appId: ID, envId: ID, path: String, orgId: ID): [RotatingSecretType]
-  rotationProviderImportTemplate(providerId: String!, authenticationId: ID!, templateRef: String!): GenericScalar
-  openaiProjects(authenticationId: ID!): [OpenAIProjectType]
+  rotationProviderImportTemplate(providerId: String!, authenticationId: ID!, environmentId: ID!, templateRef: String!): GenericScalar
+  rotationProviderResources(providerId: String!, authenticationId: ID!, environmentId: ID!, resourceType: String!, config: GenericScalar): [RotationProviderResourceType]
+  rotationExistingCredentials(providerId: String, authenticationId: ID, config: GenericScalar, rotatingSecretId: ID, environmentId: ID): [RotationExistingCredentialType!]
   rotationCloneSpec(sourceRotatingSecretId: ID!): RotationCloneSpecType
   logStreams(organisationId: ID!): [LogStreamType]
   logStreamDeliveries(streamId: ID!, limit: Int, offset: Int, status: String): LogStreamDeliveryHistoryType
@@ -1471,6 +1472,17 @@ type RotationProviderType {
   credentialSchema: GenericScalar!
   configSchema: GenericScalar!
   outputSchema: GenericScalar!
+  keyNamePrefix: String!
+  credentialIdLabel: String!
+  templateImport: RotationTemplateImportType
+  credentialProvider: String!
+  minRotationIntervalSeconds: Int!
+  appliesSlowly: Boolean!
+}
+
+type RotationTemplateImportType {
+  label: String!
+  helpText: String!
 }
 
 type RotatingSecretType {
@@ -1559,6 +1571,9 @@ enum ApiRotatingSecretCredentialStatusChoices {
 
   """Revoke Failed"""
   REVOKE_FAILED
+
+  """External"""
+  EXTERNAL
 }
 
 type RotatingSecretEventType {
@@ -1622,10 +1637,21 @@ enum ApiRotatingSecretEventEventTypeChoices {
   HEALTH_RECOVERED
 }
 
-type OpenAIProjectType {
+type RotationProviderResourceType {
   id: String!
   name: String!
-  status: String
+  description: String!
+}
+
+type RotationExistingCredentialType {
+  id: String!
+  name: String!
+  isActive: Boolean!
+  createdAt: DateTime
+  lastUsedAt: DateTime
+  lastUsedBy: String!
+  lastUseKnown: Boolean!
+  metadata: GenericScalar!
 }
 
 """Sanitised prefill payload — plaintext key names, no credential values."""
@@ -2055,11 +2081,14 @@ type Mutation {
   createDynamicSecretLease(name: String, secretId: ID!, ttl: Int): LeaseDynamicSecret
   renewDynamicSecretLease(leaseId: ID!, ttl: Int): RenewLeaseMutation
   revokeDynamicSecretLease(leaseId: ID!): RevokeLeaseMutation
-  createRotatingSecret(authenticationId: ID!, config: GenericScalar!, description: String, environmentId: ID!, keyMap: [KeyMapInput]!, name: String!, organisationId: ID!, path: String, provider: String!, revocationDelaySeconds: Int, rotationIntervalSeconds: Int!): CreateRotatingSecretMutation
+  createRotatingSecret(authenticationId: ID!, config: GenericScalar!, description: String, environmentId: ID!, keyMap: [KeyMapInput]!, name: String!, organisationId: ID!, path: String, provider: String!, revocationDelaySeconds: Int, rotationIntervalSeconds: Int!, takeOver: [RotationTakeOverInput!]): CreateRotatingSecretMutation
   updateRotatingSecret(authenticationId: ID, config: GenericScalar, description: String, isActive: Boolean, name: String, revocationDelaySeconds: Int, rotatingSecretId: ID!, rotationIntervalSeconds: Int): UpdateRotatingSecretMutation
   deleteRotatingSecret(rotatingSecretId: ID!): DeleteRotatingSecretMutation
   rotateRotatingSecret(rotatingSecretId: ID!): ManualRotateRotatingSecretMutation
   revokeRotatingSecretCredential(credentialId: ID!): RevokeRotatingSecretCredentialMutation
+
+  """Make room on a user that is out of credentials, then rotate."""
+  takeOverRotatingSecretCredentials(rotatingSecretId: ID!, takeOver: [RotationTakeOverInput!]!): TakeOverRotatingSecretCredentialsMutation
   pauseRotatingSecret(rotatingSecretId: ID!): PauseRotatingSecretMutation
   resumeRotatingSecret(rotatingSecretId: ID!): ResumeRotatingSecretMutation
 
@@ -2914,6 +2943,15 @@ type CreateRotatingSecretMutation {
   rotatingSecret: RotatingSecretType
 }
 
+"""
+Consent to revoke a credential Phase didn't make: now, or once a
+rotation needs its room.
+"""
+input RotationTakeOverInput {
+  id: String!
+  revokeNow: Boolean!
+}
+
 type UpdateRotatingSecretMutation {
   rotatingSecret: RotatingSecretType
 }
@@ -2928,6 +2966,11 @@ type ManualRotateRotatingSecretMutation {
 
 type RevokeRotatingSecretCredentialMutation {
   ok: Boolean
+}
+
+"""Make room on a user that is out of credentials, then rotate."""
+type TakeOverRotatingSecretCredentialsMutation {
+  rotatingSecret: RotatingSecretType
 }
 
 type PauseRotatingSecretMutation {

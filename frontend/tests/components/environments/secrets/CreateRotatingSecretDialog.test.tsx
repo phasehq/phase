@@ -9,6 +9,11 @@ jest.mock(
   { virtual: true }
 )
 jest.mock(
+  '@/graphql/queries/secrets/rotation/getRotationExistingCredentials.gql',
+  () => ({ GetRotationExistingCredentials: 'GetRotationExistingCredentials' }),
+  { virtual: true }
+)
+jest.mock(
   '@/graphql/queries/secrets/rotation/getRotationProviders.gql',
   () => ({ GetRotationProviders: 'GetRotationProviders' }),
   { virtual: true }
@@ -19,8 +24,8 @@ jest.mock(
   { virtual: true }
 )
 jest.mock(
-  '@/graphql/queries/secrets/rotation/getOpenAIProjects.gql',
-  () => ({ GetOpenAIProjects: 'GetOpenAIProjects' }),
+  '@/graphql/queries/secrets/rotation/getRotationProviderResources.gql',
+  () => ({ GetRotationProviderResources: 'GetRotationProviderResources' }),
   { virtual: true }
 )
 jest.mock(

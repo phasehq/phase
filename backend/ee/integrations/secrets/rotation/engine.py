@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager, suppress
 from datetime import timedelta
 from typing import Optional
 
@@ -11,11 +12,11 @@ from django.apps import apps
 from django.db import transaction
 from django.utils import timezone
 from django_rq import job
-from api.utils.crypto import encrypt_asymmetric
+from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric
 from api.utils.organisation_deletion import organisation_is_locked
 from api.utils.resource_deletion import environment_is_locked
 from api.utils.secrets import get_environment_keys
-from api.utils.syncing.auth import get_credentials
+from api.utils.syncing.auth import decrypt_credentials, get_credentials
 
 from ee.integrations.secrets.providers.exceptions import (
     ProviderConfigError,
@@ -26,6 +27,7 @@ from ee.integrations.secrets.providers.exceptions import (
 from ee.integrations.secrets.providers.sanitize import sanitize
 
 from .providers import get_provider
+from .utils import check_account, target_in_use, untracked_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,12 @@ QUEUE_NAME = "scheduled-jobs"
 MINT_BACKOFF_SECONDS = (60, 300, 1800, 7200)
 REVOKE_BACKOFF_SECONDS = (60, 300, 1800, 7200, 21600, 43200, 86400)
 MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5
+# How often to look whether a slow provider has applied a change, and when
+# waiting for it becomes a problem to report.
+SETTLE_POLL = timedelta(minutes=1)
+SETTLE_LIMIT = timedelta(minutes=30)
+# When a run that was killed is picked up again. Longer than a job can take.
+IF_KILLED_DELAY = timedelta(minutes=5)
 
 
 def record_event(
@@ -128,6 +136,114 @@ def encrypt_values_for_env(values: dict, environment) -> dict:
     return {k: encrypt_asymmetric(str(v), env_pubkey) for k, v in values.items()}
 
 
+def _live_values(rotating_secret, *, exclude_id=None) -> list[dict]:
+    """Values of the credentials that must keep working, newest first."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    credentials = (
+        rotating_secret.credentials.filter(
+            status__in=[
+                RotatingSecretCredential.PENDING,
+                RotatingSecretCredential.ACTIVE,
+                RotatingSecretCredential.EXPIRING,
+            ]
+        )
+        .exclude(id=exclude_id)
+        .order_by("-created_at")
+    )
+    env_pubkey, env_privkey = get_environment_keys(rotating_secret.environment_id)
+    return [
+        {
+            key: decrypt_asymmetric(value, env_privkey, env_pubkey)
+            for key, value in (credential.encrypted_values or {}).items()
+        }
+        for credential in credentials
+    ]
+
+
+def _live_kwargs(provider_cls, rotating_secret, *, exclude_id=None) -> dict:
+    if not provider_cls.uses_live_values:
+        return {}
+    return {"live_values": _live_values(rotating_secret, exclude_id=exclude_id)}
+
+
+@contextmanager
+def _held(provider_cls, rotating_secret):
+    """Holds the rotating secret while a revoke reads and replaces the live
+    set, so it can't drop what a rotation is minting."""
+    if not provider_cls.uses_live_values:
+        yield
+        return
+    with transaction.atomic():
+        apps.get_model("api", "RotatingSecret").objects.select_for_update().get(
+            id=rotating_secret.id
+        )
+        yield
+
+
+def _service_credentials(rotating_secret) -> dict:
+    # ProviderCredentials FK is SET_NULL on delete — surface a typed error
+    # so the failure path records the event and pauses the schedule.
+    if not rotating_secret.authentication_id:
+        raise ProviderConfigError(
+            "Rotating secret has no root credentials",
+            user_message=(
+                "Service credentials are missing. Reattach a provider credential "
+                "in the rotating-secret config and resume rotation."
+            ),
+        )
+    return get_credentials(rotating_secret.authentication_id)
+
+
+def _is_settled(rotating_secret) -> bool:
+    provider_cls = get_provider(rotating_secret.provider)
+    if not provider_cls.applies_slowly or not rotating_secret.authentication_id:
+        return True
+    return provider_cls.is_settled(
+        get_credentials(rotating_secret.authentication_id), rotating_secret.config
+    )
+
+
+def _is_minting(rotating_secret) -> bool:
+    """Whether the provider still has steps of the last mint to take."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    provider_cls = get_provider(rotating_secret.provider)
+    if (
+        not provider_cls.applies_slowly
+        or not rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING
+        ).exists()
+    ):
+        return False
+    try:
+        return not provider_cls.finish_mint(
+            _service_credentials(rotating_secret), rotating_secret.config
+        )
+    except ProviderNotFound:
+        # Someone deleted what it was minting on, so a new mint starts over.
+        return False
+
+
+def _wait_until_settled(rotating_secret) -> None:
+    """Come back for a change the provider is still applying. Not a failure,
+    unless it never ends."""
+    RotatingSecret = apps.get_model("api", "RotatingSecret")
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    if (
+        rotating_secret.health == RotatingSecret.HEALTHY
+        and rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING,
+            created_at__lt=timezone.now() - SETTLE_LIMIT,
+        ).exists()
+    ):
+        name = get_provider(rotating_secret.provider).name
+        _set_health(
+            rotating_secret,
+            RotatingSecret.DEGRADED,
+            reason=f"{name} is taking unusually long to apply the new credential.",
+        )
+    _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL, trigger_syncs=False)
+
+
 def _set_health(rotating_secret, status, *, reason: str = ""):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
     prior = rotating_secret.health
@@ -200,14 +316,36 @@ def _cancel_job(job_id: Optional[str]) -> None:
         logger.debug("Could not cancel scheduled job %s", job_id, exc_info=True)
 
 
+@contextmanager
+def _picked_up_if_killed(job_function, *args, **kwargs):
+    """Books another run, for when a deploy or a crash kills this one before
+    it can schedule what comes next."""
+    booked = _scheduler().enqueue_at(
+        timezone.now() + IF_KILLED_DELAY, job_function, *args, **kwargs
+    )
+    try:
+        yield
+    finally:
+        _cancel_job(booked.id)
+        # Cancelling leaves the job's data in Redis for good.
+        with suppress(Exception):
+            booked.delete()
+
+
 def _schedule_next_rotation(
     rotating_secret, *, delay: Optional[timedelta] = None, trigger_syncs: bool = True
 ):
     _cancel_job(rotating_secret.rotation_job_id)
     # bool(timedelta(0)) is False — explicit None check so a zero-remaining
     # resume fires immediately instead of waiting a full interval.
-    effective_delay = delay if delay is not None else rotating_secret.rotation_interval
-    when = timezone.now() + effective_delay
+    if delay is None:
+        RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+        # A credential the provider is applying is served as soon as it works.
+        applying = rotating_secret.credentials.filter(
+            status=RotatingSecretCredential.PENDING
+        ).exists()
+        delay = SETTLE_POLL if applying else rotating_secret.rotation_interval
+    when = timezone.now() + delay
     new_job = _scheduler().enqueue_at(when, perform_rotation, rotating_secret.id)
     rotating_secret.rotation_job_id = new_job.id
     rotating_secret.next_rotation_at = when
@@ -238,17 +376,7 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
 
     provider_cls = get_provider(rotating_secret.provider)
-    # ProviderCredentials FK is SET_NULL on delete — surface a typed error
-    # so the failure path records the event and pauses the schedule.
-    if not rotating_secret.authentication_id:
-        raise ProviderConfigError(
-            "Rotating secret has no root credentials",
-            user_message=(
-                "Root credentials are missing. Reattach a provider credential "
-                "in the rotating-secret config and resume rotation."
-            ),
-        )
-    root_creds = get_credentials(rotating_secret.authentication_id)
+    root_creds = _service_credentials(rotating_secret)
 
     attempt_number = rotating_secret.consecutive_failure_count + 1
     record_event(
@@ -262,11 +390,19 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         **actor_kwargs,
     )
 
+    # Break-glass: replacing the whole set drops the others right away.
+    live_kwargs = (
+        {"live_values": []}
+        if manual and provider_cls.uses_live_values
+        else _live_kwargs(provider_cls, rotating_secret)
+    )
     try:
+        check_account(rotating_secret, root_creds)
         result = provider_cls.mint(
             root_creds,
             rotating_secret.config,
             caller_id=str(rotating_secret.id),
+            **live_kwargs,
         )
     except ProviderError as e:
         record_event(
@@ -293,7 +429,11 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
             extra={"rotating_secret_id": rotating_secret.id},
         )
         try:
-            provider_cls.revoke(root_creds, result.provider_credential_id)
+            provider_cls.revoke(
+                root_creds,
+                result.provider_credential_id,
+                **_live_kwargs(provider_cls, rotating_secret),
+            )
         except Exception:
             record_event(
                 rotating_secret,
@@ -308,25 +448,44 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
             user_message="Internal error encrypting the new credential.",
         ) from e
 
+    # Saved before it's known to work, as a killed run would lose it.
+    pending = not result.finished or (
+        not manual
+        and (
+            provider_cls.applies_slowly
+            or (result.wait_until_usable is not None and _has_active(rotating_secret))
+        )
+    )
+    if result.wait_until_usable and not pending:
+        result.wait_until_usable()
     # Savepoint: outer perform_rotation catches ProviderError + returns,
     # which would commit a phantom ACTIVE cred whose key we've revoked.
     try:
         with transaction.atomic():
             cred = RotatingSecretCredential.objects.create(
                 rotating_secret=rotating_secret,
-                status=RotatingSecretCredential.ACTIVE,
+                status=(
+                    RotatingSecretCredential.PENDING
+                    if pending
+                    else RotatingSecretCredential.ACTIVE
+                ),
                 provider_credential_id=result.provider_credential_id,
                 encrypted_values=encrypted,
                 metadata=sanitize(result.metadata),
             )
-            _materialise_secret_rows(rotating_secret, cred)
+            if manual or not pending or not _has_active(rotating_secret):
+                _materialise_secret_rows(rotating_secret, cred)
     except Exception as e:
         logger.exception(
             "DB write failed after mint; attempting compensating revoke",
             extra={"rotating_secret_id": rotating_secret.id},
         )
         try:
-            provider_cls.revoke(root_creds, result.provider_credential_id)
+            provider_cls.revoke(
+                root_creds,
+                result.provider_credential_id,
+                **_live_kwargs(provider_cls, rotating_secret),
+            )
         except Exception:
             record_event(
                 rotating_secret,
@@ -342,6 +501,20 @@ def _mint_once(rotating_secret, *, actor_kwargs: dict, manual: bool):
         ) from e
 
     return cred
+
+
+def _has_active(rotating_secret) -> bool:
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    return rotating_secret.credentials.filter(status=RotatingSecretCredential.ACTIVE).exists()
+
+
+def _activate(rotating_secret, pending) -> None:
+    """Serve a credential the provider has applied. A first one already is."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    if _has_active(rotating_secret):
+        _materialise_secret_rows(rotating_secret, pending)
+    pending.status = RotatingSecretCredential.ACTIVE
+    pending.save(update_fields=["status"])
 
 
 def _retire_prior_credential(rotating_secret, new_credential, *, actor_kwargs: dict):
@@ -370,14 +543,103 @@ def _retire_prior_credential(rotating_secret, new_credential, *, actor_kwargs: d
     prior.save(update_fields=["revoke_job_id"])
 
 
+def _free_credential_slot(rotating_secret, *, actor_kwargs: dict) -> Optional[ProviderError]:
+    """Revoke retired credentials early, oldest first, when the provider
+    can't hold another live one. Returns why it couldn't."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    limit = get_provider(rotating_secret.provider).max_live_credentials
+    if not limit:
+        return None
+    live = list(
+        rotating_secret.credentials.filter(
+            status__in=[
+                RotatingSecretCredential.PENDING,
+                RotatingSecretCredential.ACTIVE,
+                RotatingSecretCredential.EXPIRING,
+                RotatingSecretCredential.REVOKING,
+                RotatingSecretCredential.REVOKE_FAILED,
+                RotatingSecretCredential.EXTERNAL,
+            ]
+        ).order_by("created_at")
+    )
+    retired = [c for c in live if c.status != RotatingSecretCredential.ACTIVE]
+    while len(live) >= limit and retired:
+        oldest = retired.pop(0)
+        _cancel_job(oldest.revoke_job_id)
+        revoke_credential(
+            oldest.id, immediate=True, actor_kwargs=actor_kwargs, reason="credential_limit"
+        )
+        oldest.refresh_from_db()
+        if oldest.status != RotatingSecretCredential.REVOKED and not oldest.revoked_at:
+            message = (
+                f"The provider allows {limit} credentials at once, and Phase couldn't "
+                f"revoke an old one to make room: {oldest.last_failure_reason}"
+            )
+            if oldest.status == RotatingSecretCredential.REVOKE_FAILED:
+                return ProviderConfigError(message, user_message=message)
+            return ProviderTransientError(message, user_message=message)
+        live.remove(oldest)
+    return None
+
+
+def take_over(rotating_secret, revoke_now: dict[str, bool], *, actor_kwargs: dict) -> None:
+    """Track credentials Phase didn't make, by provider ID, as the caller
+    agreed: a rotation that needs their room revokes them. Those mapped to
+    True are revoked now. IDs that aren't live on the user are ignored."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    for existing in untracked_credentials(
+        rotating_secret.environment.app.organisation,
+        rotating_secret.authentication_id,
+        rotating_secret.provider,
+        rotating_secret.config,
+        caller_id=str(rotating_secret.id),
+    ):
+        if existing.id not in revoke_now:
+            continue
+        cred = RotatingSecretCredential.objects.create(
+            rotating_secret=rotating_secret,
+            status=RotatingSecretCredential.EXTERNAL,
+            provider_credential_id=existing.id,
+            metadata={
+                **existing.metadata,
+                "create_date": existing.created_at and existing.created_at.isoformat(),
+            },
+        )
+        if not revoke_now[existing.id]:
+            continue
+        revoke_credential(
+            cred.id, immediate=True, actor_kwargs=actor_kwargs, reason="chosen_by_user"
+        )
+        cred.refresh_from_db()
+        if cred.status != RotatingSecretCredential.REVOKED:
+            raise ProviderConfigError(
+                f"Couldn't revoke {existing.id}",
+                user_message=(
+                    f"Phase couldn't delete {existing.name}: {cred.last_failure_reason}"
+                ),
+            )
+
+
 def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
 
     with transaction.atomic():
         rotating_secret = (
             RotatingSecret.objects.select_for_update().get(id=rotating_secret.id)
         )
-        cred = _mint_once(rotating_secret, actor_kwargs=actor_kwargs, manual=False)
+        try:
+            cred = _mint_once(rotating_secret, actor_kwargs=actor_kwargs, manual=False)
+        except Exception:
+            # The rotating secret is rolled back, so nothing else would remove
+            # a user this attempt created.
+            args = teardown_args(rotating_secret)
+            if run_teardown(**args):
+                teardown_rotating_secret.delay(**args)
+            raise
+        if cred.status == RotatingSecretCredential.PENDING:
+            _schedule_next_rotation(rotating_secret, delay=SETTLE_POLL)
+            return cred
         record_event(
             rotating_secret,
             "rotated",
@@ -396,13 +658,21 @@ def perform_initial_rotation(rotating_secret, *, actor_kwargs: dict):
 
 
 @job(QUEUE_NAME, timeout=120)
-def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: Optional[dict] = None):
+def perform_rotation(
+    rotating_secret_id,
+    *,
+    manual: bool = False,
+    actor_kwargs: Optional[dict] = None,
+    if_killed: bool = False,
+):
     RotatingSecret = apps.get_model("api", "RotatingSecret")
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
     actor_kwargs = actor_kwargs or {}
 
     try:
-        with transaction.atomic():
+        with _picked_up_if_killed(
+            perform_rotation, rotating_secret_id, if_killed=True
+        ), transaction.atomic():
             rs = RotatingSecret.objects.select_for_update().get(
                 id=rotating_secret_id, deleted_at__isnull=True
             )
@@ -426,9 +696,43 @@ def perform_rotation(rotating_secret_id, *, manual: bool = False, actor_kwargs: 
                     rs.id,
                 )
                 return
+            # Another run finished the work of the one that was killed.
+            if if_killed and rs.next_rotation_at and rs.next_rotation_at > timezone.now():
+                return
 
             try:
-                cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=manual)
+                if not _is_settled(rs):
+                    _wait_until_settled(rs)
+                    return
+                cred = (
+                    rs.credentials.filter(status=RotatingSecretCredential.PENDING)
+                    .order_by("-created_at")
+                    .first()
+                )
+                provider_cls = get_provider(rs.provider)
+                if cred:
+                    if provider_cls.applies_slowly and not provider_cls.finish_mint(
+                        _service_credentials(rs), rs.config
+                    ):
+                        _wait_until_settled(rs)
+                        return
+                    _activate(rs, cred)
+                else:
+                    slot_error = _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+                    if slot_error:
+                        raise slot_error
+                    # Freeing a slot is a change to wait for too.
+                    freeing = (
+                        provider_cls.applies_slowly
+                        and rs.credentials.filter(
+                            status=RotatingSecretCredential.REVOKING
+                        ).exists()
+                    )
+                    if not freeing:
+                        cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=manual)
+                    if freeing or cred.status == RotatingSecretCredential.PENDING:
+                        _wait_until_settled(rs)
+                        return
             except ProviderError as e:
                 _handle_mint_failure(rs, e)
                 return
@@ -533,8 +837,26 @@ def _handle_mint_failure(rotating_secret, error: ProviderError):
     _set_health(rotating_secret, RotatingSecret.FAILED, reason=error.user_message)
 
 
+def _check_revoke_later(cred) -> None:
+    _cancel_job(cred.revoke_job_id)
+    new_job = _scheduler().enqueue_at(timezone.now() + SETTLE_POLL, revoke_credential, cred.id)
+    cred.revoke_job_id = new_job.id
+    cred.save(update_fields=["revoke_job_id"])
+
+
 @job(QUEUE_NAME, timeout=120)
-def revoke_credential(credential_id, *, immediate: bool = False, actor_kwargs: Optional[dict] = None):
+def revoke_credential(credential_id, **kwargs):
+    with _picked_up_if_killed(revoke_credential, credential_id):
+        _revoke_credential(credential_id, **kwargs)
+
+
+def _revoke_credential(
+    credential_id,
+    *,
+    immediate: bool = False,
+    actor_kwargs: Optional[dict] = None,
+    reason: Optional[str] = None,
+):
     RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
     actor_kwargs = actor_kwargs or {}
 
@@ -551,6 +873,14 @@ def revoke_credential(credential_id, *, immediate: bool = False, actor_kwargs: O
             return
 
         if cred.status == RotatingSecretCredential.REVOKED and cred.revoked_at is not None:
+            return
+        # Not retired after all: the run that booked this was killed and
+        # rolled back.
+        if not immediate and cred.status in (
+            RotatingSecretCredential.ACTIVE,
+            RotatingSecretCredential.PENDING,
+            RotatingSecretCredential.EXTERNAL,
+        ):
             return
 
         cred.status = RotatingSecretCredential.REVOKING
@@ -571,6 +901,35 @@ def revoke_credential(credential_id, *, immediate: bool = False, actor_kwargs: O
         _mark_revoke_unknown_failure(cred, e, actor_kwargs=actor_kwargs)
         raise
 
+    # The teardown drops them. By now the user may be another one's to rotate.
+    if rs.deleted_at and provider_cls.uses_live_values:
+        return
+
+    try:
+        if not _is_settled(rs):
+            _check_revoke_later(cred)
+            return
+    except ProviderError as e:
+        _handle_revoke_failure(
+            cred, e, transient=isinstance(e, ProviderTransientError), actor_kwargs=actor_kwargs
+        )
+        return
+    if cred.revoked_at:
+        # The provider took this revoke earlier, and has now applied it.
+        cred.status = RotatingSecretCredential.REVOKED
+        cred.save(update_fields=["status"])
+        record_event(
+            rs,
+            "revoked",
+            credential=cred,
+            metadata={
+                "provider": rs.provider,
+                "provider_credential_id": cred.provider_credential_id,
+            },
+            **actor_kwargs,
+        )
+        return
+
     record_event(
         rs,
         "revoke_attempted",
@@ -580,12 +939,18 @@ def revoke_credential(credential_id, *, immediate: bool = False, actor_kwargs: O
             "failure_count": cred.failure_count,
             "provider": rs.provider,
             "provider_credential_id": cred.provider_credential_id,
+            **({"reason": reason} if reason else {}),
         },
         **actor_kwargs,
     )
 
     try:
-        provider_summary = provider_cls.revoke(root_creds, cred.provider_credential_id)
+        with _held(provider_cls, rs):
+            provider_summary = provider_cls.revoke(
+                root_creds,
+                cred.provider_credential_id,
+                **_live_kwargs(provider_cls, rs, exclude_id=cred.id),
+            )
     except ProviderNotFound as e:
         cred.status = RotatingSecretCredential.REVOKED
         cred.revoked_at = timezone.now()
@@ -625,13 +990,18 @@ def revoke_credential(credential_id, *, immediate: bool = False, actor_kwargs: O
         raise
 
     try:
-        cred.status = RotatingSecretCredential.REVOKED
+        # Still REVOKING, with revoked_at set, until a slow provider applies it.
+        if not provider_cls.applies_slowly:
+            cred.status = RotatingSecretCredential.REVOKED
         cred.revoked_at = timezone.now()
         cred.failure_count = 0
         cred.last_failure_reason = ""
         cred.save(
             update_fields=["status", "revoked_at", "failure_count", "last_failure_reason"]
         )
+        if provider_cls.applies_slowly:
+            _check_revoke_later(cred)
+            return
         record_event(
             rs,
             "revoked",
@@ -744,13 +1114,32 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
         RotatingSecretCredential.REVOKING,
     ]
 
+    provider_cls = get_provider(rotating_secret.provider)
+    if not _is_settled(rotating_secret) or _is_minting(rotating_secret):
+        message = f"{provider_cls.name} is still applying the last change. Try again in a few minutes."
+        raise ProviderTransientError(message, user_message=message)
+
     others: list = []
     try:
+        # Committed on its own: the revoke happened at the provider even if
+        # the mint then fails.
         with transaction.atomic():
             rs = RotatingSecret.objects.select_for_update().get(
                 id=rotating_secret.id, deleted_at__isnull=True
             )
+            # With uses_live_values, the mint replaces the whole set.
+            slot_error = (
+                None
+                if provider_cls.uses_live_values
+                else _free_credential_slot(rs, actor_kwargs=actor_kwargs)
+            )
+        if slot_error:
+            raise slot_error
 
+        with transaction.atomic():
+            rs = RotatingSecret.objects.select_for_update().get(
+                id=rotating_secret.id, deleted_at__isnull=True
+            )
             new_cred = _mint_once(rs, actor_kwargs=actor_kwargs, manual=True)
 
             others = list(
@@ -758,6 +1147,12 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
             )
             for prior in others:
                 _cancel_job(prior.revoke_job_id)
+                if provider_cls.uses_live_values:
+                    # The mint dropped it. Confirm that once it's applied.
+                    prior.status = RotatingSecretCredential.REVOKING
+                    prior.revoked_at = timezone.now()
+                    prior.save(update_fields=["status", "revoked_at"])
+                    _check_revoke_later(prior)
 
             record_event(
                 rs,
@@ -806,7 +1201,7 @@ def manual_rotate(rotating_secret, *, actor_kwargs: Optional[dict] = None):
 
     # Revoke outside the row lock so each revoke takes its own per-credential
     # lock and a slow provider call doesn't stall the rotating_secret row.
-    for prior in others:
+    for prior in [] if provider_cls.uses_live_values else others:
         try:
             revoke_credential(prior.id, immediate=True, actor_kwargs=actor_kwargs)
         except Exception:
@@ -860,6 +1255,22 @@ def resume(rotating_secret, *, actor_kwargs: Optional[dict] = None):
     record_event(rotating_secret, "resumed", **(actor_kwargs or {}))
 
 
+def rotate_soon(rotating_secret) -> None:
+    """Rotate as soon as a worker is free, even if a failure paused rotation."""
+    rotating_secret.is_active = True
+    rotating_secret.consecutive_failure_count = 0
+    rotating_secret.paused_remaining = None
+    rotating_secret.save(
+        update_fields=[
+            "is_active",
+            "consecutive_failure_count",
+            "paused_remaining",
+            "updated_at",
+        ]
+    )
+    _schedule_next_rotation(rotating_secret, delay=timedelta(0))
+
+
 def reschedule(rotating_secret, *, trigger_syncs: bool = True):
     """Re-arm the timer at the stored next rotation, or now if that has
     passed (e.g. rotations skipped while the org was pending deletion) or
@@ -876,3 +1287,168 @@ def reschedule(rotating_secret, *, trigger_syncs: bool = True):
     ).exists():
         delay = timedelta(0)
     _schedule_next_rotation(rotating_secret, delay=delay, trigger_syncs=trigger_syncs)
+
+
+# Every minute while a slow provider applies an earlier change, then as long as
+# a revoke is retried.
+TEARDOWN_BACKOFF_SECONDS = (60,) * 10 + REVOKE_BACKOFF_SECONDS[1:]
+
+
+def drops_all_at_once(rotating_secret) -> bool:
+    """Whether a rotating secret's teardown drops its credentials, all in one
+    change, so that they aren't revoked one by one."""
+    try:
+        return get_provider(rotating_secret.provider).uses_live_values
+    except ProviderError:
+        return False
+
+
+def _unrevoked(rotating_secret_id):
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    return RotatingSecretCredential.objects.filter(
+        rotating_secret_id=rotating_secret_id,
+        status__in=[
+            RotatingSecretCredential.PENDING,
+            RotatingSecretCredential.ACTIVE,
+            RotatingSecretCredential.EXPIRING,
+            RotatingSecretCredential.REVOKING,
+            RotatingSecretCredential.REVOKE_FAILED,
+        ],
+        revoked_at__isnull=True,
+    ).select_related("rotating_secret")
+
+
+def teardown_args(rotating_secret) -> dict:
+    """What a teardown works with. Its rows, and the service credentials, may
+    be gone by the time it runs."""
+    authentication = rotating_secret.authentication
+    live = (
+        _unrevoked(rotating_secret.id).first()
+        if drops_all_at_once(rotating_secret)
+        else None
+    )
+    return {
+        "provider_id": rotating_secret.provider,
+        "authentication": (
+            (authentication.provider, authentication.credentials)
+            if authentication
+            else None
+        ),
+        "config": rotating_secret.config or {},
+        "caller_id": str(rotating_secret.id),
+        "organisation_id": str(rotating_secret.environment.app.organisation_id),
+        "live_credential_id": live.provider_credential_id if live else None,
+    }
+
+
+def run_teardown(
+    *,
+    provider_id,
+    authentication,
+    config,
+    caller_id,
+    organisation_id,
+    live_credential_id,
+) -> Optional[ProviderError]:
+    """Remove what the provider set up for a rotating secret, such as a user
+    Phase created. Otherwise, with one of its live credentials, drop all of
+    them. Returns the error when it may work on a retry."""
+    try:
+        provider_cls = get_provider(provider_id)
+    except ProviderError:
+        return None
+    if not provider_cls.has_teardown() and not live_credential_id:
+        return None
+    root_creds, summary = {}, None
+    try:
+        if authentication:
+            root_creds = decrypt_credentials(*authentication)
+        summary = provider_cls.teardown(root_creds, config, caller_id=caller_id)
+    except ProviderError as e:
+        logger.warning(
+            "Teardown failed for rotating secret %s: %s", caller_id, e.user_message
+        )
+        if e.retryable:
+            return e
+    except Exception:
+        logger.exception("Teardown failed for rotating secret %s", caller_id)
+    if summary:
+        logger.info("Teardown for rotating secret %s: %s", caller_id, summary)
+    if not live_credential_id:
+        return None
+
+    try:
+        # The first rotation of another one on this user already dropped them.
+        if not (summary or {}).get("deleted") and not target_in_use(
+            organisation_id, root_creds, provider_id, config, exclude_id=caller_id
+        ):
+            provider_cls.revoke(root_creds, live_credential_id, live_values=[])
+    except ProviderNotFound:
+        pass
+    except ProviderError as e:
+        logger.warning(
+            "Couldn't drop the credentials of rotating secret %s: %s",
+            caller_id,
+            e.user_message,
+        )
+        if e.retryable:
+            return e
+        _give_up_dropping(caller_id, e)
+        return None
+    except Exception:
+        logger.exception(
+            "Couldn't drop the credentials of rotating secret %s", caller_id
+        )
+        return None
+
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    for cred in _unrevoked(caller_id):
+        cred.status = RotatingSecretCredential.REVOKED
+        cred.revoked_at = timezone.now()
+        cred.save(update_fields=["status", "revoked_at"])
+        record_event(
+            cred.rotating_secret,
+            "revoked",
+            credential=cred,
+            metadata={
+                "provider": provider_id,
+                "provider_credential_id": cred.provider_credential_id,
+            },
+        )
+    return None
+
+
+def _give_up_dropping(rotating_secret_id, error: ProviderError) -> None:
+    for cred in _unrevoked(rotating_secret_id):
+        _handle_revoke_failure(cred, error, transient=False, actor_kwargs={})
+
+
+@job(QUEUE_NAME, timeout=120)
+def teardown_rotating_secret(attempt: int = 1, **args):
+    """Runs once a rotating secret is deleted."""
+    with _picked_up_if_killed(teardown_rotating_secret, attempt=attempt, **args):
+        error = run_teardown(**args)
+        if not error:
+            return
+        if attempt <= len(TEARDOWN_BACKOFF_SECONDS):
+            _scheduler().enqueue_at(
+                timezone.now() + timedelta(seconds=TEARDOWN_BACKOFF_SECONDS[attempt - 1]),
+                teardown_rotating_secret,
+                attempt=attempt + 1,
+                **args,
+            )
+        elif args["live_credential_id"]:
+            _give_up_dropping(args["caller_id"], error)
+
+
+def queue_teardown(rotating_secret) -> None:
+    try:
+        provider_cls = get_provider(rotating_secret.provider)
+        if not provider_cls.has_teardown() and not provider_cls.uses_live_values:
+            return
+        args = teardown_args(rotating_secret)
+    except Exception:
+        logger.exception("Failed to queue teardown for rotating secret %s", rotating_secret.id)
+        return
+    # Not before the deletion is certain.
+    transaction.on_commit(lambda: teardown_rotating_secret.delay(**args), robust=True)

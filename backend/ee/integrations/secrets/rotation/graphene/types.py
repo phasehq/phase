@@ -30,18 +30,49 @@ class KeyMapInput(graphene.InputObjectType):
     key_name = graphene.String(required=True)
 
 
+class RotationTemplateImportType(graphene.ObjectType):
+    label = graphene.String(required=True)
+    help_text = graphene.String(required=True)
+
+
 class RotationProviderType(graphene.ObjectType):
     id = graphene.String(required=True)
     name = graphene.String(required=True)
     credential_schema = GenericScalar(required=True)
     config_schema = GenericScalar(required=True)
     output_schema = GenericScalar(required=True)
+    key_name_prefix = graphene.String(required=True)
+    credential_id_label = graphene.String(required=True)
+    template_import = graphene.Field(RotationTemplateImportType)
+    # The stored credential type to pick root credentials from.
+    credential_provider = graphene.String(required=True)
+    min_rotation_interval_seconds = graphene.Int(required=True)
+    applies_slowly = graphene.Boolean(required=True)
 
 
-class OpenAIProjectType(graphene.ObjectType):
+class RotationProviderResourceType(graphene.ObjectType):
     id = graphene.String(required=True)
     name = graphene.String(required=True)
-    status = graphene.String()
+    description = graphene.String(required=True)
+
+
+class RotationExistingCredentialType(graphene.ObjectType):
+    id = graphene.String(required=True)
+    name = graphene.String(required=True)
+    is_active = graphene.Boolean(required=True)
+    created_at = graphene.DateTime()
+    last_used_at = graphene.DateTime()
+    last_used_by = graphene.String(required=True)
+    last_use_known = graphene.Boolean(required=True)
+    metadata = GenericScalar(required=True)
+
+
+class RotationTakeOverInput(graphene.InputObjectType):
+    """Consent to revoke a credential Phase didn't make: now, or once a
+    rotation needs its room."""
+
+    id = graphene.String(required=True)
+    revoke_now = graphene.Boolean(required=True)
 
 
 class RotationCloneKeyMapEntry(graphene.ObjectType):
@@ -193,10 +224,21 @@ class RotatingSecretType(DjangoObjectType):
 
 
 def serialize_provider(provider_cls) -> RotationProviderType:
+    template_import = provider_cls.template_import
     return RotationProviderType(
         id=provider_cls.id,
         name=provider_cls.name,
         credential_schema=[asdict(f) for f in provider_cls.credential_schema],
         config_schema=[asdict(f) for f in provider_cls.config_schema],
         output_schema=[asdict(f) for f in provider_cls.output_schema],
+        key_name_prefix=provider_cls.key_name_prefix,
+        credential_id_label=provider_cls.credential_id_label,
+        credential_provider=provider_cls.credential_provider or provider_cls.id,
+        min_rotation_interval_seconds=int(provider_cls.min_rotation_interval.total_seconds()),
+        applies_slowly=provider_cls.applies_slowly,
+        template_import=(
+            RotationTemplateImportType(**asdict(template_import))
+            if template_import
+            else None
+        ),
     )

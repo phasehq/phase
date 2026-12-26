@@ -9,7 +9,9 @@ from api.utils.secrets import (
     compute_key_digest,
     get_environment_keys,
 )
-from ee.integrations.secrets.providers.exceptions import ProviderConfigError
+from api.utils.syncing.auth import get_credentials
+from ee.integrations.secrets.providers.base import ExistingCredential
+from ee.integrations.secrets.providers.exceptions import ProviderConfigError, ProviderError
 
 from .providers import get_provider
 
@@ -75,16 +77,98 @@ def validate_key_map(
     ]
 
 
+def request_message(error: ProviderError) -> str:
+    # Written for the schedule, which retries. A request doesn't.
+    return error.user_message.replace("Will retry", "Try again in a few minutes")
+
+
 def validate_provider_config(provider_id: str, config: dict) -> None:
     provider_cls = get_provider(provider_id)
+    effective = {
+        f.id: f.default for f in provider_cls.config_schema if f.default is not None
+    } | config
     for field in provider_cls.config_schema:
-        if field.required and field.id not in config:
+        if field.required and field.applies_to(effective) and field.id not in config:
             if field.default is None:
                 raise ProviderConfigError(
                     f"Missing required config field: {field.id}",
                     user_message=f"'{field.label}' is required.",
                 )
     provider_cls.validate_config(config)
+
+
+def rotated_account(rotating_secret) -> str | None:
+    """The provider account its credentials were made in."""
+    credential = (
+        rotating_secret.credentials.filter(metadata__has_key="account_id")
+        .order_by("-created_at")
+        .first()
+    )
+    return credential.metadata["account_id"] if credential else None
+
+
+def check_account(rotating_secret, root_creds: dict) -> None:
+    """Refuse credentials for another account than the one its user is in. A
+    user with that name there is someone else's."""
+    expected = rotated_account(rotating_secret)
+    if not expected:
+        return
+    current = get_provider(rotating_secret.provider).account(root_creds)
+    if current != expected:
+        raise ProviderConfigError(
+            f"Rotates a user in account {expected}, root credentials are for {current}",
+            user_message=(
+                f"This rotating secret's user is in account {expected}, but the "
+                f"service credentials are for account {current}. Use credentials "
+                f"for account {expected}."
+            ),
+        )
+
+
+def target_in_use(organisation, root_creds: dict, provider_id: str, config: dict, *, exclude_id=None) -> bool:
+    """Whether another rotating secret rotates the same user. Both would
+    fight over its keys or passwords."""
+    RotatingSecret = apps.get_model("api", "RotatingSecret")
+    provider_cls = get_provider(provider_id)
+    target = provider_cls.target(config or {})
+    if not target:
+        return False
+    namesakes = []
+    for other in RotatingSecret.objects.filter(
+        environment__app__organisation=organisation,
+        deleted_at__isnull=True,
+    ).exclude(id=exclude_id):
+        try:
+            if get_provider(other.provider).target(other.config or {}) == target:
+                namesakes.append(other)
+        except ProviderError:
+            continue
+    if not namesakes:
+        return False
+    account = provider_cls.account(root_creds)
+    return any(rotated_account(other) == account for other in namesakes)
+
+
+def untracked_credentials(
+    organisation, authentication_id, provider_id: str, config: dict, *, caller_id: str = ""
+) -> list[ExistingCredential]:
+    """What is live on the config's user that no rotating secret tracks."""
+    RotatingSecretCredential = apps.get_model("api", "RotatingSecretCredential")
+    existing = get_provider(provider_id).existing_credentials(
+        get_credentials(authentication_id), config or {}, caller_id=caller_id
+    )
+    if not existing:
+        return []
+    tracked = set(
+        RotatingSecretCredential.objects.filter(
+            rotating_secret__environment__app__organisation=organisation,
+            rotating_secret__deleted_at__isnull=True,
+            provider_credential_id__in=[c.id for c in existing],
+        )
+        .exclude(status=RotatingSecretCredential.REVOKED)
+        .values_list("provider_credential_id", flat=True)
+    )
+    return [c for c in existing if c.id not in tracked]
 
 
 def auto_enable_sse(app) -> None:

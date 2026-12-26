@@ -90,11 +90,11 @@ export const ProviderCredentialPicker = (props: {
       >
         {({ open }) => (
           <>
-            <label className="block text-neutral-500 text-2xs mb-1">Service credentials</label>
+            <label className="block text-neutral-500 text-xs mb-2">Service credentials</label>
             <Listbox.Button as={Fragment} aria-required aria-disabled={disabled}>
               <div
                 className={clsx(
-                  'px-2 py-1.5 flex items-center justify-between bg-zinc-100 dark:bg-zinc-800/60 text-zinc-800 dark:text-white text-sm border border-neutral-500/20 focus:outline outline-emerald-500',
+                  'px-2 py-1.5 flex items-center justify-between bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-white text-sm border border-neutral-500/40 focus:outline outline-emerald-500',
                   disabled && 'cursor-not-allowed opacity-60',
                   open ? 'rounded-t-md' : 'rounded-md'
                 )}
@@ -109,7 +109,7 @@ export const ProviderCredentialPicker = (props: {
               </div>
             </Listbox.Button>
             <Listbox.Options>
-              <div className="bg-zinc-100 w-full dark:bg-zinc-800/60 p-1.5 rounded-b-md shadow-2xl backdrop-blur-md absolute z-10 space-y-1 border border-t-0 border-neutral-500/20">
+              <div className="bg-zinc-100 w-full dark:bg-zinc-800 p-1.5 rounded-b-md shadow-2xl absolute z-10 space-y-1 border border-t-0 border-neutral-500/40">
                 {filteredCredentials.map((cred: ProviderCredentialsType) => (
                   <Listbox.Option key={cred.id} value={cred} as={Fragment}>
                     {({ active, selected }) => (

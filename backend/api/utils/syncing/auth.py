@@ -57,7 +57,11 @@ def get_credentials(credential_id):
     ProviderCredentials = apps.get_model("api", "ProviderCredentials")
 
     cred_obj = ProviderCredentials.objects.get(id=credential_id)
-    provider = Providers.get_provider_config(cred_obj.provider)
+    return decrypt_credentials(cred_obj.provider, cred_obj.credentials)
+
+
+def decrypt_credentials(provider_id, credentials):
+    provider = Providers.get_provider_config(provider_id)
 
     pk, sk = get_server_keypair()
 
@@ -65,10 +69,10 @@ def get_credentials(credential_id):
     for credential_key in provider["expected_credentials"] + provider.get(
         "optional_credentials", []
     ):
-        encrypted_value = cred_obj.credentials.get(credential_key)
+        encrypted_value = credentials.get(credential_key)
         if encrypted_value is not None:
             credential_value = decrypt_asymmetric(
-                cred_obj.credentials.get(credential_key), sk.hex(), pk.hex()
+                encrypted_value, sk.hex(), pk.hex()
             )
             if credential_value is not None:
                 authentication_credentials[credential_key] = credential_value

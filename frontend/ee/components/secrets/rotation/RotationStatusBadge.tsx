@@ -6,6 +6,8 @@ export type RotationHealth = 'healthy' | 'degraded' | 'failed' | string
 interface RotationStatusBadgeProps {
   health?: RotationHealth | null
   isActive?: boolean | null
+  /** The provider is still applying the last change */
+  isApplying?: boolean
   size?: 'sm' | 'md'
   showLabel?: boolean
 }
@@ -32,6 +34,13 @@ const STYLES = {
     label: 'Failed',
     Icon: FaCircle,
   },
+  applying: {
+    color: 'text-blue-500',
+    bg: 'bg-blue-400/10',
+    ring: 'ring-blue-400/20',
+    label: 'Rotating in AWS',
+    Icon: FaCircle,
+  },
   paused: {
     color: 'text-neutral-500',
     bg: 'bg-neutral-400/10',
@@ -51,6 +60,7 @@ const STYLES = {
 export const RotationStatusBadge = ({
   health,
   isActive,
+  isApplying = false,
   size = 'sm',
   showLabel = true,
 }: RotationStatusBadgeProps) => {
@@ -59,13 +69,15 @@ export const RotationStatusBadge = ({
   // failure signal, not "paused".
   const normalisedHealth = (health ?? '').toString().toLowerCase()
   const key: keyof typeof STYLES =
-    normalisedHealth === 'failed'
-      ? 'failed'
-      : normalisedHealth === 'degraded'
-        ? 'degraded'
-        : isActive === false
-          ? 'paused'
-          : 'healthy'
+    isApplying && isActive !== false
+      ? 'applying'
+      : normalisedHealth === 'failed'
+        ? 'failed'
+        : normalisedHealth === 'degraded'
+          ? 'degraded'
+          : isActive === false
+            ? 'paused'
+            : 'healthy'
   const style = STYLES[key] ?? STYLES.healthy
   const Icon = style.Icon
 

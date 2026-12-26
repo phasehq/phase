@@ -1,13 +1,14 @@
 'use client'
 
-import { ProviderCredentialsType, RotatingSecretType } from '@/apollo/graphql'
+import { ProviderCredentialsType, RotatingSecretType, RotationProviderType } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
 import { Input } from '@/components/common/Input'
 import { ProviderCredentialPicker } from '@/components/syncing/ProviderCredentialPicker'
 import { organisationContext } from '@/contexts/organisationContext'
+import { GetRotationProviders } from '@/graphql/queries/secrets/rotation/getRotationProviders.gql'
 import { UpdateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/updateRotatingSecret.gql'
-import { useMutation } from '@apollo/client'
+import { useMutation, useQuery } from '@apollo/client'
 import { humanReadableDurationLong } from '@/utils/time'
 import {
   forwardRef,
@@ -18,6 +19,7 @@ import {
   useState,
 } from 'react'
 import { toast } from 'react-toastify'
+import { RotationScheduleFields } from './RotationScheduleFields'
 
 type EditRotatingSecretDialogRef = {
   openModal: () => void
@@ -29,36 +31,17 @@ interface EditRotatingSecretDialogProps {
   onClose?: () => void
 }
 
-const INTERVAL_PRESETS = [
-  { label: '1 hour', seconds: 3600 },
-  { label: '24 hours', seconds: 86400 },
-  { label: '7 days', seconds: 604800 },
-  { label: '30 days', seconds: 2592000 },
-  { label: '60 days', seconds: 5184000 },
-  { label: '120 days', seconds: 10368000 },
-]
-
-const REVOCATION_DELAY_PRESETS = [
-  { label: 'Instant', seconds: 0 },
-  { label: '5 minutes', seconds: 300 },
-  { label: '1 hour', seconds: 3600 },
-  { label: '1 day', seconds: 86400 },
-  { label: '15 days', seconds: 1296000 },
-  { label: '30 days', seconds: 2592000 },
-]
-
-const PROVIDER_LABELS: Record<string, string> = {
-  openai: 'OpenAI',
-  litellm: 'LiteLLM',
-}
-const providerLabel = (id: string | null | undefined) =>
-  (id && PROVIDER_LABELS[id]) || id || 'the provider'
-
 export const EditRotatingSecretDialog = forwardRef<
   EditRotatingSecretDialogRef,
   EditRotatingSecretDialogProps
 >(({ rotatingSecret, onClose }, ref) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const { data: providersData } = useQuery(GetRotationProviders)
+  const rotationProvider = (
+    providersData?.rotationProviders as RotationProviderType[] | undefined
+  )?.find((p) => p.id === rotatingSecret.provider)
+  const providerName = rotationProvider?.name ?? rotatingSecret.provider ?? 'the provider'
+  const minInterval = rotationProvider?.minRotationIntervalSeconds ?? 60
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   useImperativeHandle(ref, () => ({
     openModal: () => dialogRef.current?.openModal(),
@@ -101,8 +84,8 @@ export const EditRotatingSecretDialog = forwardRef<
 
   const handleSubmit = async (e?: React.SyntheticEvent) => {
     e?.preventDefault()
-    if (intervalSeconds < 60) {
-      toast.error('Rotation interval must be at least 60 seconds')
+    if (intervalSeconds < minInterval) {
+      toast.error(`Rotation interval must be at least ${humanReadableDurationLong(minInterval)}`)
       return
     }
     if (revocationDelaySeconds < 0) {
@@ -114,7 +97,7 @@ export const EditRotatingSecretDialog = forwardRef<
       return
     }
     if (!credential) {
-      toast.error('Select root credentials')
+      toast.error('Select service credentials')
       return
     }
 
@@ -155,98 +138,28 @@ export const EditRotatingSecretDialog = forwardRef<
           setValue={setDescription}
         />
 
-        <div>
-          <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-            Root credentials
-          </div>
-          <div className="text-2xs text-neutral-500 mb-2">
-            Provider-specific settings (project, scopes, etc.) can&apos;t be changed. Delete and
-            recreate the rotating secret to update them.
-          </div>
-          {organisation && (
-            <ProviderCredentialPicker
-              credential={credential}
-              setCredential={handleCredentialChange}
-              orgId={organisation.id}
-              providerFilter={rotatingSecret.provider ?? undefined}
-            />
-          )}
-        </div>
+        {organisation && (
+          <ProviderCredentialPicker
+            credential={credential}
+            setCredential={handleCredentialChange}
+            orgId={organisation.id}
+            providerFilter={
+              rotationProvider?.credentialProvider ?? rotatingSecret.provider ?? undefined
+            }
+          />
+        )}
 
-        <div>
-          <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-            Rotation interval
-          </div>
-          <div className="flex items-end gap-3 mt-2">
-            <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
-              {INTERVAL_PRESETS.map((p) => (
-                <Button
-                  key={p.label}
-                  type="button"
-                  variant={intervalSeconds === p.seconds ? 'secondary' : 'ghost'}
-                  onClick={() => setIntervalSeconds(p.seconds)}
-                >
-                  {p.label}
-                </Button>
-              ))}
-            </div>
-            <div className="w-28 shrink-0">
-              <Input
-                type="number"
-                min={60}
-                label="Seconds"
-                value={String(intervalSeconds)}
-                setValue={(v) => setIntervalSeconds(parseInt(v || '0', 10))}
-                required
-              />
-            </div>
-          </div>
-          <div className="text-2xs text-neutral-500 mt-1 text-right">
-            Rotate every {humanReadableDurationLong(intervalSeconds) || '—'}
-          </div>
-        </div>
+        <RotationScheduleFields
+          providerName={providerName}
+          minInterval={minInterval}
+          intervalSeconds={intervalSeconds}
+          setIntervalSeconds={setIntervalSeconds}
+          revocationDelaySeconds={revocationDelaySeconds}
+          setRevocationDelaySeconds={setRevocationDelaySeconds}
+        />
 
-        <div>
-          <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-            Revocation delay
-          </div>
-          <div className="text-2xs text-neutral-500">
-            Must be less than the rotation interval. Set to 0 to revoke the previous
-            credential immediately.
-          </div>
-          <div className="flex items-end gap-3 mt-2">
-            <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
-              {REVOCATION_DELAY_PRESETS.map((p) => (
-                <Button
-                  key={p.label}
-                  type="button"
-                  variant={revocationDelaySeconds === p.seconds ? 'secondary' : 'ghost'}
-                  onClick={() => setRevocationDelaySeconds(p.seconds)}
-                >
-                  {p.label}
-                </Button>
-              ))}
-            </div>
-            <div className="w-28 shrink-0">
-              <Input
-                type="number"
-                min={0}
-                label="Seconds"
-                value={String(revocationDelaySeconds)}
-                setValue={(v) => setRevocationDelaySeconds(parseInt(v || '0', 10))}
-              />
-            </div>
-          </div>
-          <div className="text-2xs text-neutral-500 mt-1 text-right">
-            {revocationDelaySeconds === 0
-              ? `Revoke credentials on ${providerLabel(rotatingSecret.provider)} immediately upon expiry`
-              : `Wait ${humanReadableDurationLong(revocationDelaySeconds)} after expiry before revoking credentials on ${providerLabel(rotatingSecret.provider)}`}
-          </div>
-          {revocationDelaySeconds >= intervalSeconds && (
-            <div className="text-2xs text-red-500 mt-1">
-              Revocation delay must be less than the rotation interval.
-            </div>
-          )}
+        <div className="text-2xs text-neutral-500">
+          To change its {providerName} settings, delete this rotating secret and create a new one.
         </div>
 
         <div className="flex justify-between gap-2 pt-4">

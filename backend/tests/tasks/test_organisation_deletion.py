@@ -670,7 +670,7 @@ class TestRevokeRotatingSecretCredentials:
             }
         )
         unrevoked = credential_model.objects.filter.return_value
-        unrevoked.values_list.return_value = ["cred-1", "cred-2"]
+        unrevoked.exclude.return_value.values_list.return_value = ["cred-1", "cred-2"]
         unrevoked.count.return_value = remaining
 
         with _models(
@@ -693,6 +693,7 @@ class TestRevokeRotatingSecretCredentials:
 
         assert RotatingSecretCredential.ACTIVE in statuses
         assert RotatingSecretCredential.REVOKED not in statuses
+        assert RotatingSecretCredential.EXTERNAL not in statuses
 
     def test_retries_credentials_whose_revoke_already_failed(self):
         # The org's deletion is the last chance to revoke them.

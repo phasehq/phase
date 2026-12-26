@@ -11,6 +11,10 @@ class ProviderTransientError(ProviderError):
     retryable = True
 
 
+class ProviderBusyError(ProviderTransientError):
+    """The provider is still applying an earlier change."""
+
+
 class ProviderAuthError(ProviderError):
     retryable = False
 

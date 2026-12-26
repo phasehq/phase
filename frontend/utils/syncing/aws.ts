@@ -160,10 +160,77 @@ export const AWS_PARAMETER_STORE: AwsIntegration = {
   }),
 }
 
+export const AWS_IAM_KEY_ROTATION: AwsIntegration = {
+  id: 'aws_iam_key_rotation',
+  name: 'IAM and SES rotation',
+  policyName: 'phase-iam-key-rotation',
+  policy: {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PhaseIamKeyRotation',
+        Effect: 'Allow',
+        Action: [
+          'iam:ListUsers',
+          'iam:ListGroups',
+          'iam:GetUser',
+          'iam:ListUserTags',
+          'iam:CreateAccessKey',
+          'iam:DeleteAccessKey',
+          'iam:ListAccessKeys',
+          'iam:GetAccessKeyLastUsed',
+          'iam:CreateUser',
+          'iam:TagUser',
+          'iam:DeleteUser',
+          'iam:DeleteLoginProfile',
+          'iam:AttachUserPolicy',
+          'iam:DetachUserPolicy',
+          'iam:ListAttachedUserPolicies',
+          'iam:PutUserPolicy',
+          'iam:DeleteUserPolicy',
+          'iam:ListUserPolicies',
+          'iam:AddUserToGroup',
+          'iam:RemoveUserFromGroup',
+          'iam:ListGroupsForUser',
+        ],
+        Resource: '*',
+      },
+    ],
+  },
+}
+
+export const AWS_ELASTICACHE_ROTATION: AwsIntegration = {
+  id: 'aws_elasticache_rotation',
+  name: 'ElastiCache rotation',
+  policyName: 'phase-elasticache-rotation',
+  policy: {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PhaseElastiCacheRotation',
+        Effect: 'Allow',
+        Action: [
+          'elasticache:DescribeUsers',
+          'elasticache:DescribeUserGroups',
+          'elasticache:ModifyUser',
+          'elasticache:CreateUser',
+          'elasticache:DeleteUser',
+          'elasticache:ModifyUserGroup',
+          'elasticache:ListTagsForResource',
+          'elasticache:AddTagsToResource',
+        ],
+        Resource: '*',
+      },
+    ],
+  },
+}
+
 export const AWS_INTEGRATIONS: AwsIntegration[] = [
   AWS_SECRETS_MANAGER,
   AWS_PARAMETER_STORE,
   AWS_IAM_DYNAMIC_SECRETS,
+  AWS_IAM_KEY_ROTATION,
+  AWS_ELASTICACHE_ROTATION,
 ]
 
 export const awsRoleNameForExternalId = (externalId: string) =>
@@ -180,8 +247,30 @@ const AWS_CONSOLE_HOSTS: Record<string, string> = {
   'aws-cn': 'console.amazonaws.cn',
 }
 
-export const awsCloudShellUrl = (partition: string) =>
-  `https://${AWS_CONSOLE_HOSTS[partition] ?? AWS_CONSOLE_HOSTS.aws}/cloudshell/home`
+const awsConsole = (partition: string) =>
+  `https://${AWS_CONSOLE_HOSTS[partition] ?? AWS_CONSOLE_HOSTS.aws}`
+
+export const awsCloudShellUrl = (partition: string) => `${awsConsole(partition)}/cloudshell/home`
+
+/** The user a rotating secret's credential belongs to, and their page in the AWS console */
+export const awsRotatedUser = (
+  provider: string,
+  credential: { providerCredentialId?: string | null; metadata?: any }
+) => {
+  if (!credential.providerCredentialId) return null
+  const [account, ...rest] = credential.providerCredentialId.split(':')
+  const base = awsConsole(credential.metadata?.partition)
+  if (provider === 'aws' || provider === 'aws_ses_smtp') {
+    const [user] = rest
+    const path = `/iam/home#/users/details/${encodeURIComponent(user)}?section=security_credentials`
+    return { account, user, url: base + path }
+  }
+  if (provider === 'aws_elasticache') {
+    const [region, user] = rest
+    return { account, user, url: `${base}/elasticache/home?region=${region}#/users/${user}` }
+  }
+  return null
+}
 
 export const awsTrustPolicy = (principalArn: string, externalId: string) => ({
   Version: '2012-10-17',

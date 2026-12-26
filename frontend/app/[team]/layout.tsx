@@ -128,10 +128,11 @@ export default function RootLayout(props: {
 
   return (
     // The navigation (the sidebar, or the tab bar below md) shares the shell colour with this
-    // wrapper, and the page fills the rest as a panel. There is no top bar
+    // wrapper, and the page fills the rest as a panel. There is no top bar. Isolated, so nothing
+    // in it paints over a dialog
     <div
       className={clsx(
-        'flex h-dvh w-full overflow-hidden',
+        'isolate flex h-dvh w-full overflow-hidden',
         showNav && 'bg-neutral-300/50 dark:bg-neutral-950/50'
       )}
     >

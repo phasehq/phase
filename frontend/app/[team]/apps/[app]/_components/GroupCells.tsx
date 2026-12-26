@@ -11,9 +11,11 @@ import { DeleteDynamicSecretDialog } from '@/ee/components/secrets/dynamic/Delet
 import { ManageLeasesDialog } from '@/ee/components/secrets/dynamic/ManageLeasesDialog'
 import { UpdateDynamicSecretDialog } from '@/ee/components/secrets/dynamic/UpdateDynamicSecretDialog'
 import { RotationStatusBadge } from '@/ee/components/secrets/rotation/RotationStatusBadge'
+import { applyingChange } from '@/utils/rotation'
 import { humanReadableDurationLong } from '@/utils/time'
 import clsx from 'clsx'
 import { memo, useEffect, useState } from 'react'
+import { FaCog } from 'react-icons/fa'
 
 export const DynamicSecretActions = memo(function DynamicSecretActions({
   secret,
@@ -42,6 +44,7 @@ export const DynamicSecretActions = memo(function DynamicSecretActions({
 })
 
 const rotationStatus = (rs: RotatingSecretType, now: number) => {
+  if (rs.isActive && applyingChange(rs)) return { label: 'Rotating in AWS', tone: 'text-blue-500' }
   if (rs.health === ApiRotatingSecretHealthChoices.Failed)
     return { label: 'Rotation failed', tone: 'text-red-500' }
   if (!rs.isActive) return { label: 'Rotation paused', tone: 'text-neutral-500' }
@@ -83,14 +86,20 @@ export const RotationStatusCell = memo(function RotationStatusCell({
       type="button"
       onClick={() => onManage(rotatingSecret.id)}
       title={`Manage ${rotatingSecret.name} in ${envName}${status ? ` (${status.label})` : ''}`}
-      className="flex h-full min-h-8 w-full min-w-0 items-center gap-2 px-3 py-1.5 transition-colors hover:bg-zinc-300/50 dark:hover:bg-zinc-800"
+      className="group/rotation flex h-full min-h-8 w-full min-w-0 items-center gap-2 px-3 py-1.5 transition-colors [container-type:inline-size] hover:bg-zinc-300/50 dark:hover:bg-zinc-800"
     >
       <RotationStatusBadge
         health={rotatingSecret.health}
         isActive={rotatingSecret.isActive}
+        isApplying={Boolean(applyingChange(rotatingSecret))}
         showLabel={!status}
       />
       {status && <span className={clsx('truncate text-2xs', status.tone)}>{status.label}</span>}
+      {/* A phone has no hover, so it always shows there */}
+      <span className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-neutral-500 sm:hidden sm:group-hover/rotation:flex sm:group-focus-visible/rotation:flex">
+        <FaCog className="shrink-0" />
+        <span className="hidden [@container_(min-width:12rem)]:inline">Manage</span>
+      </span>
     </button>
   )
 })

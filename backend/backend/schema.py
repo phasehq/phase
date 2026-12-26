@@ -40,16 +40,18 @@ from ee.integrations.secrets.dynamic.graphene.queries import (
 _ROTATION_AVAILABLE = False
 try:
     from ee.integrations.secrets.rotation.graphene.types import (
-        OpenAIProjectType,
         RotatingSecretType,
         RotationCloneSpecType,
+        RotationExistingCredentialType,
+        RotationProviderResourceType,
         RotationProviderType,
     )
     from ee.integrations.secrets.rotation.graphene.queries import (
-        resolve_openai_projects,
         resolve_rotating_secrets,
         resolve_rotation_clone_spec,
+        resolve_rotation_existing_credentials,
         resolve_rotation_provider_import_template,
+        resolve_rotation_provider_resources,
         resolve_rotation_providers,
     )
     from ee.integrations.secrets.rotation.graphene.mutations import (
@@ -59,6 +61,7 @@ try:
         PauseRotatingSecretMutation,
         ResumeRotatingSecretMutation,
         RevokeRotatingSecretCredentialMutation,
+        TakeOverRotatingSecretCredentialsMutation,
         UpdateRotatingSecretMutation,
         ValidateRotationCredentialsMutation,
     )
@@ -753,11 +756,24 @@ class Query(graphene.ObjectType):
         rotation_provider_import_template = GenericScalar(
             provider_id=graphene.String(required=True),
             authentication_id=graphene.ID(required=True),
+            environment_id=graphene.ID(required=True),
             template_ref=graphene.String(required=True),
         )
-        openai_projects = graphene.List(
-            OpenAIProjectType,
+        rotation_provider_resources = graphene.List(
+            RotationProviderResourceType,
+            provider_id=graphene.String(required=True),
             authentication_id=graphene.ID(required=True),
+            environment_id=graphene.ID(required=True),
+            resource_type=graphene.String(required=True),
+            config=GenericScalar(required=False),
+        )
+        rotation_existing_credentials = graphene.List(
+            graphene.NonNull(RotationExistingCredentialType),
+            provider_id=graphene.String(required=False),
+            authentication_id=graphene.ID(required=False),
+            config=GenericScalar(required=False),
+            rotating_secret_id=graphene.ID(required=False),
+            environment_id=graphene.ID(required=False),
         )
         rotation_clone_spec = graphene.Field(
             RotationCloneSpecType,
@@ -846,7 +862,8 @@ class Query(graphene.ObjectType):
         resolve_rotation_providers = resolve_rotation_providers
         resolve_rotating_secrets = resolve_rotating_secrets
         resolve_rotation_provider_import_template = resolve_rotation_provider_import_template
-        resolve_openai_projects = resolve_openai_projects
+        resolve_rotation_provider_resources = resolve_rotation_provider_resources
+        resolve_rotation_existing_credentials = resolve_rotation_existing_credentials
         resolve_rotation_clone_spec = resolve_rotation_clone_spec
 
     if _LOG_STREAMS_AVAILABLE:
@@ -1780,6 +1797,9 @@ class Mutation(graphene.ObjectType):
         delete_rotating_secret = DeleteRotatingSecretMutation.Field()
         rotate_rotating_secret = ManualRotateRotatingSecretMutation.Field()
         revoke_rotating_secret_credential = RevokeRotatingSecretCredentialMutation.Field()
+        take_over_rotating_secret_credentials = (
+            TakeOverRotatingSecretCredentialsMutation.Field()
+        )
         pause_rotating_secret = PauseRotatingSecretMutation.Field()
         resume_rotating_secret = ResumeRotatingSecretMutation.Field()
         validate_rotation_credentials = ValidateRotationCredentialsMutation.Field()

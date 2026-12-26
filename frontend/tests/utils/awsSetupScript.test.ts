@@ -12,6 +12,7 @@ import {
   awsPartition,
   awsRoleArn,
   awsRoleNameForExternalId,
+  awsRotatedUser,
   awsSetupScript,
   awsTrustPolicy,
 } from '@/utils/syncing/aws'
@@ -183,5 +184,20 @@ describe('AWS role ARNs and links', () => {
     expect(awsCloudShellUrl('aws-us-gov')).toBe(
       'https://console.amazonaws-us-gov.com/cloudshell/home'
     )
+  })
+
+  it("links to a rotated user's page", () => {
+    const link = (provider: string, providerCredentialId: string, partition?: string) =>
+      awsRotatedUser(provider, { providerCredentialId, metadata: { partition } })?.url
+    expect(link('aws', '123456789012:ci@acme:AKIA1')).toBe(
+      'https://console.aws.amazon.com/iam/home#/users/details/ci%40acme?section=security_credentials'
+    )
+    expect(link('aws_ses_smtp', '123456789012:mailer:AKIA1', 'aws-us-gov')).toBe(
+      'https://console.amazonaws-us-gov.com/iam/home#/users/details/mailer?section=security_credentials'
+    )
+    expect(link('aws_elasticache', '123456789012:eu-west-1:app:9f3c')).toBe(
+      'https://console.aws.amazon.com/elasticache/home?region=eu-west-1#/users/app'
+    )
+    expect(link('openai', 'proj_1:user-1')).toBeUndefined()
   })
 })

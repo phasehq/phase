@@ -4,7 +4,9 @@ import {
   EnvironmentType,
   KeyMapInput,
   ProviderCredentialsType,
+  RotationExistingCredentialType,
   RotationProviderType,
+  RotationTakeOverInput,
 } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
 import { Card } from '@/components/common/Card'
@@ -13,18 +15,27 @@ import GenericDialog from '@/components/common/GenericDialog'
 import { Input } from '@/components/common/Input'
 import { Textarea } from '@/components/common/TextArea'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
-import { Listbox, Tab } from '@headlessui/react'
-import { FaChevronDown } from 'react-icons/fa'
+import { Tab } from '@headlessui/react'
 import { ProviderCredentialPicker } from '@/components/syncing/ProviderCredentialPicker'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { Step, Stepper } from '@/components/onboarding/Stepper'
 import { organisationContext } from '@/contexts/organisationContext'
 import { CreateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/createRotatingSecret.gql'
+import { GetRotationExistingCredentials } from '@/graphql/queries/secrets/rotation/getRotationExistingCredentials.gql'
 import { GetRotationProviders } from '@/graphql/queries/secrets/rotation/getRotationProviders.gql'
 import { ImportRotationTemplate } from '@/graphql/queries/secrets/rotation/importRotationTemplate.gql'
-import { GetOpenAIProjects } from '@/graphql/queries/secrets/rotation/getOpenAIProjects.gql'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
 import { encryptAsymmetric } from '@/utils/crypto'
+import {
+  coerceConfigForSubmit,
+  configFieldDisplayValue,
+  fieldApplies,
+  findInvalidJsonField,
+  pickedFieldIds,
+  findMissingRequiredField,
+  RotationConfigField,
+  wideFieldIds,
+} from '@/utils/rotation'
 import { humanReadableDurationLong } from '@/utils/time'
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
 import { toUpper } from 'lodash'
@@ -40,10 +51,14 @@ import {
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { FaCogs } from 'react-icons/fa'
 import { FaArrowRightLong, FaFileImport } from 'react-icons/fa6'
 import { MdOutlinePassword, MdSchedule } from 'react-icons/md'
 import { toast } from 'react-toastify'
+import { ExistingKeysDialog } from './ExistingKeysDialog'
+import { FieldHelp, RotationChoicePicker, RotationResourcePicker } from './RotationConfigPicker'
+import { RotationScheduleFields } from './RotationScheduleFields'
 
 type CreateRotatingSecretDialogRef = {
   openModal: () => void
@@ -70,41 +85,7 @@ interface CreateRotatingSecretDialogProps {
   onCreated?: () => void
 }
 
-interface SchemaField {
-  id: string
-  label: string
-  required?: boolean
-  field_type?: string
-  default?: unknown
-  help_text?: string
-  help_url?: string
-  masked?: boolean
-}
-
-const INTERVAL_PRESETS = [
-  { label: '1 hour', seconds: 3600 },
-  { label: '24 hours', seconds: 86400 },
-  { label: '7 days', seconds: 604800 },
-  { label: '30 days', seconds: 2592000 },
-  { label: '60 days', seconds: 5184000 },
-  { label: '120 days', seconds: 10368000 },
-]
-
-const REVOCATION_DELAY_PRESETS = [
-  { label: 'Instant', seconds: 0 },
-  { label: '5 minutes', seconds: 300 },
-  { label: '1 hour', seconds: 3600 },
-  { label: '1 day', seconds: 86400 },
-  { label: '15 days', seconds: 1296000 },
-  { label: '30 days', seconds: 2592000 },
-]
-
-// Key-name prefix per provider. Used to prefill the output → secret-key
-// mapping form so users don't have to type the same prefix every time.
-const KEY_NAME_PREFIX: Record<string, string> = {
-  openai: 'OPEN_AI',
-  litellm: 'LITE_LLM',
-}
+type SchemaField = RotationConfigField
 
 const slugifyForProviderName = (input: string): string =>
   input
@@ -136,7 +117,16 @@ export const CreateRotatingSecretDialog = forwardRef<
     variables: { orgId: organisation?.id },
     skip: !organisation,
   })
-  const [createRotatingSecret, { loading: creating }] = useMutation(CreateRotatingSecretOP)
+  const [createRotatingSecret, { loading: creating }] = useMutation(CreateRotatingSecretOP, {
+    context: { suppressGlobalErrorToast: true },
+  })
+  const [findExistingKeys, { loading: checking }] = useLazyQuery(GetRotationExistingCredentials, {
+    fetchPolicy: 'network-only',
+    context: { suppressGlobalErrorToast: true },
+  })
+  const [existingKeys, setExistingKeys] = useState<RotationExistingCredentialType[]>([])
+  const [keysDialogOpen, setKeysDialogOpen] = useState(false)
+  const keysDialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
 
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   useImperativeHandle(ref, () => ({
@@ -145,6 +135,7 @@ export const CreateRotatingSecretDialog = forwardRef<
   }))
 
   const [provider, setProvider] = useState<RotationProviderType | null>(null)
+  const minInterval = provider?.minRotationIntervalSeconds ?? 60
   const [step, setStep] = useState(0)
 
   const [name, setName] = useState('')
@@ -159,17 +150,6 @@ export const CreateRotatingSecretDialog = forwardRef<
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [configTab, setConfigTab] = useState(0) // 0 = Import, 1 = Manual
   const [importTemplate, { loading: importing }] = useLazyQuery(ImportRotationTemplate)
-  const [fetchOpenAIProjects, { data: openaiProjectsData, loading: loadingProjects, error: projectsError }] =
-    useLazyQuery(GetOpenAIProjects, { fetchPolicy: 'network-only' })
-
-  type OpenAIProject = { id: string; name: string; status?: string | null }
-  const openaiProjects: OpenAIProject[] =
-    (openaiProjectsData?.openaiProjects as OpenAIProject[] | undefined) ?? []
-  useEffect(() => {
-    if (provider?.id !== 'openai') return
-    if (!credential) return
-    fetchOpenAIProjects({ variables: { authenticationId: credential.id } })
-  }, [provider?.id, credential, fetchOpenAIProjects])
 
   const handleImportedJsonChange = (text: string) => {
     setImportedJson(text)
@@ -209,11 +189,11 @@ export const CreateRotatingSecretDialog = forwardRef<
 
   const handleImportTemplate = async () => {
     if (!provider || !credential) {
-      toast.error('Select a provider and root credentials first')
+      toast.error('Select a provider and service credentials first')
       return
     }
     if (!templateRef.trim()) {
-      toast.error('Enter a template key ID or value')
+      toast.error(`Enter a ${provider.templateImport?.label ?? 'template reference'}`)
       return
     }
     try {
@@ -221,6 +201,7 @@ export const CreateRotatingSecretDialog = forwardRef<
         variables: {
           providerId: provider.id,
           authenticationId: credential.id,
+          environmentId: environment.id,
           templateRef: templateRef.trim(),
         },
         fetchPolicy: 'cache-first',
@@ -232,8 +213,10 @@ export const CreateRotatingSecretDialog = forwardRef<
         setImportedJson(null)
         return
       }
-      setConfig(imported)
-      setImportedJson(JSON.stringify(imported, null, 2))
+      // Keep fields the template doesn't carry, e.g. the seeded name_template.
+      const merged = { ...config, ...imported }
+      setConfig(merged)
+      setImportedJson(JSON.stringify(merged, null, 2))
       setJsonError(null)
       toast.success(
         `Imported ${Object.keys(imported).length} field${
@@ -261,7 +244,7 @@ export const CreateRotatingSecretDialog = forwardRef<
   useEffect(() => {
     if (!provider) return
     const outputs = (provider.outputSchema as SchemaField[]) ?? []
-    const prefix = KEY_NAME_PREFIX[provider.id]
+    const prefix = provider.keyNamePrefix
     const seededKeyMap: KeyMapInput[] = outputs.map((f) => {
       const fromPrefill = initialState?.keyMap?.find((k) => k.id === f.id)
       return {
@@ -293,7 +276,7 @@ export const CreateRotatingSecretDialog = forwardRef<
       Object.assign(initialConfig, rest)
     }
     setConfig(initialConfig)
-    setName(initialState?.name ?? `${provider.name} API key`)
+    setName(initialState?.name ?? `${provider.name} credentials`)
     if (initialState?.description) setDescription(initialState.description)
     if (initialState?.rotationIntervalSeconds)
       setIntervalSeconds(initialState.rotationIntervalSeconds)
@@ -326,27 +309,27 @@ export const CreateRotatingSecretDialog = forwardRef<
     () => [
       {
         index: 0,
-        name: 'Provider',
+        name: 'Credentials',
         icon: <FaCogs />,
-        title: 'Provider & root credentials',
-        description: 'Select a provider and the root credentials to use for minting',
+        title: 'Choose service credentials',
+        description: `Phase uses these to create and revoke ${provider?.name} credentials`,
       },
       {
         index: 1,
         name: 'Config',
         icon: <MdOutlinePassword />,
         title: 'Provider config',
-        description: 'Provider-specific options for minted credentials',
+        description: `Settings for the ${provider?.name} credentials Phase creates`,
       },
       {
         index: 2,
         name: 'Schedule',
         icon: <MdSchedule />,
         title: 'Schedule & outputs',
-        description: 'Rotation cadence, revocation delay, and secret keys',
+        description: 'When to rotate, and which secrets hold the values',
       },
     ],
-    []
+    [provider?.name]
   )
 
   const next = () => setStep((s) => Math.min(s + 1, steps.length - 1))
@@ -354,149 +337,52 @@ export const CreateRotatingSecretDialog = forwardRef<
     // Back from step 0 returns to the provider picker; otherwise step--.
     if (step === 0) {
       setProvider(null)
+      setCredential(null)
       return
     }
     setStep((s) => Math.max(s - 1, 0))
-  }
-
-  const LIST_FIELDS = new Set(['models', 'tags'])
-  const NUMERIC_FIELDS = new Set([
-    'max_budget',
-    'soft_budget',
-    'tpm_limit',
-    'rpm_limit',
-    'max_parallel_requests',
-  ])
-
-  // Coerce only at submit so trailing commas / "5." don't get eaten mid-typing.
-  const coerceConfigForSubmit = (input: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = {}
-    for (const [key, raw] of Object.entries(input)) {
-      if (typeof raw !== 'string') {
-        out[key] = raw
-        continue
-      }
-      const trimmed = raw.trim()
-      if (LIST_FIELDS.has(key)) {
-        out[key] = trimmed ? trimmed.split(',').map((s) => s.trim()).filter(Boolean) : []
-        continue
-      }
-      if (NUMERIC_FIELDS.has(key)) {
-        if (trimmed === '') continue
-        const n = Number(trimmed)
-        out[key] = Number.isFinite(n) ? n : raw
-        continue
-      }
-      out[key] = raw
-    }
-    return out
   }
 
   const updateConfig = (key: string, value: unknown) => {
     setConfig((prev) => {
       const next = { ...prev, [key]: value }
       if (value === undefined) delete next[key]
+      // A value picked under the old setting may not exist under the new one.
+      ;((provider?.configSchema as SchemaField[] | undefined) ?? []).forEach((f) => {
+        if (f.depends_on?.includes(key) && prev[key] !== value) delete next[f.picks?.field || f.id]
+      })
       return next
     })
   }
 
-  const renderConfigField = (field: SchemaField) => {
-    const helpLink = field.help_url ? (
-      <a
-        href={field.help_url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-2xs text-emerald-600 dark:text-emerald-400 hover:underline"
-      >
-        Learn more ↗
-      </a>
-    ) : null
+  const updateConfigValues = (values: Record<string, unknown>) =>
+    setConfig((prev) => ({ ...prev, ...values }))
 
-    if (provider?.id === 'openai' && field.id === 'project_id') {
-      const selected = openaiProjects.find((p) => p.id === config[field.id])
-      const hasProjects = openaiProjects.length > 0
+  const renderConfigField = (field: SchemaField) => {
+    if (field.resource_type && provider) {
       return (
-        <div key={field.id} className="space-y-1">
-          <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            {field.label}
-            {field.required && <span className="text-red-500">*</span>}
-            {helpLink}
-          </div>
-          {field.help_text && (
-            <div className="text-2xs text-neutral-500">{field.help_text}</div>
-          )}
-          {!credential ? (
-            <div className="text-2xs text-neutral-500">
-              Pick root credentials in the previous step to load projects.
-            </div>
-          ) : projectsError ? (
-            <div className="space-y-1">
-              <div className="text-2xs text-red-500">
-                Couldn&apos;t load projects: {projectsError.message}
-              </div>
-              <Input
-                className="font-mono ph-no-capture"
-                placeholder="proj_..."
-                value={(config[field.id] as string) ?? ''}
-                setValue={(v) => updateConfig(field.id, v)}
-              />
-            </div>
-          ) : (
-            <Listbox
-              value={(config[field.id] as string) ?? ''}
-              onChange={(value) => updateConfig(field.id, value)}
-            >
-              {({ open }) => (
-                <div className="relative">
-                  <Listbox.Button
-                    as="div"
-                    className={clsx(
-                      'px-2 py-1.5 flex items-center justify-between bg-zinc-100 dark:bg-zinc-800/60 text-zinc-800 dark:text-white text-sm border border-neutral-500/20 cursor-pointer',
-                      open ? 'rounded-t-md' : 'rounded-md'
-                    )}
-                  >
-                    <span className="truncate">
-                      {loadingProjects
-                        ? 'Loading projects…'
-                        : selected
-                          ? `${selected.name} (${selected.id})`
-                          : hasProjects
-                            ? 'Select a project'
-                            : 'No active projects found'}
-                    </span>
-                    <FaChevronDown
-                      className={clsx(
-                        'transition-transform ease duration-300 text-neutral-500 text-xs',
-                        open ? 'rotate-180' : 'rotate-0'
-                      )}
-                    />
-                  </Listbox.Button>
-                  {hasProjects && (
-                    <Listbox.Options className="bg-zinc-100 w-full dark:bg-zinc-800/60 p-1.5 rounded-b-md shadow-2xl backdrop-blur-md absolute z-10 space-y-1 border border-t-0 border-neutral-500/20 max-h-60 overflow-auto">
-                      {openaiProjects.map((p) => (
-                        <Listbox.Option key={p.id} value={p.id} as={Fragment}>
-                          {({ active }) => (
-                            <div
-                              className={clsx(
-                                'flex items-center justify-between gap-2 px-2 py-1.5 cursor-pointer rounded-md text-sm text-black dark:text-white',
-                                active && 'bg-zinc-200 dark:bg-zinc-700'
-                              )}
-                            >
-                              <span className="font-medium truncate">{p.name}</span>
-                              <span className="font-mono text-2xs text-neutral-500 truncate">
-                                {p.id}
-                              </span>
-                            </div>
-                          )}
-                        </Listbox.Option>
-                      ))}
-                    </Listbox.Options>
-                  )}
-                </div>
-              )}
-            </Listbox>
-          )}
-        </div>
+        <RotationResourcePicker
+          key={field.id}
+          providerId={provider.id}
+          environmentId={environment.id}
+          credentialId={credential?.id}
+          field={field}
+          value={config[field.id]}
+          onChange={(value) => updateConfig(field.id, value)}
+          onPick={updateConfigValues}
+          config={config}
+        />
+      )
+    }
+
+    if (field.choices?.length) {
+      return (
+        <RotationChoicePicker
+          key={field.id}
+          field={field}
+          value={config[field.id]}
+          onChange={(value) => updateConfig(field.id, value)}
+        />
       )
     }
 
@@ -504,13 +390,10 @@ export const CreateRotatingSecretDialog = forwardRef<
       return (
         <div key={field.id} className="flex items-center justify-between gap-3 py-1">
           <div>
-            <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+            <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
               {field.label}
-              {helpLink}
             </div>
-            {field.help_text && (
-              <div className="text-2xs text-neutral-500">{field.help_text}</div>
-            )}
+            <FieldHelp field={field} />
           </div>
           <ToggleSwitch
             value={Boolean(config[field.id])}
@@ -519,20 +402,34 @@ export const CreateRotatingSecretDialog = forwardRef<
         </div>
       )
     }
+    const isJson = field.field_type === 'json'
     return (
       <div key={field.id} className="space-y-1">
-        <Textarea
-          label={field.label}
-          placeholder={field.help_text}
-          required={field.required}
-          value={
-            Array.isArray(config[field.id])
-              ? (config[field.id] as unknown[]).join(', ')
-              : ((config[field.id] as string | number | undefined) ?? '').toString()
-          }
-          setValue={(val) => updateConfig(field.id, val)}
-        />
-        {helpLink && <div className="flex justify-end">{helpLink}</div>}
+        {isJson || field.field_type === 'list' ? (
+          <Textarea
+            label={field.label}
+            required={field.required}
+            value={configFieldDisplayValue(field, config[field.id])}
+            setValue={(val) => updateConfig(field.id, val)}
+            rows={isJson ? (field.default ? 6 : 3) : undefined}
+            spellCheck={false}
+            className={clsx('block', isJson && 'font-mono text-2xs ph-no-capture')}
+          />
+        ) : (
+          <Input
+            type={field.field_type === 'int' ? 'number' : 'text'}
+            step="any"
+            label={field.label}
+            required={field.required}
+            value={configFieldDisplayValue(field, config[field.id])}
+            setValue={(val) => updateConfig(field.id, val)}
+            spellCheck={false}
+            pattern={field.pattern ? `\\s*(?:${field.pattern})\\s*` : undefined}
+            title={field.pattern ? field.help_text : undefined}
+          />
+        )}
+        {/* Below the field, not a placeholder: defaults would hide a placeholder. */}
+        <FieldHelp field={field} />
       </div>
     )
   }
@@ -546,13 +443,14 @@ export const CreateRotatingSecretDialog = forwardRef<
     // Block leaving the Config step until every required schema field is set.
     if (step === 1) {
       const configFields = (provider?.configSchema as SchemaField[] | undefined) ?? []
-      const missing = configFields.find((f) => {
-        if (!f.required) return false
-        const v = config[f.id]
-        return v === undefined || v === null || v === ''
-      })
+      const missing = findMissingRequiredField(config, configFields)
       if (missing) {
         toast.error(`${missing.label} is required`)
+        return
+      }
+      const invalidJson = findInvalidJsonField(config, configFields)
+      if (invalidJson) {
+        toast.error(`${invalidJson.label} must be valid JSON`)
         return
       }
       // The name template must include {id} so each mint produces a
@@ -580,8 +478,8 @@ export const CreateRotatingSecretDialog = forwardRef<
       toast.error('Revocation delay must be less than the rotation interval')
       return
     }
-    if (intervalSeconds < 60) {
-      toast.error('Rotation interval must be at least 60 seconds')
+    if (intervalSeconds < minInterval) {
+      toast.error(`Rotation interval must be at least ${humanReadableDurationLong(minInterval)}`)
       return
     }
 
@@ -591,6 +489,32 @@ export const CreateRotatingSecretDialog = forwardRef<
       return
     }
 
+    const { data, error } = await findExistingKeys({
+      variables: {
+        providerId: provider.id,
+        authenticationId: credential.id,
+        environmentId: environment.id,
+        config: submittedConfig(),
+      },
+    })
+    if (error) {
+      toast.error(error.message)
+      return
+    }
+    if (data?.rotationExistingCredentials?.length) {
+      setExistingKeys(data.rotationExistingCredentials)
+      setKeysDialogOpen(true)
+      keysDialogRef.current?.openModal()
+      return
+    }
+    await create()
+  }
+
+  const submittedConfig = () =>
+    coerceConfigForSubmit(config, (provider?.configSchema as SchemaField[] | undefined) ?? [])
+
+  const create = async (takeOver?: RotationTakeOverInput[]) => {
+    if (!provider || !credential) return
     const encryptedKeyMap = await Promise.all(
       keyMap.map(async (k) => ({
         ...k,
@@ -610,21 +534,26 @@ export const CreateRotatingSecretDialog = forwardRef<
           path,
           provider: provider.id,
           authenticationId: credential.id,
-          config: coerceConfigForSubmit(config),
+          config: submittedConfig(),
           keyMap: encryptedKeyMap,
           rotationIntervalSeconds: intervalSeconds,
           revocationDelaySeconds: revocationDelaySeconds,
+          takeOver,
         },
         // By name: the grid's rows and group headers
         refetchQueries: ['GetAppSecrets', 'GetRotatingSecrets'],
       })
       toast.success('Created rotating secret.')
       reset()
+      // Flushed, so this dialog's `canClose` no longer sees the pop-up open
+      flushSync(() => keysDialogRef.current?.closeModal())
       dialogRef.current?.closeModal()
       onCreated?.()
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to create rotating secret'
       toast.error(message)
+      // The user's keys may have changed, so the next attempt looks again
+      keysDialogRef.current?.closeModal()
     }
   }
 
@@ -654,9 +583,43 @@ export const CreateRotatingSecretDialog = forwardRef<
 
   const configFields = (provider?.configSchema as SchemaField[] | undefined) ?? []
   const outputFields = (provider?.outputSchema as SchemaField[] | undefined) ?? []
+  const shownFields = configFields.filter(
+    (field) => fieldApplies(field, config) && !pickedFieldIds(configFields).has(field.id)
+  )
+  const wideIds = wideFieldIds(shownFields)
+
+  const configForm = configFields.length ? (
+    <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
+      {shownFields.map((field) => (
+        <div key={field.id} className={clsx('min-w-0', wideIds.has(field.id) && 'sm:col-span-2')}>
+          {renderConfigField(field)}
+        </div>
+      ))}
+    </div>
+  ) : (
+    <div className="text-2xs text-neutral-500">This provider has no additional configuration.</div>
+  )
 
   return (
-    <GenericDialog ref={dialogRef} title="Set up a Rotating Secret" size="lg" onClose={reset}>
+    <>
+    <ExistingKeysDialog
+      ref={keysDialogRef}
+      keys={existingKeys}
+      full={existingKeys.length > 1}
+      nextRotation={`the first rotation, in ${humanReadableDurationLong(intervalSeconds)}`}
+      confirmLabel={existingKeys.length > 1 ? 'Delete key and create' : 'Create'}
+      loading={creating}
+      onConfirm={create}
+      onClose={() => setKeysDialogOpen(false)}
+    />
+    <GenericDialog
+      ref={dialogRef}
+      title="Set up a Rotating Secret"
+      size="lg"
+      pinTop
+      canClose={() => !keysDialogOpen}
+      onClose={reset}
+    >
       {!environment.app.sseEnabled ? (
         <div className="space-y-4 pt-4">
           <div>
@@ -674,9 +637,16 @@ export const CreateRotatingSecretDialog = forwardRef<
         </div>
       ) : (
         <div className="space-y-4 pt-1">
-          <div className="text-neutral-500 text-sm">
-            Set up Phase-managed secret rotation on a schedule within your environment.
-          </div>
+          {provider ? (
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <ProviderIcon providerId={provider.id} />
+              {provider.name}
+            </div>
+          ) : (
+            <div className="text-neutral-500 text-sm">
+              Set up Phase-managed secret rotation on a schedule within your environment.
+            </div>
+          )}
 
           {!provider && <ProviderMenu />}
 
@@ -686,26 +656,18 @@ export const CreateRotatingSecretDialog = forwardRef<
 
               {step === 0 && (
                 <div className="space-y-4 text-sm">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      Root credentials
-                    </div>
-                    <div className="text-2xs text-neutral-500 mb-2">
-                      The {provider.name} credentials Phase will use to create and revoke keys.
-                    </div>
-                    <ProviderCredentialPicker
-                      credential={credential}
-                      setCredential={handleCredentialChange}
-                      orgId={organisation!.id}
-                      providerFilter={provider.id}
-                      setDefault
-                    />
-                  </div>
+                  <ProviderCredentialPicker
+                    credential={credential}
+                    setCredential={handleCredentialChange}
+                    orgId={organisation!.id}
+                    providerFilter={provider.credentialProvider ?? provider.id}
+                    setDefault
+                  />
 
                   <Input
                     label="Name"
                     required
-                    placeholder="e.g. OpenAI prod key"
+                    placeholder={`e.g. ${provider.name} prod key`}
                     value={name}
                     setValue={setName}
                   />
@@ -720,7 +682,7 @@ export const CreateRotatingSecretDialog = forwardRef<
 
               {step === 1 && (
                 <div className="space-y-3 text-sm">
-                  {provider.id === 'litellm' ? (
+                  {provider.templateImport ? (
                     <Tab.Group selectedIndex={configTab} onChange={setConfigTab}>
                       <Tab.List className="flex gap-2 w-full border-b border-neutral-500/20">
                         {['Import config', 'Manual config'].map((label) => (
@@ -745,18 +707,13 @@ export const CreateRotatingSecretDialog = forwardRef<
                         {/* Import config */}
                         <Tab.Panel className="space-y-3">
                           <div className="text-2xs text-neutral-500">
-                            Configure a key in LiteLLM&apos;s UI with the options
-                            you want, then paste its ID or value here to copy the
-                            full config — including object fields like{' '}
-                            <code>metadata</code>, <code>aliases</code>, and{' '}
-                            <code>permissions</code> that aren&apos;t in the manual
-                            form.
+                            {provider.templateImport.helpText}
                           </div>
                           <div className="flex items-end gap-2">
                             <div className="flex-1">
                               <Input
                                 className="font-mono ph-no-capture"
-                                placeholder="LiteLLM key ID or value"
+                                placeholder={provider.templateImport.label}
                                 value={templateRef}
                                 setValue={setTemplateRef}
                               />
@@ -775,7 +732,7 @@ export const CreateRotatingSecretDialog = forwardRef<
                             <div>
                               <div className="flex items-center justify-between mb-1">
                                 <div className="text-2xs font-medium text-zinc-900 dark:text-zinc-100">
-                                  Imported config (will be sent to LiteLLM on each rotation)
+                                  Imported config (will be sent to {provider.name} on each rotation)
                                 </div>
                                 <div
                                   className={clsx(
@@ -808,165 +765,74 @@ export const CreateRotatingSecretDialog = forwardRef<
                         </Tab.Panel>
 
                         {/* Manual config */}
-                        <Tab.Panel className="space-y-3">
-                          {configFields.length === 0 && (
-                            <div className="text-2xs text-neutral-500">
-                              This provider has no additional configuration.
-                            </div>
-                          )}
-                          {configFields.map((field) => renderConfigField(field))}
-                        </Tab.Panel>
+                        <Tab.Panel>{configForm}</Tab.Panel>
                       </Tab.Panels>
                     </Tab.Group>
                   ) : (
-                    <div className="space-y-3">
-                      {configFields.length === 0 && (
-                        <div className="text-2xs text-neutral-500">
-                          This provider has no additional configuration.
-                        </div>
-                      )}
-                      {configFields.map((field) => renderConfigField(field))}
-                    </div>
+                    configForm
                   )}
                 </div>
               )}
 
               {step === 2 && (
                 <div className="space-y-4 text-sm">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      Rotation interval
-                    </div>
-                    <div className="text-2xs text-neutral-500 mb-2">
-                      How often a new credential is minted.
-                    </div>
-                    <div className="flex items-end gap-3">
-                      <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
-                        {INTERVAL_PRESETS.map((p) => (
-                          <Button
-                            key={p.label}
-                            type="button"
-                            variant={intervalSeconds === p.seconds ? 'secondary' : 'ghost'}
-                            onClick={() => setIntervalSeconds(p.seconds)}
-                          >
-                            {p.label}
-                          </Button>
-                        ))}
-                      </div>
-                      <div className="w-28 shrink-0">
-                        <Input
-                          type="number"
-                          min={60}
-                          label="Seconds"
-                          value={String(intervalSeconds)}
-                          setValue={(v) => setIntervalSeconds(parseInt(v || '0', 10))}
-                          required
-                        />
-                      </div>
-                    </div>
-                    <div className="text-2xs text-neutral-500 mt-1 text-right">
-                      Rotate every {humanReadableDurationLong(intervalSeconds) || '—'}
-                    </div>
-                  </div>
+                  <RotationScheduleFields
+                    providerName={provider.name}
+                    minInterval={minInterval}
+                    intervalSeconds={intervalSeconds}
+                    setIntervalSeconds={setIntervalSeconds}
+                    revocationDelaySeconds={revocationDelaySeconds}
+                    setRevocationDelaySeconds={setRevocationDelaySeconds}
+                  />
 
-                  <div className="border-t border-neutral-500/20" />
-
-                  <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      Revocation delay
-                    </div>
-                    <div className="text-2xs text-neutral-500 mb-2">
-                      How long Phase waits before revoking the previous credential after a
-                      rotation. Set to 0 to revoke immediately when the new credential is minted.
-                    </div>
-                    <div className="flex items-end gap-3">
-                      <div className="flex gap-2 flex-1 min-w-0 flex-wrap">
-                        {REVOCATION_DELAY_PRESETS.map((p) => (
-                          <Button
-                            key={p.label}
-                            type="button"
-                            variant={revocationDelaySeconds === p.seconds ? 'secondary' : 'ghost'}
-                            onClick={() => setRevocationDelaySeconds(p.seconds)}
-                          >
-                            {p.label}
-                          </Button>
-                        ))}
+                  <div className="space-y-3 border-t border-neutral-500/40 pt-4">
+                    <div>
+                      <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                        Outputs
                       </div>
-                      <div className="w-28 shrink-0">
-                        <Input
-                          type="number"
-                          min={0}
-                          label="Seconds"
-                          value={String(revocationDelaySeconds)}
-                          setValue={(v) => setRevocationDelaySeconds(parseInt(v || '0', 10))}
-                        />
+                      <div className="text-neutral-500 text-xs">
+                        Name the secret that holds each value
                       </div>
                     </div>
-                    <div className="text-2xs text-neutral-500 mt-1 text-right">
-                      {revocationDelaySeconds === 0
-                        ? `Revoke credentials on ${provider.name} immediately upon expiry`
-                        : `Wait ${humanReadableDurationLong(revocationDelaySeconds)} after expiry before revoking credentials on ${provider.name}`}
-                    </div>
-                    {revocationDelaySeconds >= intervalSeconds && (
-                      <div className="text-2xs text-red-500 mt-1">
-                        Revocation delay must be less than the rotation interval.
+                    {outputFields.map((field) => (
+                      <div key={field.id} className="flex items-center gap-4">
+                        <div className="flex-1 font-mono text-sm text-zinc-900 dark:text-zinc-100">
+                          {toUpper(field.id)}
+                        </div>
+                        <FaArrowRightLong className="text-neutral-500" />
+                        <div className="flex-1">
+                          <Input
+                            className="font-mono ph-no-capture"
+                            placeholder={`e.g. ${provider.keyNamePrefix || 'MY'}_API_KEY`}
+                            value={keyMap.find((k) => k.id === field.id)?.keyName ?? ''}
+                            setValue={(val) =>
+                              setKeyMap((prev) =>
+                                prev.map((k) =>
+                                  k.id === field.id
+                                    ? { ...k, keyName: val.replace(/ /g, '_').toUpperCase() }
+                                    : k
+                                )
+                              )
+                            }
+                          />
+                        </div>
                       </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-neutral-500/20" />
-
-                  <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      Outputs
-                    </div>
-                    <div className="text-2xs text-neutral-500 mb-2">
-                      Choose the secret key for each value the provider yields.
-                    </div>
-                    <div className="flex items-center gap-3 text-2xs font-medium uppercase tracking-wider text-gray-500 mb-1">
-                      <div className="w-32">Secret in {provider.name}</div>
-                      <div className="w-4" />
-                      <div className="flex-1">Secret in Phase</div>
-                    </div>
-                    <div className="space-y-2">
-                      {outputFields.map((field) => {
-                        const entry = keyMap.find((k) => k.id === field.id)
-                        return (
-                          <div key={field.id} className="flex items-center gap-3">
-                            <div className="w-32 font-mono text-2xs text-neutral-500">
-                              {toUpper(field.id)}
-                            </div>
-                            <FaArrowRightLong className="text-neutral-500" />
-                            <div className="flex-1">
-                              <Input
-                                className="font-mono ph-no-capture"
-                                placeholder={`e.g. ${KEY_NAME_PREFIX[provider.id] ?? 'MY'}_API_KEY`}
-                                value={entry?.keyName ?? ''}
-                                setValue={(val) =>
-                                  setKeyMap((prev) =>
-                                    prev.map((k) =>
-                                      k.id === field.id
-                                        ? { ...k, keyName: val.replace(/ /g, '_').toUpperCase() }
-                                        : k
-                                    )
-                                  )
-                                }
-                              />
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2 border-t border-neutral-500/20">
+              <div className="flex items-center justify-between pt-4">
                 <Button variant="secondary" type="button" onClick={prev}>
                   Back
                 </Button>
-                <Button variant="primary" type="submit" isLoading={creating}>
-                  {step < steps.length - 1 ? 'Next' : 'Create and mint'}
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={!credential}
+                  isLoading={checking || creating}
+                >
+                  {step < steps.length - 1 ? 'Next' : 'Create'}
                 </Button>
               </div>
             </form>
@@ -974,6 +840,7 @@ export const CreateRotatingSecretDialog = forwardRef<
         </div>
       )}
     </GenericDialog>
+    </>
   )
 })
 

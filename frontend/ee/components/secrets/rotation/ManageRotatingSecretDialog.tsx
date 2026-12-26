@@ -6,6 +6,9 @@ import {
   RotatingSecretCredentialType,
   RotatingSecretEventType,
   RotatingSecretType,
+  RotationExistingCredentialType,
+  RotationProviderType,
+  RotationTakeOverInput,
 } from '@/apollo/graphql'
 import Accordion from '@/components/common/Accordion'
 import { Alert } from '@/components/common/Alert'
@@ -14,12 +17,17 @@ import { Checkbox } from '@/components/common/Checkbox'
 import CopyButton from '@/components/common/CopyButton'
 import GenericDialog from '@/components/common/GenericDialog'
 import { GetRotatingSecrets } from '@/graphql/queries/secrets/rotation/getRotatingSecrets.gql'
+import { GetRotationExistingCredentials } from '@/graphql/queries/secrets/rotation/getRotationExistingCredentials.gql'
+import { GetRotationProviders } from '@/graphql/queries/secrets/rotation/getRotationProviders.gql'
 import { DeleteRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/deleteRotatingSecret.gql'
 import { PauseRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/pauseRotatingSecret.gql'
 import { ResumeRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/resumeRotatingSecret.gql'
 import { RevokeRotatingSecretCredentialOP } from '@/graphql/mutations/environments/secrets/rotation/revokeRotatingSecretCredential.gql'
 import { RotateRotatingSecretOP } from '@/graphql/mutations/environments/secrets/rotation/rotateRotatingSecret.gql'
+import { TakeOverRotatingSecretCredentialsOP } from '@/graphql/mutations/environments/secrets/rotation/takeOverRotatingSecretCredentials.gql'
 import { organisationContext } from '@/contexts/organisationContext'
+import { applyingChange } from '@/utils/rotation'
+import { awsRotatedUser } from '@/utils/syncing/aws'
 import { humanReadableDurationLong, relativeTimeFromDates } from '@/utils/time'
 import { Disclosure, Tab, Transition } from '@headlessui/react'
 import { useApolloClient, useMutation, useQuery } from '@apollo/client'
@@ -36,6 +44,7 @@ import {
 import {
   FaArrowRotateRight,
   FaArrowsRotate,
+  FaArrowUpRightFromSquare,
   FaChevronDown,
   FaCircleExclamation,
   FaGear,
@@ -43,9 +52,11 @@ import {
   FaPlay,
   FaTrashCan,
 } from 'react-icons/fa6'
+import { flushSync } from 'react-dom'
 import { toast } from 'react-toastify'
 
 import { EditRotatingSecretDialog } from './EditRotatingSecretDialog'
+import { ExistingKeysDialog } from './ExistingKeysDialog'
 import { RotationEventTimeline } from './RotationEventTimeline'
 import { RotationStatusBadge } from './RotationStatusBadge'
 
@@ -98,11 +109,17 @@ const CREDENTIAL_STATUS_STYLES: Partial<
     ring: 'ring-red-400/30',
     label: 'Revoke failed',
   },
+  [ApiRotatingSecretCredentialStatusChoices.External]: {
+    color: 'text-blue-500',
+    bg: 'bg-blue-400/10',
+    ring: 'ring-blue-400/30',
+    label: 'Not made by Phase',
+  },
   [ApiRotatingSecretCredentialStatusChoices.Pending]: {
-    color: 'text-neutral-500',
-    bg: 'bg-neutral-400/10',
-    ring: 'ring-neutral-400/30',
-    label: 'Pending',
+    color: 'text-blue-500',
+    bg: 'bg-blue-400/10',
+    ring: 'ring-blue-400/30',
+    label: 'Rotating in AWS',
   },
 }
 
@@ -139,7 +156,8 @@ const usableMetadataString = (value: unknown): string | null => {
 
 const getProviderCredentialDisplay = (
   credential: RotatingSecretCredentialType,
-  provider: string | null | undefined
+  provider: string | null | undefined,
+  credentialIdLabel: string
 ): { value: string; label: string } => {
   const metadata = (credential.metadata as Record<string, unknown> | null) ?? {}
   const fallback = credential.providerCredentialId || credential.id
@@ -168,21 +186,30 @@ const getProviderCredentialDisplay = (
       if (keyId) return { value: keyId, label: 'LiteLLM key ID' }
       return { value: fallback, label: 'Credential ID' }
     }
-    default:
-      return { value: fallback, label: 'Credential ID' }
+    default: {
+      // Providers whose revoke ID is composite store the searchable part here. AWS's ends with it.
+      const displayId =
+        usableMetadataString(metadata.display_id) ??
+        (provider?.startsWith('aws') ? credential.providerCredentialId?.split(':').pop() : null)
+      if (displayId) return { value: displayId, label: credentialIdLabel }
+      return {
+        value: fallback,
+        label: credential.providerCredentialId ? credentialIdLabel : 'Credential ID',
+      }
+    }
   }
 }
 
 const CredentialCard = ({
   credential,
   provider,
+  credentialIdLabel,
   onRevoke,
-  revoking,
 }: {
   credential: RotatingSecretCredentialType
   provider: string | null | undefined
-  onRevoke: (id: string) => void
-  revoking: boolean
+  credentialIdLabel: string
+  onRevoke: (credential: RotatingSecretCredentialType) => void
 }) => {
   const baseStyle = CREDENTIAL_STATUS_STYLES[credential.status] ?? FALLBACK_STATUS_STYLE
   const isUrgentExpiry =
@@ -191,81 +218,89 @@ const CredentialCard = ({
     credential.expireAt !== undefined &&
     new Date(credential.expireAt).getTime() - Date.now() < URGENT_WINDOW_MS
   const style = isUrgentExpiry ? URGENT_EXPIRING_STYLE : baseStyle
+  const isExternal = credential.status === ApiRotatingSecretCredentialStatusChoices.External
+  const createdAt = isExternal
+    ? (credential.metadata?.create_date ?? credential.createdAt)
+    : credential.createdAt
   const isTerminal =
     credential.status === ApiRotatingSecretCredentialStatusChoices.Revoked ||
     credential.status === ApiRotatingSecretCredentialStatusChoices.RevokeFailed ||
     credential.revokedAt !== null
   // Active credentials are currently served; rotate (which mints a replacement) instead of revoking.
   const canRevoke =
-    !isTerminal && credential.status !== ApiRotatingSecretCredentialStatusChoices.Active
+    !isTerminal &&
+    credential.status !== ApiRotatingSecretCredentialStatusChoices.Active &&
+    credential.status !== ApiRotatingSecretCredentialStatusChoices.Pending
   const badgeLabel =
     credential.status === ApiRotatingSecretCredentialStatusChoices.Expiring &&
     credential.expireAt
       ? `Expiring ${relativeTimeFromDates(new Date(credential.expireAt))}`
       : style.label
+  const { value: displayId, label } = getProviderCredentialDisplay(
+    credential,
+    provider,
+    credentialIdLabel
+  )
   return (
-    <div className="py-3 grid grid-cols-2 gap-2">
-      <div className="flex flex-col items-start gap-2">
-        <div className="flex items-center gap-2">
-          <span
-            className={clsx(
-              'text-2xs font-medium rounded-full px-2 py-0.5 ring-1 ring-inset whitespace-nowrap',
-              style.color,
-              style.bg,
-              style.ring
-            )}
-          >
-            {badgeLabel}
-          </span>
-          {(() => {
-            const { value: displayId, label } = getProviderCredentialDisplay(credential, provider)
-            return (
-              <CopyButton
-                value={displayId}
-                buttonVariant="ghost"
-                title={`Copy ${label}`}
-              >
-                <span
-                  className="font-mono text-2xs text-neutral-500 truncate"
-                  title={`${label}: ${displayId}`}
-                >
-                  {displayId}
-                </span>
-              </CopyButton>
-            )
-          })()}
+    <div className="grid items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[10rem_minmax(0,1fr)_auto_9rem]">
+      <div>
+        <span
+          className={clsx(
+            'text-2xs font-medium rounded-full px-2 py-0.5 ring-1 ring-inset whitespace-nowrap',
+            style.color,
+            style.bg,
+            style.ring
+          )}
+        >
+          {badgeLabel}
+        </span>
+      </div>
+      <div className="min-w-0">
+        <div className="-ml-3">
+          <CopyButton value={displayId} buttonVariant="ghost" title={`Copy ${label}`}>
+            <span
+              className="font-mono text-2xs text-neutral-500"
+              title={`${label}: ${displayId}`}
+            >
+              {displayId}
+            </span>
+          </CopyButton>
         </div>
+        {isExternal && (
+          <div className="text-2xs text-neutral-500">Phase deletes it at the next rotation.</div>
+        )}
         {credential.lastFailureReason &&
           credential.status !== ApiRotatingSecretCredentialStatusChoices.Revoked && (
             <div className="text-2xs text-red-500 flex items-start gap-1">
-              <FaCircleExclamation className="mt-0.5" />
-              <span>{credential.lastFailureReason}</span>
+              <FaCircleExclamation className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">{credential.lastFailureReason}</span>
             </div>
           )}
       </div>
-      <div className="text-2xs text-neutral-500 text-right flex flex-col gap-0.5 items-end">
-        <span>
-          Created {credential.createdAt && relativeTimeFromDates(new Date(credential.createdAt))}
-        </span>
-        {credential.revokedAt && (
-          <span>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</span>
-        )}
+      <div className="empty:hidden sm:empty:block">
         {canRevoke && (
-          <div className="mt-2">
-            <Button
-              variant="danger"
-              onClick={() => onRevoke(credential.id)}
-              isLoading={revoking}
-              icon={FaTrashCan}
-            >
-              Revoke now
-            </Button>
-          </div>
+          <Button variant="danger" onClick={() => onRevoke(credential)} icon={FaTrashCan}>
+            Revoke now
+          </Button>
         )}
+      </div>
+      <div className="text-2xs text-neutral-500 sm:text-right">
+        <div>Created {createdAt && relativeTimeFromDates(new Date(createdAt))}</div>
+        {credential.revokedAt &&
+          credential.status !== ApiRotatingSecretCredentialStatusChoices.Revoking && (
+            <div>Revoked {relativeTimeFromDates(new Date(credential.revokedAt))}</div>
+          )}
       </div>
     </div>
   )
 }
+
+const DangerTitle = ({ children }: { children: string }) => (
+  <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+    <FaCircleExclamation className="text-red-500" />
+    <span className="text-base font-semibold">{children}</span>
+  </div>
+)
 
 const LifetimeBar = ({
   rotatingSecret,
@@ -273,6 +308,7 @@ const LifetimeBar = ({
   rotatingSecret: RotatingSecretType
 }) => {
   const isPaused = !rotatingSecret.isActive
+  const isAdding = !isPaused && applyingChange(rotatingSecret) === 'adding'
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     // Stop ticking while paused — the timer is frozen at pausedRemainingSeconds.
@@ -300,7 +336,7 @@ const LifetimeBar = ({
   // credential's createdAt would double-count paused wall-clock time.
   const remainingMs = isPaused
     ? (rotatingSecret.pausedRemainingSeconds ?? 0) * 1000
-    : rotatingSecret.nextRotationAt
+    : rotatingSecret.nextRotationAt && !isAdding
       ? Math.max(0, new Date(rotatingSecret.nextRotationAt).getTime() - now)
       : 0
   const elapsedMs = Math.max(0, Math.min(intervalMs, intervalMs - remainingMs))
@@ -324,7 +360,7 @@ const LifetimeBar = ({
   const formatMs = (ms: number) => {
     const total = Math.floor(ms / 1000)
     if (total < 60) return `${total}s`
-    const m = Math.floor(total / 60)
+    const m = Math.round(total / 60)
     if (m < 60) return `${m}m`
     const h = Math.floor(m / 60)
     if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ''}`
@@ -388,6 +424,12 @@ export const ManageRotatingSecretDialog = forwardRef<
   const rotatingSecret: RotatingSecretType =
     (liveData?.rotatingSecrets?.[0] as RotatingSecretType | undefined) ?? initialRotatingSecret
 
+  const { data: providersData } = useQuery(GetRotationProviders, { skip: !isOpen })
+  const providerMeta = (
+    providersData?.rotationProviders as RotationProviderType[] | undefined
+  )?.find((p) => p.id === rotatingSecret.provider)
+  const credentialIdLabel = providerMeta?.credentialIdLabel ?? 'Credential ID'
+
   // By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
   const refetchQueries = ['GetAppSecrets', 'GetRotatingSecrets']
 
@@ -400,6 +442,22 @@ export const ManageRotatingSecretDialog = forwardRef<
   const [revokeCredential, { loading: revoking }] = useMutation(RevokeRotatingSecretCredentialOP, {
     refetchQueries,
   })
+  const [takeOver, { loading: takingOver }] = useMutation(TakeOverRotatingSecretCredentialsOP, {
+    refetchQueries,
+    context: { suppressGlobalErrorToast: true },
+  })
+  // Keys Phase didn't make can be what stops it from rotating
+  const { data: existingData, refetch: refetchExisting } = useQuery(
+    GetRotationExistingCredentials,
+    {
+      variables: { rotatingSecretId: rotatingSecret.id },
+      skip: !isOpen || !rotatingSecret.lastFailureReason,
+      fetchPolicy: 'network-only',
+      context: { suppressGlobalErrorToast: true },
+    }
+  )
+  const existingKeys: RotationExistingCredentialType[] =
+    existingData?.rotationExistingCredentials ?? []
 
   const apollo = useApolloClient()
   const [refreshing, setRefreshing] = useState(false)
@@ -462,21 +520,59 @@ export const ManageRotatingSecretDialog = forwardRef<
     }
   }
 
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const existingKeysRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+
+  const openExistingKeys = () => {
+    setChildDialogOpen(true)
+    existingKeysRef.current?.openModal()
+  }
+
+  const handleTakeOver = async (keys: RotationTakeOverInput[]) => {
+    try {
+      await takeOver({ variables: { rotatingSecretId: rotatingSecret.id, takeOver: keys } })
+      toast.success('Key deleted. Rotating now.')
+    } catch (e: any) {
+      toast.error(e.message ?? 'Could not delete the key')
+    }
+    existingKeysRef.current?.closeModal()
+    refetchExisting()
+  }
+
+  const deleteConfirmRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  const [deleteAcknowledged, setDeleteAcknowledged] = useState(false)
+
+  const openDeleteConfirm = () => {
+    setDeleteAcknowledged(false)
+    setChildDialogOpen(true)
+    deleteConfirmRef.current?.openModal()
+  }
+
   const handleDelete = async () => {
     try {
       await deleteSecret({ variables: { rotatingSecretId: rotatingSecret.id } })
       toast.success('Rotating secret deleted')
+      // Flushed, so this dialog's `canClose` no longer sees the child open
+      flushSync(() => deleteConfirmRef.current?.closeModal())
       dialogRef.current?.closeModal()
     } catch (e: any) {
       toast.error(e.message ?? 'Delete failed')
     }
   }
 
-  const handleRevokeCredential = async (credentialId: string) => {
+  const revokeConfirmRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  const [revokeTarget, setRevokeTarget] = useState<RotatingSecretCredentialType | null>(null)
+
+  const openRevokeConfirm = (credential: RotatingSecretCredentialType) => {
+    setRevokeTarget(credential)
+    setChildDialogOpen(true)
+    revokeConfirmRef.current?.openModal()
+  }
+
+  const handleRevokeCredential = async () => {
     try {
-      await revokeCredential({ variables: { credentialId } })
-      toast.success('Credential revoked')
+      await revokeCredential({ variables: { credentialId: revokeTarget?.id } })
+      toast.success('Revoking the credential')
+      revokeConfirmRef.current?.closeModal()
     } catch (e: any) {
       toast.error(e.message ?? 'Revoke failed')
     }
@@ -491,6 +587,30 @@ export const ManageRotatingSecretDialog = forwardRef<
       c.status !== ApiRotatingSecretCredentialStatusChoices.MintFailed
   ).length
 
+  const applying = applyingChange(rotatingSecret)
+  const isBusy = Boolean(applying && providerMeta?.appliesSlowly)
+  const credentials = (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
+  const servedCredential = credentials.find(
+    (c) => c.status === ApiRotatingSecretCredentialStatusChoices.Active
+  )
+  // The first credential is served before the provider has applied it
+  const activeCredential =
+    servedCredential ??
+    credentials.find((c) => c.status === ApiRotatingSecretCredentialStatusChoices.Pending)
+  const awsUser = activeCredential && awsRotatedUser(rotatingSecret.provider, activeCredential)
+
+  // Deleting the rotating secret leaves these alone
+  const externalCount = (
+    (rotatingSecret.credentials ?? []) as RotatingSecretCredentialType[]
+  ).filter((c) => c.status === ApiRotatingSecretCredentialStatusChoices.External).length
+  const ownCredentialCount = liveCredentialCount - externalCount
+
+  const secretCount = rotatingSecret.keyMap?.length ?? 0
+  const createdUser =
+    rotatingSecret.config?.user_mode === 'create'
+      ? (rotatingSecret.config.new_user_id ?? rotatingSecret.config.new_user_name)
+      : null
+
   return (
     <>
     <EditRotatingSecretDialog
@@ -501,12 +621,7 @@ export const ManageRotatingSecretDialog = forwardRef<
     <GenericDialog
       ref={rotateConfirmRef}
       title="Rotate now"
-      dialogTitle={
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <FaCircleExclamation className="text-red-500" />
-          <span className="text-base font-semibold">Rotate now</span>
-        </div>
-      }
+      dialogTitle={<DangerTitle>Rotate now</DangerTitle>}
       size="md"
       onClose={() => {
         setRotateAcknowledged(false)
@@ -515,18 +630,19 @@ export const ManageRotatingSecretDialog = forwardRef<
     >
       <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
         <p>
-          This is a break-glass action. A new credential will be minted and
-          served immediately, and {liveCredentialCount === 1
-            ? 'the other live credential'
-            : `all ${liveCredentialCount} other live credentials`}{' '}
-          will be revoked at the provider{' '}
-          <span className="font-semibold">immediately</span> — the configured
-          revocation delay is skipped.
+          Phase creates a new credential now, then revokes{' '}
+          {liveCredentialCount === 1
+            ? 'the current one'
+            : `all ${liveCredentialCount} current ones`}{' '}
+          <span className="font-semibold">immediately</span>, without waiting for the revocation
+          delay.
         </p>
         <Alert variant="warning" icon size="md">
           <span>
             Any client still using the previous secret will face
             authentication errors until they pick up the new secret value.
+            {providerMeta?.appliesSlowly &&
+              ' AWS can take a few minutes to accept the new one, so clients may not connect until then.'}
           </span>
         </Alert>
         <Checkbox
@@ -553,8 +669,112 @@ export const ManageRotatingSecretDialog = forwardRef<
         </div>
       </div>
     </GenericDialog>
+    <ExistingKeysDialog
+      ref={existingKeysRef}
+      keys={existingKeys}
+      full
+      nextRotation="the next rotation"
+      confirmLabel="Delete key and rotate"
+      loading={takingOver}
+      onConfirm={handleTakeOver}
+      onClose={() => setChildDialogOpen(false)}
+    />
+    <GenericDialog
+      ref={deleteConfirmRef}
+      title="Delete rotating secret"
+      dialogTitle={<DangerTitle>Delete rotating secret</DangerTitle>}
+      size="md"
+      onClose={() => {
+        setDeleteAcknowledged(false)
+        setChildDialogOpen(false)
+      }}
+    >
+      <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <p>
+          Are you sure you want to delete{' '}
+          <span className="font-semibold">{rotatingSecret.name}</span>? Phase will immediately:
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            Delete its {secretCount === 1 ? 'secret' : `${secretCount} secrets`} from{' '}
+            {rotatingSecret.environment?.name ?? 'the environment'}
+          </li>
+          {ownCredentialCount > 0 && (
+            <li>
+              Revoke its{' '}
+              {ownCredentialCount === 1 ? 'live credential' : `${ownCredentialCount} live credentials`}{' '}
+              at the provider
+            </li>
+          )}
+          {createdUser && (
+            <li>
+              Delete the user <span className="font-semibold">{createdUser}</span>, which Phase
+              created
+            </li>
+          )}
+        </ul>
+        <Alert variant="warning" icon size="md">
+          <span>Any client still using these secrets will face authentication errors.</span>
+        </Alert>
+        <Checkbox
+          checked={deleteAcknowledged}
+          onChange={setDeleteAcknowledged}
+          label="I understand that this cannot be undone."
+        />
+        <div className="flex justify-between gap-2 pt-4">
+          <Button variant="secondary" onClick={() => deleteConfirmRef.current?.closeModal()}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleDelete}
+            isLoading={deleting}
+            disabled={!deleteAcknowledged}
+            icon={FaTrashCan}
+          >
+            Delete
+          </Button>
+        </div>
+      </div>
+    </GenericDialog>
+    <GenericDialog
+      ref={revokeConfirmRef}
+      title="Revoke credential"
+      dialogTitle={<DangerTitle>Revoke credential</DangerTitle>}
+      size="md"
+      onClose={() => setChildDialogOpen(false)}
+    >
+      <div className="space-y-4 pt-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <p>
+          Are you sure you want to revoke{' '}
+          <span className="break-all font-semibold">
+            {revokeTarget &&
+              getProviderCredentialDisplay(revokeTarget, rotatingSecret.provider, credentialIdLabel)
+                .value}
+          </span>
+          ? Phase revokes it at the provider immediately, without waiting for the revocation delay.
+        </p>
+        <Alert variant="warning" icon size="md">
+          <span>Any client still using it will face authentication errors.</span>
+        </Alert>
+        <div className="flex justify-between gap-2 pt-4">
+          <Button variant="secondary" onClick={() => revokeConfirmRef.current?.closeModal()}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleRevokeCredential}
+            isLoading={revoking}
+            icon={FaTrashCan}
+          >
+            Revoke now
+          </Button>
+        </div>
+      </div>
+    </GenericDialog>
     <GenericDialog
       ref={dialogRef}
+      pinTop
       title={`Manage rotating secret`}
       dialogTitle={
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
@@ -564,10 +784,7 @@ export const ManageRotatingSecretDialog = forwardRef<
       size="lg"
       canClose={() => !childDialogOpen}
       onOpen={() => setIsOpen(true)}
-      onClose={() => {
-        setIsOpen(false)
-        setConfirmDelete(false)
-      }}
+      onClose={() => setIsOpen(false)}
     >
       <div className="pt-2">
         <Tab.Group selectedIndex={tab} onChange={setTab}>
@@ -597,18 +814,35 @@ export const ManageRotatingSecretDialog = forwardRef<
                 <RotationStatusBadge
                   health={rotatingSecret.health}
                   isActive={rotatingSecret.isActive}
+                  isApplying={Boolean(applying)}
                   size="md"
                 />
                 <Button variant="secondary" onClick={openEditDialog} icon={FaGear}>
                   Manage config
                 </Button>
               </div>
+              {applying && rotatingSecret.isActive && (
+                <p className="text-xs text-neutral-500">
+                  {applying === 'removing'
+                    ? 'AWS is removing the old credential, which can take a few minutes.'
+                    : servedCredential
+                      ? 'AWS is applying the new credential, which can take a few minutes. Your secrets switch to it once it works. Until then, the current one keeps working.'
+                      : 'AWS is applying the credential, which can take a few minutes. It may not work until then.'}
+                </p>
+              )}
               {rotatingSecret.lastFailureReason && (
                 <div className="text-xs text-red-500 border border-red-500/30 bg-red-400/10 rounded p-3">
-                  <div className="font-semibold mb-1 flex items-center gap-1">
-                    <FaCircleExclamation /> Last failure
+                  <div className="-mt-1.5 flex min-h-8 items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-1">
+                      <FaCircleExclamation /> Last failure
+                    </div>
+                    {existingKeys.length > 0 && (
+                      <Button variant="outline" icon={FaTrashCan} onClick={openExistingKeys}>
+                        Choose a key to delete
+                      </Button>
+                    )}
                   </div>
-                  <div className="break-all">{rotatingSecret.lastFailureReason}</div>
+                  <div className="break-words">{rotatingSecret.lastFailureReason}</div>
                   {rotatingSecret.lastFailureAt && (
                     <div className="text-2xs text-neutral-500 mt-1">
                       {relativeTimeFromDates(new Date(rotatingSecret.lastFailureAt))}
@@ -619,12 +853,12 @@ export const ManageRotatingSecretDialog = forwardRef<
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
                   <div className="text-neutral-500">Provider</div>
-                  <div className="font-medium text-zinc-900 dark:text-zinc-100 capitalize">
-                    {rotatingSecret.provider}
+                  <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                    {providerMeta?.name ?? rotatingSecret.provider}
                   </div>
                 </div>
                 <div>
-                  <div className="text-neutral-500">Authentication</div>
+                  <div className="text-neutral-500">Service credentials</div>
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
                     {rotatingSecret.authentication?.name ?? '—'}
                   </div>
@@ -646,9 +880,13 @@ export const ManageRotatingSecretDialog = forwardRef<
                 <div>
                   <div className="text-neutral-500">Next rotation</div>
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
-                    {rotatingSecret.nextRotationAt
-                      ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
-                      : '—'}
+                    {!rotatingSecret.isActive
+                      ? 'Paused'
+                      : applying === 'adding'
+                        ? 'Once AWS is done'
+                        : rotatingSecret.nextRotationAt
+                          ? relativeTimeFromDates(new Date(rotatingSecret.nextRotationAt))
+                          : '—'}
                   </div>
                 </div>
                 <div>
@@ -711,18 +949,21 @@ export const ManageRotatingSecretDialog = forwardRef<
                               Rotate now
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Mint a new credential and immediately revoke all live ones.
+                              Create a new credential and immediately revoke all live ones.
                             </div>
                           </div>
                           <Button
                             variant="danger"
+                            classString="shrink-0"
                             onClick={openRotateConfirm}
                             isLoading={rotating}
-                            disabled={!rotatingSecret.isActive}
+                            disabled={!rotatingSecret.isActive || isBusy}
                             title={
                               !rotatingSecret.isActive
                                 ? 'Resume rotation first'
-                                : 'Mint a new credential and immediately revoke all live credentials'
+                                : isBusy
+                                  ? 'AWS is still applying the last change'
+                                  : undefined
                             }
                             icon={FaArrowsRotate}
                           >
@@ -732,36 +973,20 @@ export const ManageRotatingSecretDialog = forwardRef<
                         <div className="flex items-center justify-between gap-3 border-t border-red-500/20 pt-3">
                           <div>
                             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                              Delete Secret
+                              Delete rotating secret
                             </div>
                             <div className="text-xs text-neutral-500">
-                              Permanently delete this rotating secret and revoke all live credentials.
+                              Permanently delete it and revoke all live credentials.
                             </div>
                           </div>
-                          {confirmDelete ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-2xs text-red-500">Are you sure?</span>
-                              <Button variant="secondary" onClick={() => setConfirmDelete(false)}>
-                                Cancel
-                              </Button>
-                              <Button
-                                variant="danger"
-                                onClick={handleDelete}
-                                isLoading={deleting}
-                                icon={FaTrashCan}
-                              >
-                                Confirm delete
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button
-                              variant="danger"
-                              onClick={() => setConfirmDelete(true)}
-                              icon={FaTrashCan}
-                            >
-                              Delete
-                            </Button>
-                          )}
+                          <Button
+                            variant="danger"
+                            classString="shrink-0"
+                            onClick={openDeleteConfirm}
+                            icon={FaTrashCan}
+                          >
+                            Delete
+                          </Button>
                         </div>
                       </Disclosure.Panel>
                     </Transition>
@@ -772,7 +997,26 @@ export const ManageRotatingSecretDialog = forwardRef<
 
             {/* Credentials */}
             <Tab.Panel>
-              <div className="flex justify-end py-1">
+              <div className="flex flex-wrap items-center justify-end gap-1 pb-1 sm:flex-nowrap">
+                {awsUser && (
+                  <>
+                    <div className="w-full min-w-0 break-words text-xs text-neutral-500 sm:mr-auto sm:w-auto sm:truncate">
+                      <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                        {awsUser.user}
+                      </span>{' '}
+                      in AWS account {awsUser.account}
+                    </div>
+                    <a href={awsUser.url} target="_blank" rel="noreferrer" className="shrink-0">
+                      <Button
+                        variant="ghost"
+                        icon={FaArrowUpRightFromSquare}
+                        title={`Open ${awsUser.user} in the AWS console`}
+                      >
+                        View in AWS
+                      </Button>
+                    </a>
+                  </>
+                )}
                 <Button
                   variant="ghost"
                   onClick={handleRefresh}
@@ -798,24 +1042,34 @@ export const ManageRotatingSecretDialog = forwardRef<
                       c.status === ApiRotatingSecretCredentialStatusChoices.Revoked
                   )
                   return (
-                    <div className="max-h-[75vh] overflow-y-auto">
+                    <div className="max-h-[65vh] overflow-y-auto">
                       <div className="divide-y divide-neutral-500/20">
                         {liveCreds.map((c) => (
                           <CredentialCard
                             key={c.id}
                             credential={c}
                             provider={rotatingSecret.provider}
-                            onRevoke={handleRevokeCredential}
-                            revoking={revoking}
+                            credentialIdLabel={credentialIdLabel}
+                            onRevoke={openRevokeConfirm}
                           />
                         ))}
                       </div>
                       {revokedCreds.length > 0 && (
                         <Accordion
-                          title={`${revokedCreds.length} revoked credential${
-                            revokedCreds.length === 1 ? '' : 's'
-                          }`}
-                          className="mt-2 border-t border-neutral-500/20"
+                          buttonContent={(open) => (
+                            <div className="flex items-center justify-between py-3 text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                              {`${revokedCreds.length} revoked credential${
+                                revokedCreds.length === 1 ? '' : 's'
+                              }`}
+                              <FaChevronDown
+                                className={clsx(
+                                  'text-neutral-500 transition-transform duration-150',
+                                  open && 'rotate-180'
+                                )}
+                              />
+                            </div>
+                          )}
+                          className="border-t border-neutral-500/20"
                         >
                           <div className="divide-y divide-neutral-500/20">
                             {revokedCreds.map((c) => (
@@ -823,8 +1077,8 @@ export const ManageRotatingSecretDialog = forwardRef<
                                 key={c.id}
                                 credential={c}
                                 provider={rotatingSecret.provider}
-                                onRevoke={handleRevokeCredential}
-                                revoking={revoking}
+                                credentialIdLabel={credentialIdLabel}
+                                onRevoke={openRevokeConfirm}
                               />
                             ))}
                           </div>
@@ -838,7 +1092,7 @@ export const ManageRotatingSecretDialog = forwardRef<
 
             {/* Events */}
             <Tab.Panel>
-              <div className="flex justify-end py-1">
+              <div className="flex justify-end pb-1">
                 <Button
                   variant="ghost"
                   onClick={handleRefresh}
@@ -849,7 +1103,7 @@ export const ManageRotatingSecretDialog = forwardRef<
                   Refresh
                 </Button>
               </div>
-              <div className="max-h-[75vh] overflow-y-auto pr-4">
+              <div className="max-h-[65vh] overflow-y-auto pr-4">
                 <RotationEventTimeline
                   events={(rotatingSecret.events as RotatingSecretEventType[]) ?? []}
                 />
