@@ -1,6 +1,7 @@
 import GetGcpSecretManagerSecrets from '@/graphql/queries/syncing/gcp/getGcpSecrets.gql'
+import GetSavedCredential from '@/graphql/queries/syncing/getSavedCredential.gql'
 import CreateNewGcpSecretManagerSync from '@/graphql/mutations/syncing/gcp/createGcpSecretManagerSync.gql'
-import { useLazyQuery } from '@apollo/client'
+import { useLazyQuery, useQuery } from '@apollo/client'
 import { FormEvent, useContext, useState } from 'react'
 import { FaExternalLinkAlt } from 'react-icons/fa'
 import { toast } from 'react-toastify'
@@ -44,10 +45,11 @@ const defaultSecretName = (env: EnvironmentType) =>
 
 // The project holding the credential's pool, where the setup script granted Secret Manager
 // access. Secret Manager takes the number as a project ID, so it's the default destination.
-const credentialProject = (credential: ProviderCredentialsType | null) => {
-  const values: Record<string, string> = credential?.credentials
-    ? JSON.parse(credential.credentials)
-    : {}
+const credentialProject = (credential?: ProviderCredentialsType | null) => {
+  let values: Record<string, string> = {}
+  try {
+    values = credential?.credentials ? JSON.parse(credential.credentials) : {}
+  } catch {}
   return (
     parseWorkloadIdentityProvider(values['workload_identity_provider'] ?? '')?.projectNumber ?? ''
   )
@@ -89,7 +91,20 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null
   )
-  const [projectId, setProjectId] = useState<string>(stored.project_id ?? '')
+  // The picker's list omits values, so fetch the selected credential's own
+  const { data: credentialData } = useQuery(GetSavedCredential, {
+    variables: { credentialId: credential?.id },
+    skip: !credential?.id,
+  })
+  // The project typed here or the sync's own; until one is, the credential's
+  const [customProjectId, setCustomProjectId] = useState<string | null>(stored.project_id ?? null)
+  const projectId =
+    customProjectId ??
+    credentialProject(
+      credentialData?.providerCredential?.id === credential?.id
+        ? credentialData?.providerCredential
+        : null
+    )
   const [location, setLocation] = useState<string>(stored.location ?? GCP_GLOBAL_LOCATION)
   const [accessError, setAccessError] = useState<string | null>(null)
   const [gcpSecrets, setGcpSecrets] = useState<GcpSecretType[]>([])
@@ -113,9 +128,8 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
   const kmsError = kmsKeyNameError(kmsKeyName.trim(), location)
 
   const handleCredentialChange = (next: ProviderCredentialsType) => {
-    // The project follows the credentials until it's edited, so a stored one is kept
-    if (!projectId.trim() || projectId === credentialProject(credential))
-      setProjectId(credentialProject(next))
+    // A new sync starts at each credential's project; an existing one keeps its own
+    if (!sync) setCustomProjectId(null)
     setCredential(next)
     setAccessError(null)
   }
@@ -224,7 +238,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
               label="Project"
               value={projectId}
               onChange={(value) => {
-                setProjectId(value)
+                setCustomProjectId(value)
                 setAccessError(null)
               }}
               placeholder="my-project"

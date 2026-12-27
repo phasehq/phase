@@ -652,9 +652,9 @@ export const AddMemberDialog = ({ appId }: { appId: string }) => {
                 variant="primary"
                 type="submit"
                 disabled={!selectedMembers.length}
+                icon={FaPlus}
                 isLoading={isLoading}
               >
-                <FaPlus />
                 <span>
                   {`Add${selectedMembers.length > 0 ? ` ${plural(selectedMembers.length, 'member')}` : ''}`}
                 </span>

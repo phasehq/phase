@@ -9,6 +9,7 @@ from nacl.bindings import (
     crypto_kx_keypair,
     crypto_aead_xchacha20poly1305_ietf_encrypt,
     crypto_aead_xchacha20poly1305_ietf_decrypt,
+    crypto_aead_xchacha20poly1305_ietf_ABYTES,
     crypto_kx_client_session_keys,
     crypto_kx_server_session_keys,
     crypto_secretbox_NONCEBYTES,
@@ -235,6 +236,18 @@ def validate_encrypted_string(encrypted_string):
         return bool(match)
 
     return True
+
+
+def is_blank_ciphertext(ciphertext):
+    """
+    Whether a ciphertext holds an empty string: just its nonce and auth tag,
+    which its length shows without a key.
+    """
+    payload = b64decode(ciphertext.split(":")[-1])
+    return (
+        len(payload)
+        <= crypto_secretbox_NONCEBYTES + crypto_aead_xchacha20poly1305_ietf_ABYTES
+    )
 
 
 def xor_bytes(first: bytes, second: bytes) -> bytes:

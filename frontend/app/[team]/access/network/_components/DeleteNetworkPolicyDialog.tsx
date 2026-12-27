@@ -59,8 +59,8 @@ export const DeleteNetworkAccessPolicyDialog = ({
           <Button variant="secondary" type="button" onClick={closeModal}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={handleDelete} isLoading={loading}>
-            <FaTrash /> Delete policy
+          <Button variant="danger" onClick={handleDelete} icon={FaTrash} isLoading={loading}>
+            Delete policy
           </Button>
         </div>
       </div>

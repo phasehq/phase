@@ -1,6 +1,6 @@
 import clsx from 'clsx'
-import React, { useState, forwardRef } from 'react'
-import { FaEyeSlash, FaEye } from 'react-icons/fa'
+import React, { useEffect, useState, forwardRef } from 'react'
+import { FaEyeSlash, FaEye, FaLock } from 'react-icons/fa'
 
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   value: string
@@ -8,14 +8,21 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string
   placeholder?: string
   secret?: boolean
+  /** A stored value that is never shown: nothing to reveal until a new one is typed. */
+  sealed?: boolean
   labelClassName?: string
 }
 
 // Use forwardRef to allow refs to be passed to the component
 export const Input = forwardRef<HTMLInputElement, InputProps>((props, ref) => {
-  const { value, setValue, label, secret, labelClassName, ...restProps } = props
+  const { value, setValue, label, secret, sealed, labelClassName, ...restProps } = props
 
   const [showValue, setShowValue] = useState<boolean>(false)
+  const nothingToReveal = !!sealed && !value
+
+  useEffect(() => {
+    if (nothingToReveal) setShowValue(false)
+  }, [nothingToReveal])
 
   return (
     <div className="space-y-2 w-full">
@@ -42,7 +49,17 @@ export const Input = forwardRef<HTMLInputElement, InputProps>((props, ref) => {
             restProps.className
           )}
         />
-        {secret && (
+        {secret && nothingToReveal && (
+          <span
+            role="img"
+            aria-label="Sealed value"
+            title="Sealed. Phase never shows this value. Type a new one to replace it."
+            className="flex cursor-not-allowed items-center px-3 text-neutral-500"
+          >
+            <FaLock aria-hidden="true" />
+          </span>
+        )}
+        {secret && !nothingToReveal && (
           <button
             className="bg-zinc-100 dark:bg-zinc-800 px-3 text-neutral-500 rounded-md"
             type="button"

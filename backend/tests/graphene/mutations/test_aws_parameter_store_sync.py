@@ -41,7 +41,8 @@ def _patch_create(
         credentials=credentials or {"role_arn": "sealed", "region": "sealed"},
     )
     creds_model = MagicMock()
-    creds_model.objects.get.return_value = credential
+    # As every sync does: an Agent Connection's credential is not found.
+    creds_model.integrations.get.return_value = credential
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
 
     sync_model = MagicMock()

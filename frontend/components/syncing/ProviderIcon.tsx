@@ -7,6 +7,7 @@ import {
   SiGitlab,
   SiNomad,
   SiOpenai,
+  SiPostgresql,
   SiRailway,
   SiSupabase,
   SiVault,
@@ -14,6 +15,7 @@ import {
   SiCloudflare,
   SiRender,
   SiGooglecloud,
+  SiNetlify,
 } from 'react-icons/si'
 import { LiaAws } from 'react-icons/lia'
 import { VscAzure } from 'react-icons/vsc'
@@ -50,6 +52,8 @@ export const ProviderIcon = (props: { providerId: string }) => {
 
   if (id.includes('render')) return <SiRender className="shrink-0 text-[#000000] dark:text-white" />
 
+  if (id.includes('netlify')) return <SiNetlify className="shrink-0 text-[#05BDBA]" />
+
   if (id.includes('supabase')) return <SiSupabase className="shrink-0 text-[#3FCF8E]" />
 
   if (id.includes('coolify')) return <CoolifyIcon className="shrink-0 text-[#8C52FF]" />
@@ -67,5 +71,6 @@ export const ProviderIcon = (props: { providerId: string }) => {
       </span>
     )
 
+  if (id.includes('postgres')) return <SiPostgresql className="shrink-0 text-[#4169E1]" />
   else return <FaCube />
 }

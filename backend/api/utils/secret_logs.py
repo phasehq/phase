@@ -27,27 +27,36 @@ def delete_secret_events(
     Filter ``queryset`` to one environment so the scan walks the
     ``(environment_id, -timestamp)`` index. Stops before the next batch once
     ``deadline`` (a ``time.monotonic()`` value) has passed. Returns
-    ``(deleted, finished)``; ``finished`` is True only when no rows remain.
+    ``(deleted, finished)``; ``finished`` is True only when no rows remain,
+    bar one committed meanwhile with an older timestamp.
     """
     SecretEvent = apps.get_model("api", "SecretEvent")
-    oldest_first = queryset.order_by("timestamp")
+    remaining = queryset.order_by("timestamp")
     deleted = 0
     batch_number = 0
     while True:
         if deadline is not None and time.monotonic() >= deadline:
             return deleted, False
 
+        # Move the start up to the oldest row left, or every search steps over
+        # all the rows deleted so far. An ordered lookup, as exists() can scan
+        # the whole table once most of what matched is gone.
+        oldest = remaining.values_list("timestamp", flat=True).first()
+        if oldest is None:
+            return deleted, True
+        remaining = queryset.filter(timestamp__gte=oldest).order_by("timestamp")
+
         with transaction.atomic():
             # SKIP LOCKED so a concurrent purge or any other locker is routed
             # around rather than blocking this batch.
             batch = list(
-                oldest_first.select_for_update(skip_locked=True).values_list(
+                remaining.select_for_update(skip_locked=True).values_list(
                     "id", flat=True
                 )[:batch_size]
             )
             if not batch:
                 # Rows skipped as locked still count as remaining.
-                return deleted, not queryset.exists()
+                return deleted, remaining.values_list("id").first() is None
 
             # M2M FK is ON DELETE NO ACTION at the DB level and _raw_delete
             # bypasses the ORM cascade, so clear the through-table rows first.

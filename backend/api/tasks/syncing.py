@@ -29,6 +29,7 @@ from api.utils.syncing.gitlab.main import (
 )
 from api.utils.syncing.railway.main import sync_railway_secrets
 from api.utils.syncing.vercel.main import sync_vercel_secrets
+from api.utils.syncing.netlify.main import sync_netlify_secrets
 from api.utils.syncing.render.main import (
     RenderResourceType,
     sync_render_env_group_secret_file,
@@ -64,11 +65,14 @@ from rq import Retry
 from django_rq import get_queue
 import django_rq
 from rq.exceptions import NoSuchJobError
+from redis.exceptions import LockError
 import logging
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 3600
+NETLIFY_LOCK_SECONDS = 900
+NETLIFY_LOCK_WAIT_SECONDS = 600
 
 # A job holds the sync as it was queued, and the request that queues it as it was loaded: saving the
 # whole row would undo a path or pause changed since
@@ -96,6 +100,7 @@ def trigger_sync_tasks(env_sync):
         ServiceConfig.GITLAB_CI["id"]: perform_gitlab_sync,
         ServiceConfig.RAILWAY["id"]: perform_railway_sync,
         ServiceConfig.VERCEL["id"]: perform_vercel_sync,
+        ServiceConfig.NETLIFY["id"]: perform_netlify_sync,
         ServiceConfig.RENDER["id"]: perform_render_service_sync,
         ServiceConfig.AZURE_KEY_VAULT["id"]: perform_azure_kv_sync,
         ServiceConfig.GCP_SECRET_MANAGER["id"]: perform_gcp_sm_sync,
@@ -418,6 +423,44 @@ def perform_aws_parameter_store_sync(environment_sync):
             organisation_id=environment_sync.environment.app.organisation_id,
             owner_is_active=_environment_sync_exists,
         )
+
+    handle_sync_event(environment_sync, sync, include_type=True)
+
+
+@job("default", timeout=DEFAULT_TIMEOUT)
+def perform_netlify_sync(environment_sync):
+    options = environment_sync.options
+
+    def sync(secrets):
+        if environment_sync.authentication.provider != Providers.NETLIFY["id"]:
+            return False, {"message": "These credentials can't be used with Netlify."}
+        site = options.get("site") or {}
+        # Syncs to one site run one at a time: a run can rewrite a whole variable.
+        lock = django_rq.get_connection("default").lock(
+            f"netlify-sync:{site.get('id')}",
+            timeout=NETLIFY_LOCK_SECONDS,
+            blocking_timeout=NETLIFY_LOCK_WAIT_SECONDS,
+        )
+        if not lock.acquire():
+            return False, {
+                "message": "Another sync to this Netlify site is still running. It will sync again on the next change."
+            }
+        try:
+            return sync_netlify_secrets(
+                secrets,
+                environment_sync.authentication_id,
+                (options.get("account") or {}).get("id"),
+                site.get("id"),
+                options.get("context"),
+                options.get("branch"),
+                options.get("secret", False),
+                site.get("name"),
+            )
+        finally:
+            try:
+                lock.release()
+            except LockError:
+                pass
 
     handle_sync_event(environment_sync, sync, include_type=True)
 

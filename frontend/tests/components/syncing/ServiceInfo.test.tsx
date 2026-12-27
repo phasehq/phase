@@ -83,6 +83,17 @@ describe('ServiceInfo', () => {
       { vault_uri: 'https://acme-prod.vault.azure.net', sync_mode: 'blob', secret_name: 'env' },
       ['acme-prod', '(env)'],
     ],
+    [
+      'netlify',
+      {
+        account: { id: 'a', name: 'Acme' },
+        site: { id: 's', name: 'web' },
+        context: 'branch',
+        branch: 'staging',
+        secret: false,
+      },
+      ['web', '(staging branch)'],
+    ],
     ['some_new_service', {}, ['some_new_service']],
   ])('describes a %s sync', async (service, options, expected) => {
     expect(await text(service, options)).toEqual(expected)

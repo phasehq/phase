@@ -1,5 +1,8 @@
-import _sodium, { KeyPair, StringOutputFormat } from 'libsodium-wrappers-sumo'
+import _sodium, { StringOutputFormat } from 'libsodium-wrappers-sumo'
 import { VERSION } from './constants'
+
+/** A key pair as libsodium returns it. The library's own types no longer export this. */
+type KeyPair = { publicKey: Uint8Array; privateKey: Uint8Array; keyType: string }
 
 /**
  * Compares two arrays for equality.
@@ -31,7 +34,7 @@ export const saltFromString = async (input: string) => {
   const sodium = _sodium
 
   const inputBytes = sodium.from_string(input)
-  const hash = sodium.crypto_generichash(16, inputBytes)
+  const hash = sodium.crypto_generichash(16, inputBytes, null)
   return hash
 }
 

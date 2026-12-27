@@ -56,7 +56,7 @@ export default function Teams(props: { params: Promise<{ team: string }> }) {
 
   if (!organisation)
     return (
-      <div className="flex items-center justify-center p-10">
+      <div className="flex items-center justify-center h-full w-full">
         <Spinner size="md" />
       </div>
     )

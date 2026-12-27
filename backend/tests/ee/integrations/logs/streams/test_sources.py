@@ -234,6 +234,27 @@ class TestSecretReadLogSource:
         events = model.objects.filter.return_value.select_related.return_value
         events.filter.assert_called_once_with(event_type=model.READ)
 
+    def test_each_kind_is_loaded_with_the_relations_its_model_has(self):
+        # An Agent's read is a secret event: the read log has no Agent columns
+        from api.models import Organisation
+
+        organisation = Organisation(id=uuid4())
+        fetches = str(self.source._fetches(organisation).query)
+        per_secret = str(self.source._per_secret(organisation).query)
+
+        assert "api_agent" not in fetches
+        for table in ("api_agent", "api_agenttoken", "api_agentworkflow"):
+            assert f'JOIN "{table}"' in per_secret
+
+
+def test_the_secrets_source_loads_the_agent_that_made_each_event():
+    from api.models import Organisation
+
+    events = sources_mod.SecretEventLogSource()._queryset(Organisation(id=uuid4()))
+
+    for table in ("api_agent", "api_agenttoken", "api_agentworkflow"):
+        assert f'JOIN "{table}"' in str(events.query)
+
 
 def test_the_secrets_source_ships_no_reads():
     # They are the reads source's, wherever they were logged

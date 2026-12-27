@@ -268,6 +268,31 @@ class TestAzureEntraAuth(unittest.TestCase):
 
     @patch("api.views.identities.azure.entra.resolve_service_account")
     @patch("api.views.identities.azure.entra.validate_azure_jwt")
+    @patch("api.views.identities.azure.entra.mint_service_account_token")
+    def test_identities_sharing_a_tenant(self, mock_mint, mock_validate, mock_resolve):
+        """The identity listing the token's principal is used, whatever the order."""
+        id1, id2 = MagicMock(), MagicMock()
+        for identity in (id1, id2):
+            identity.config = {"tenantId": TENANT_ID, "resource": RESOURCE}
+            identity.default_ttl_seconds = 3600
+            identity.max_ttl_seconds = 86400
+        id1.get_trusted_list.return_value = ["99999999-9999-9999-9999-999999999999"]
+        id2.get_trusted_list.return_value = [OID]
+
+        mock_sa = MagicMock()
+        mock_sa.server_wrapped_keyring = "keyring"
+        mock_sa.identities.filter.return_value = [id1, id2]
+        mock_resolve.return_value = mock_sa
+
+        mock_validate.return_value = {"tid": TENANT_ID, "oid": OID}
+        mock_mint.return_value = {"token": "success"}
+
+        response = azure_entra_auth(self.make_request(self.valid_payload))
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(mock_mint.call_args.args[1], id2)
+
+    @patch("api.views.identities.azure.entra.resolve_service_account")
+    @patch("api.views.identities.azure.entra.validate_azure_jwt")
     def test_wildcard_rejected(self, mock_validate, mock_resolve):
         mock_identity = MagicMock()
         mock_identity.config = {"tenantId": TENANT_ID, "resource": RESOURCE}

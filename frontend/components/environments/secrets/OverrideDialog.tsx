@@ -174,9 +174,9 @@ export const OverrideDialog = (props: {
             <Button
               variant="danger"
               onClick={handleDeleteOverride}
+              icon={FaTrash}
               isLoading={removeLoading}
             >
-              <FaTrash />
               Remove
             </Button>
           )}

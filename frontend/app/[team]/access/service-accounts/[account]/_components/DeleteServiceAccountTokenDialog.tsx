@@ -61,8 +61,8 @@ export const DeleteServiceAccountTokenDialog = ({
       <div className="space-y-4">
         <div className="text-neutral-500 text-sm pt-4">Are you sure you want to delete this token?</div>
         <div className="flex justify-end">
-          <Button variant="danger" onClick={handleDelete} isLoading={loading}>
-            <FaTrashAlt /> Delete
+          <Button variant="danger" onClick={handleDelete} icon={FaTrashAlt} isLoading={loading}>
+            Delete
           </Button>
         </div>
       </div>

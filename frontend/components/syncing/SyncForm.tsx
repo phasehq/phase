@@ -10,6 +10,7 @@ import { CreateGCPSecretManagerSync } from './GCP/CreateGCPSecretManagerSync'
 import { CreateGhActionsSync } from './GitHub/CreateGhActionsSync'
 import { CreateGhDependabotSync } from './GitHub/CreateGhDependabotSync'
 import { CreateGitLabCISync } from './GitLab/CreateGitLabCISync'
+import { CreateNetlifySync } from './Netlify/CreateNetlifySync'
 import { CreateNomadSync } from './Nomad/CreateNomadSync'
 import { CreateRailwaySync } from './Railway/CreateRailwaySync'
 import { CreateRenderSync } from './Render/CreateRenderSync'
@@ -37,6 +38,7 @@ const FORMS: Record<string, ComponentType<SyncFormProps>> = {
   gitlab_ci: CreateGitLabCISync,
   hashicorp_nomad: CreateNomadSync,
   hashicorp_vault: CreateVaultSync,
+  netlify: CreateNetlifySync,
   railway: CreateRailwaySync,
   render: CreateRenderSync,
   supabase_edge_functions: CreateSupabaseSync,

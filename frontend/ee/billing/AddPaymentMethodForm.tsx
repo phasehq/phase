@@ -80,8 +80,14 @@ export const AddPaymentMethodForm = ({ onSuccess }: { onSuccess: () => void }) =
       {error && <div className="text-red-500 text-sm">{error}</div>}
 
       <div className="flex justify-end">
-        <Button variant="primary" type="submit" disabled={!stripe} isLoading={loading}>
-          <FaPlus /> Add Payment Method
+        <Button
+          variant="primary"
+          type="submit"
+          disabled={!stripe}
+          icon={FaPlus}
+          isLoading={loading}
+        >
+          Add Payment Method
         </Button>
       </div>
     </form>

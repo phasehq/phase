@@ -50,10 +50,14 @@ def mocks(monkeypatch):
             credentials={"access_key_id": "sealed"},
         ),
         "cred-gcp": SimpleNamespace(id="cred-gcp", organisation=org, provider="gcp"),
+        "cred-netlify": SimpleNamespace(
+            id="cred-netlify", organisation=org, provider="netlify"
+        ),
         "cred-x": SimpleNamespace(id="cred-x", organisation=other_org, provider="vercel"),
     }
     creds_model = MagicMock()
-    creds_model.objects.get.side_effect = lambda id: credentials[id]
+    # As in every sync: an Agent Connection's credential is not found
+    creds_model.integrations.get.side_effect = lambda id: credentials[id]
     monkeypatch.setattr(mutations, "ProviderCredentials", creds_model)
 
     syncs = []
@@ -100,6 +104,16 @@ def mocks(monkeypatch):
     monkeypatch.setattr(mutations, "user_has_permission", permission)
     trigger = MagicMock()
     monkeypatch.setattr(mutations, "trigger_sync_tasks", trigger)
+    monkeypatch.setattr(
+        mutations,
+        "get_netlify_site",
+        lambda credential_id, site_id: {
+            "id": site_id,
+            "name": "web",
+            "account_id": "acct-1",
+            "account_name": "Acme",
+        },
+    )
 
     def add_sync(
         sync_id="sync-1",
@@ -377,7 +391,7 @@ def test_a_new_token_for_the_same_gitlab_instance_is_not_held_up(mocks, monkeypa
     host_change = MagicMock()
     monkeypatch.setattr(mutations, "check_gitlab_host_change", host_change)
     monkeypatch.setattr(mutations, "get_gitlab_host", lambda credentials: "gitlab.com")
-    mutations.ProviderCredentials.objects.get(id="cred-2").credentials = {}
+    mutations.ProviderCredentials.integrations.get(id="cred-2").credentials = {}
 
     _update(credential_id="cred-2")
 
@@ -556,6 +570,18 @@ SERVICE_CASES = [
         },
     ),
     (
+        "netlify",
+        {"site_id": "site-1", "context": "branch", "branch": " staging ", "secret": True},
+        {"siteId": "site-1", "context": "branch", "branch": " staging ", "secret": True},
+        {
+            "account": {"id": "acct-1", "name": "Acme"},
+            "site": {"id": "site-1", "name": "web"},
+            "context": "branch",
+            "secret": True,
+            "branch": "staging",
+        },
+    ),
+    (
         "azure_key_vault",
         {
             "vault_uri": "https://acme.vault.azure.net/",
@@ -622,6 +648,7 @@ def test_create_and_update_store_the_same_options(
     credential_id = {
         "gcp_secret_manager": "cred-gcp",
         "aws_parameter_store": "cred-aws",
+        "netlify": "cred-netlify",
     }.get(service, "cred-1")
     create = mutations.SYNC_MUTATIONS[service]
 

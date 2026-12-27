@@ -462,6 +462,44 @@ describe('EnvValueCell', () => {
     })
   })
 
+  describe('a saved sealed value', () => {
+    // The server never sends one: it reads as '', until a new one is typed over it
+    const sealed = (value = '', extra: Partial<SecretType> = {}) =>
+      ({ ...saved(value, ApiSecretTypeChoices.Sealed), ...extra }) as SecretType
+
+    it('takes a new value typed over it', async () => {
+      const updateValue = jest.fn()
+      await render(sealed(), sealed(), { updateValue })
+      expect(field().disabled).toBe(false)
+      expect(field().placeholder).toBe('Sealed')
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+        setter.call(field(), 'rotated')
+        field().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(updateValue).toHaveBeenCalledWith('row-1', 'staging', 'rotated')
+    })
+
+    it('keeps the new value masked, in a revealed env too', async () => {
+      // Sealed as it was first deployed, which reveals it with its env
+      await render(sealed('s3cret'), null, { envRevealed: true })
+      await render(sealed('rotated'), sealed(), { envRevealed: true })
+
+      expect(field().value).toBe('rotated')
+      expect(masked()).toBe(true)
+    })
+
+    it.each([
+      ['those who may not update it', {}, { canUpdateSecrets: false }],
+      ['anyone while a rotation owns it', { rotatingSecretId: 'rotation-1' }, {}],
+    ])('stays locked for %s', async (_, extra, props) => {
+      await render(sealed('', extra), sealed('', extra), props)
+
+      expect(field().disabled).toBe(true)
+    })
+  })
+
   describe('a value added to a missing cell', () => {
     const deleteValue = jest.fn()
     /** The missing cell, holding the value "Add value" adds until it's taken away again */

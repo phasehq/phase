@@ -358,10 +358,10 @@ export default function UnlockKeyringDialog(props: { organisation: OrganisationT
                             <Button
                               type="submit"
                               variant="primary"
+                              icon={FaUnlock}
                               isLoading={unlocking}
                               disabled={unlocking}
                             >
-                              <FaUnlock className="shrink-0" />
                               Unlock
                             </Button>
                           </div>

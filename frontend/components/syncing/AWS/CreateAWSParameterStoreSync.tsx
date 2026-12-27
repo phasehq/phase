@@ -1,6 +1,7 @@
 import GetAwsParameterStoreAccess from '@/graphql/queries/syncing/aws/getParameterStoreAccess.gql'
+import GetSavedCredential from '@/graphql/queries/syncing/getSavedCredential.gql'
 import CreateNewAwsParameterStoreSync from '@/graphql/mutations/syncing/aws/createAwsParameterStoreSync.gql'
-import { useLazyQuery } from '@apollo/client'
+import { useLazyQuery, useQuery } from '@apollo/client'
 import { FormEvent, useContext, useState } from 'react'
 import { toast } from 'react-toastify'
 import { ProviderCredentialsType } from '@/apollo/graphql'
@@ -40,12 +41,13 @@ const DEFAULT_REGION = 'us-east-1'
 
 const EXAMPLE_KEY = 'DATABASE_URL'
 
-const credentialValues = (credential: ProviderCredentialsType | null): Record<string, string> =>
-  credential?.credentials ? JSON.parse(credential.credentials) : {}
-
-// The region saved with the credentials, where they were set up
-const credentialRegion = (credential: ProviderCredentialsType | null) =>
-  credentialValues(credential)['region'] || DEFAULT_REGION
+const credentialValues = (credential?: ProviderCredentialsType | null): Record<string, string> => {
+  try {
+    return credential?.credentials ? JSON.parse(credential.credentials) : {}
+  } catch {
+    return {}
+  }
+}
 
 const PARAMETER_TYPES: { value: boolean; label: string }[] = [
   { value: false, label: 'SecureString for everything' },
@@ -78,7 +80,19 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null
   )
-  const [region, setRegion] = useState<string>(stored.region ?? DEFAULT_REGION)
+  // The picker's list omits values, so fetch the selected credential's own
+  const { data: credentialData } = useQuery(GetSavedCredential, {
+    variables: { credentialId: credential?.id },
+    skip: !credential?.id,
+  })
+  const savedValues = credentialValues(
+    credentialData?.providerCredential?.id === credential?.id
+      ? credentialData?.providerCredential
+      : null
+  )
+  // The region picked here or the sync's own; until one is, the credential's
+  const [pickedRegion, setPickedRegion] = useState<string | null>(stored.region ?? null)
+  const region = pickedRegion ?? savedValues['region'] ?? DEFAULT_REGION
   const [accessError, setAccessError] = useState<string | null>(null)
   const [credentialsValid, setCredentialsValid] = useState(false)
 
@@ -96,12 +110,12 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
   const pathError = awsParameterPathError(parameterPath.trim())
   const kmsError = awsKmsKeyError(kmsKeyId.trim(), region)
 
-  const roleArn = credentialValues(credential)['role_arn']
+  const roleArn = savedValues['role_arn']
   const addPolicyScript = roleArn ? awsAddPolicyScript(roleArn, AWS_PARAMETER_STORE) : null
 
   const handleCredentialChange = (next: ProviderCredentialsType) => {
-    // The region follows the credentials until it's changed, so a stored one is kept
-    if (region === credentialRegion(credential)) setRegion(credentialRegion(next))
+    // A new sync starts at each credential's region; an existing one keeps its own
+    if (!sync) setPickedRegion(null)
     setCredential(next)
     setAccessError(null)
   }
@@ -175,7 +189,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
               value={awsRegions.find((r) => r.region === region) ?? null}
               onChange={(next) => {
                 if (!next) return
-                setRegion(next.region)
+                setPickedRegion(next.region)
                 setAccessError(null)
               }}
               itemKey={(r) => r.region}

@@ -80,6 +80,8 @@ def azure_entra_auth(request):
         except Exception:
             return JsonResponse({"error": "Malformed JWT"}, status=400)
 
+        # Identities can share a tenant, so put those listing this principal first
+        identities.sort(key=lambda i: unverified.get("oid") not in i.get_trusted_list())
         identity = next(
             (
                 candidate

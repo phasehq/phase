@@ -62,7 +62,7 @@ export const DeleteUserTokenDialog = (props: { token: UserTokenType; organisatio
           <Button variant="secondary" onClick={closeModal} disabled={loading}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={handleDelete} isLoading={loading}>
+          <Button variant="danger" onClick={handleDelete} icon={FaTrashAlt} isLoading={loading}>
             {loading ? 'Deleting...' : 'Delete Token'}
           </Button>
         </div>

@@ -8,6 +8,7 @@ import { useContext, useRef } from 'react'
 import { Button } from '@/components/common/Button'
 import { FaTrashAlt } from 'react-icons/fa'
 import { relativeTimeFromDates } from '@/utils/time'
+import { PinnedDevice } from '@/components/webauth/PinnedDevice'
 
 import clsx from 'clsx'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -49,10 +50,7 @@ export default function UserTokens() {
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     }) || []
 
-  const DeleteConfirmDialog = (props: {
-    token: UserTokenType
-    onDelete: Function
-  }) => {
+  const DeleteConfirmDialog = (props: { token: UserTokenType; onDelete: Function }) => {
     const { token, onDelete } = props
 
     const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
@@ -89,31 +87,28 @@ export default function UserTokens() {
     )
   }
 
-  const CreatedToken = (props: {
-    token: UserTokenType
-    deleteHandler: Function
-  }) => {
+  const CreatedToken = (props: { token: UserTokenType; deleteHandler: Function }) => {
     const { token, deleteHandler } = props
 
     const isExpired = token.expiresAt === null ? false : new Date(token.expiresAt) < new Date()
 
     return (
       <div className="flex items-center w-full justify-between py-1.5 px-2 group bg-neutral-100 dark:bg-neutral-800 rounded-lg ring-1 ring-inset ring-neutral-500/20">
-        <div className="grid grid-cols-3 gap-4 w-full">
-          <div className="flex items-center gap-3">
-            <FaUserShield className="text-neutral-500 text-sm" />
-            <div className="space-y-0">
-              <div className="text-sm font-medium">{token.name}</div>
-              <div className="flex items-center gap-4 text-xs text-neutral-500">
-                <div className={clsx(isExpired && 'text-red-500')}>
-                  {isExpired ? 'Expired' : 'Expires'}{' '}
-                  {token.expiresAt ? relativeTimeFromDates(new Date(token.expiresAt)) : 'never'}
-                </div>
+        <div className="flex min-w-0 items-center gap-3">
+          <FaUserShield className="shrink-0 text-neutral-500 text-sm" />
+          <div className="min-w-0 space-y-0">
+            <div className="text-sm font-medium">{token.name}</div>
+            {/* Every fact about the token on one line, so none floats between the two */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-neutral-500">
+              <div className={clsx('whitespace-nowrap', isExpired && 'text-red-500')}>
+                {isExpired ? 'Expired' : 'Expires'}{' '}
+                {token.expiresAt ? relativeTimeFromDates(new Date(token.expiresAt)) : 'never'}
               </div>
+              <div className="whitespace-nowrap">
+                Created {relativeTimeFromDates(new Date(token.createdAt))}
+              </div>
+              {token.device && <PinnedDevice device={token.device} />}
             </div>
-          </div>
-          <div className="text-neutral-500 text-xs flex items-center">
-            Created {relativeTimeFromDates(new Date(token.createdAt))}
           </div>
         </div>
 

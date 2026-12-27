@@ -89,7 +89,7 @@ class CreateAWSDynamicSecretMutation(graphene.Mutation):
         authentication = None
         if authentication_id:
             try:
-                authentication = ProviderCredentials.objects.get(
+                authentication = ProviderCredentials.integrations.get(
                     id=authentication_id, organisation=org
                 )
             except ProviderCredentials.DoesNotExist:
@@ -183,7 +183,7 @@ class UpdateAWSDynamicSecretMutation(graphene.Mutation):
         authentication = None
         if authentication_id:
             try:
-                authentication = ProviderCredentials.objects.get(
+                authentication = ProviderCredentials.integrations.get(
                     id=authentication_id, organisation=org
                 )
             except ProviderCredentials.DoesNotExist:

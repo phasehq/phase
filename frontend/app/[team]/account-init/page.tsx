@@ -7,14 +7,15 @@ import { AccountPassword } from '@/components/onboarding/AccountPassword'
 import { AccountRecovery } from '@/components/onboarding/AccountRecovery'
 import { LogoMark } from '@/components/common/LogoMark'
 import { organisationContext } from '@/contexts/organisationContext'
-import { useContext, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { useSession, useUser } from '@/contexts/userContext'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useMutation } from '@apollo/client'
 import { MdKey, MdOutlinePassword } from 'react-icons/md'
 import { FaArrowRight } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 import { setMemberDeviceKey } from '@/utils/localStorage'
+import { safeRedirectPathOr } from '@/utils/auth'
 import { copyRecoveryKit, generateRecoveryPdf } from '@/utils/recovery'
 import {
   organisationSeed,
@@ -33,6 +34,15 @@ export default function AccountInit() {
   const { data: session } = useSession()
   const { user } = useUser()
   const router = useRouter()
+  const searchParams = useSearchParams()
+
+  // A page that needs the account keys (a CLI login link) sends the user here with the way
+  // back. Without one, setup ends on the organisation's home as before.
+  const callbackUrl = searchParams?.get('callbackUrl') ?? null
+  const destination = useCallback(
+    (organisationName: string) => safeRedirectPathOr(callbackUrl, `/${organisationName}`),
+    [callbackUrl]
+  )
 
   const [initAccountKeys, { loading: mutationLoading }] = useMutation(InitAccountKeys)
 
@@ -52,9 +62,9 @@ export default function AccountInit() {
   // If the user already has a keyring, redirect them away
   useEffect(() => {
     if (activeOrganisation && activeOrganisation.keyring) {
-      router.push(`/${activeOrganisation.name}`)
+      router.push(destination(activeOrganisation.name))
     }
-  }, [activeOrganisation, router])
+  }, [activeOrganisation, router, destination])
 
   // SCIM-provisioned members must authenticate via SSO for this org.
   // If a password user lands here (e.g. they signed up with email+
@@ -120,6 +130,8 @@ export default function AccountInit() {
             wrappedRecovery: encryptedMnemonic,
           },
           refetchQueries: [{ query: GetOrganisations }],
+          // The page to return to reads the keys from this list
+          awaitRefetchQueries: true,
         })
 
         const memberId = data?.updateMemberWrappedSecrets?.orgMember?.id
@@ -164,7 +176,7 @@ export default function AccountInit() {
           success: 'Account setup complete!',
         })
         .then(() => {
-          router.push(`/${activeOrganisation!.name}`)
+          router.push(destination(activeOrganisation!.name))
         })
     }
   }
@@ -218,7 +230,7 @@ export default function AccountInit() {
                 variant="primary"
                 iconPosition="right"
                 icon={FaArrowRight}
-                onClick={() => (window.location.href = `/${activeOrganisation.name}`)}
+                onClick={() => (window.location.href = destination(activeOrganisation.name))}
               >
                 Go to Console
               </Button>

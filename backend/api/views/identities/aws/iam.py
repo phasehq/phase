@@ -110,12 +110,23 @@ def aws_iam_auth(request):
             identities[0],
         )
 
-    try:
-        max_skew = int(identity.config.get("signatureTtlSeconds", 60))
-    except Exception:
-        max_skew = 60
-    now = timezone.now()
-    if abs((now - dt).total_seconds()) > max_skew:
+    # Others with the same endpoint may be the one trusting the ARN AWS returns
+    candidates = [
+        candidate
+        for candidate in identities
+        if candidate.config.get("stsEndpoint") == identity.config.get("stsEndpoint")
+    ]
+    age = abs((timezone.now() - dt).total_seconds())
+
+    def is_stale(candidate):
+        try:
+            return age > int(candidate.config.get("signatureTtlSeconds", 60))
+        except Exception:
+            return age > 60
+
+    candidates.sort(key=is_stale)
+    identity = candidates[0]
+    if is_stale(identity):
         return JsonResponse({"error": "Signature expired"}, status=401)
 
     # Enforce that the signed request targets the identity's configured STS endpoint
@@ -188,14 +199,6 @@ def aws_iam_auth(request):
     if arn is None:
         return JsonResponse({"error": "Unable to parse AWS identity"}, status=500)
 
-    # Trust check
-    trusted = identity.get_trusted_list()
-    if any(p == "*" for p in trusted):
-        return JsonResponse(
-            {"error": "Invalid trusted principal pattern '*' is not allowed"},
-            status=400,
-        )
-
     def arn_matches_patterns(value: str, patterns: list[str]) -> bool:
         for pattern in patterns:
             if not pattern or pattern == "*":
@@ -203,6 +206,22 @@ def aws_iam_auth(request):
             if fnmatch.fnmatch(value, pattern):
                 return True
         return False
+
+    for candidate in candidates:
+        trusted = candidate.get_trusted_list()
+        if "*" not in trusted and arn_matches_patterns(arn, trusted):
+            identity = candidate
+            break
+    if is_stale(identity):
+        return JsonResponse({"error": "Signature expired"}, status=401)
+
+    # Trust check
+    trusted = identity.get_trusted_list()
+    if any(p == "*" for p in trusted):
+        return JsonResponse(
+            {"error": "Invalid trusted principal pattern '*' is not allowed"},
+            status=400,
+        )
 
     if not arn_matches_patterns(arn, trusted):
         return JsonResponse({"error": "Untrusted principal"}, status=403)

@@ -36,6 +36,15 @@ export const SecretPropertyDiffs = ({
   const isSealed = historyItem!.type === ApiSecretEventTypeChoices.Sealed
   const wasSealed = previousItem.type === ApiSecretEventTypeChoices.Sealed
 
+  // Sealed values always read as blank: an update that changed nothing else changed the value
+  const sealedValueChanged =
+    isSealed &&
+    wasSealed &&
+    historyItem.key === previousItem.key &&
+    historyItem.comment === previousItem.comment &&
+    historyItem.path === previousItem.path &&
+    areTagsAreSame(historyItem.tags, previousItem.tags)
+
   const typeLabel = (type: string) => {
     switch (type) {
       case ApiSecretEventTypeChoices.Sealed:
@@ -76,7 +85,7 @@ export const SecretPropertyDiffs = ({
         </div>
       )}
 
-      {historyItem!.value !== previousItem.value &&
+      {(historyItem!.value !== previousItem.value || sealedValueChanged) &&
         (isSealed || wasSealed ? (
           <div className="pl-3 font-mono break-all text-xs">
             <span className="text-neutral-500 mr-2">VALUE:</span>

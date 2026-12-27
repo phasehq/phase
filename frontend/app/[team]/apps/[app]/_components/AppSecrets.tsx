@@ -177,6 +177,7 @@ import { AppFolderRow } from './AppFolderRow'
 import { DeleteAppFolderDialog, FolderInEnv, FolderTarget } from './DeleteAppFolderDialog'
 import { EditAppFolderDialog } from './EditAppFolderDialog'
 import { envColumnId, keyColumnId, useColumnWidths } from '../_hooks/useColumnWidths'
+import { useHeldFit } from '../_hooks/useHeldFit'
 import { AppSecretGroup, GroupKind, GroupSetUpRequest } from './AppSecretGroup'
 import { PlanLabel } from '@/components/settings/organisation/PlanLabel'
 import { UpsellDialog } from '@/components/settings/organisation/UpsellDialog'
@@ -1346,37 +1347,40 @@ export const AppSecrets = ({
     sort,
   ])
 
-  // The key column fits the longest key or folder name on screen, indent included
-  // ...and its secret rows' buttons: they start after the row's indent and show its tags
-  const measured = useMemo(() => {
+  // Last visit's layout; unread until mounted, as the server render can't see this browser's storage
+  const [savedShape, setSavedShape] = useState<GridShape | null | undefined>(undefined)
+  useLayoutEffect(() => setSavedShape(readGridShape(app)), [app])
+
+  // The key column fits the longest key or folder name under the folder shown, indent included
+  // ...and its secret rows' buttons: they start after the row's indent and show its tags.
+  // Every row counts, whichever envs, search or open folders show it: narrowing them resizes nothing
+  const counted = useMemo(() => {
     let keys = 0
     let folders = 0
     let depth = 0
     let tags = 0
+    const levels = (path: string) => (path === '/' ? 0 : path.split('/').length - 1)
+    const depthOf = (path: string) => levels(path) - levels(secretPath)
     // Rows are numbered within their folder, so the highest number is the fullest folder's
     const numbered = new Map<string, number>()
-    const number = (path: string | undefined, rows: number) =>
-      numbered.set(path ?? '/', (numbered.get(path ?? '/') ?? 0) + rows)
-    const measureRow = (row: AppSecret, rowDepth: number) => {
-      keys = Math.max(keys, row.key.length + rowDepth * INDENT_CHARS)
-      depth = Math.max(depth, rowDepth)
-      for (const entry of row.envs)
-        if (checkedSet.has(entry.env.id!)) tags = Math.max(tags, entry.secret?.tags?.length ?? 0)
+    const number = (path: string, rows: number) =>
+      numbered.set(path, (numbered.get(path) ?? 0) + rows)
+    for (const row of clientAppSecrets) {
+      const path = row.path ?? '/'
+      if (!isUnderRoot(path)) continue
+      keys = Math.max(keys, row.key.length + depthOf(path) * INDENT_CHARS)
+      depth = Math.max(depth, depthOf(path))
+      for (const entry of row.envs) tags = Math.max(tags, entry.secret?.tags?.length ?? 0)
+      number(path, 1)
     }
-    for (const item of treeItems) {
-      const indent = item.depth * INDENT_CHARS
-      if (item.kind === 'folder') folders = Math.max(folders, item.folder.name.length + indent)
-      else if (item.kind === 'single') {
-        measureRow(item.secret, item.depth)
-        number(item.secret.path, 1)
-      } else if (item.kind === 'group') {
-        item.appSecrets.forEach((row) => measureRow(row, item.depth))
-        number(item.appSecrets[0]?.path, item.appSecrets.length)
-      } else {
-        const { keyNames } = item.appDynamicSecret
-        keyNames.forEach((name) => (keys = Math.max(keys, name.length + indent)))
-        number(item.appDynamicSecret.path, keyNames.length)
-      }
+    for (const folder of appFolders)
+      if (isUnderRoot(folder.path))
+        folders = Math.max(folders, folder.name.length + depthOf(folder.path) * INDENT_CHARS)
+    for (const { path, keyNames } of appDynamicSecrets) {
+      if (!isUnderRoot(path)) continue
+      const indent = depthOf(path) * INDENT_CHARS
+      keyNames.forEach((name) => (keys = Math.max(keys, name.length + indent)))
+      number(path, keyNames.length)
     }
     return {
       longestKeyChars: keys,
@@ -1385,12 +1389,19 @@ export const AppSecrets = ({
       maxTagCount: tags,
       maxRowNumber: Math.max(0, ...numbered.values()),
     }
-  }, [treeItems, checkedSet])
+  }, [clientAppSecrets, appFolders, appDynamicSecrets, secretPath, isUnderRoot])
+  const measured = useHeldFit(
+    counted,
+    !fetching && pendingEnvIds.length === 0 && serverAppSecrets === appSecrets,
+    `${app}:${secretPath}`,
+    secretPath === '/' ? savedShape : null
+  )
   const { longestKeyChars, longestFolderChars, maxRowDepth, maxTagCount } = measured
   // The row-number gutter fits the longest number shown
   const gutterRem = rowGutterRem(measured.maxRowNumber)
-  // Deferred: a new longest key widens the column at idle, not on every keystroke
-  const deferredLongestKeyChars = useDeferredValue(longestKeyChars)
+  // Deferred: a new longest key widens the column at idle, not on every keystroke. The first keys
+  // to be counted have no width to hold to
+  const deferredLongestKeyChars = useDeferredValue(longestKeyChars) || longestKeyChars
   // Column widths the user dragged: per env (hidden envs keep theirs), and this app's key column
   const { widths: columnWidths, setWidth: setColumnWidth } = useColumnWidths()
   const keyColumn = keyColumnId(app)
@@ -1450,7 +1461,6 @@ export const AppSecrets = ({
       const widths = { ...columnWidthsRef.current }
       if (px !== null) widths[columnId] = px
       const preview = layoutForRef.current(widths)
-      // The key column follows an env's drag too: a lone env's first one takes it off its percentage
       keyCol.style.width = preview.keyColumnWidth
       const own = widths[columnId]
       if (col !== keyCol) col.style.width = own !== undefined ? `${clampColumnPx(own)}px` : ''
@@ -2042,7 +2052,7 @@ export const AppSecrets = ({
       return false
     }
 
-    // A sealed value is written once: one saved empty would stay empty until the secret is deleted
+    // A saved sealed value can't be seen, so an empty one would go unnoticed
     const savedById = new Map(flattenAppSecrets(serverAppSecrets).map((saved) => [saved.id, saved]))
     const blankSealed = flattenAppSecrets(clientAppSecrets).filter(
       (secret) =>
@@ -2060,7 +2070,7 @@ export const AppSecrets = ({
       const others = blankSealed.length - sameKey.length
       const more = others > 0 ? ` (and ${others} more)` : ''
       toast.error(
-        `A sealed secret can't be saved without a value, as it can't be changed later: ${first.key} in ${where}${more}. Add a value there, or delete it.`
+        `A sealed secret can't be saved without a value: ${first.key} in ${where}${more}. Add a value there, or delete it.`
       )
       return false
     }
@@ -2461,9 +2471,6 @@ export const AppSecrets = ({
       />
     </div>
   )
-  // Last visit's layout; unread until mounted, as the server render can't see this browser's storage
-  const [savedShape, setSavedShape] = useState<GridShape | null | undefined>(undefined)
-  useLayoutEffect(() => setSavedShape(readGridShape(app)), [app])
   const skeletonShape = savedShape ?? defaultGridShape(trailingRem)
   // The grid's own actions (+ Secret, the selection) show with the grid; an empty one offers them itself
   const showsGridActions = hasContent || (loadingGrid && skeletonShape.rows !== '')

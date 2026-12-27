@@ -1,0 +1,12 @@
+query GetNetlifySites($credentialId: ID!) {
+  netlifySites(credentialId: $credentialId) {
+    id
+    name
+    slug
+    sites {
+      id
+      name
+      url
+    }
+  }
+}

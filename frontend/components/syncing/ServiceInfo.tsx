@@ -2,6 +2,7 @@ import { EnvironmentSyncType } from '@/apollo/graphql'
 import { ReactNode } from 'react'
 import { FaEyeSlash, FaLock } from 'react-icons/fa'
 import { GITLAB_ALL_ENVIRONMENTS_SCOPE } from '@/utils/syncing/gitlab'
+import { netlifyContextLabel } from '@/utils/syncing/netlify'
 
 type Destination = {
   name: string
@@ -66,6 +67,13 @@ const describe = (service: string, options: Record<string, any>): Destination =>
             {options.secret_type === 'sensitive' && <FaEyeSlash title="Sensitive" />}
           </>
         ),
+      }
+    case 'netlify':
+      return {
+        name: options.site?.name,
+        detail: netlifyContextLabel(options.context, options.branch),
+        marks: options.secret ? <FaEyeSlash title="Secret values" /> : undefined,
+        metadata: options.account?.name,
       }
     case 'render':
       return { name: options.resource_name }
