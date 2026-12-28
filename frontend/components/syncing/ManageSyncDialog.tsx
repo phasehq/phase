@@ -54,6 +54,7 @@ const SyncStatusBar = ({ sync }: { sync: EnvironmentSyncType }) => {
   const [toggleSyncActive, { loading: toggling }] = useMutation(ToggleSync)
 
   const isSyncing =
+    triggering ||
     sync.status === ApiEnvironmentSyncStatusChoices.InProgress ||
     sync.status === ApiEnvironmentSyncStatusChoices.Queued
 
@@ -111,9 +112,9 @@ const SyncStatusBar = ({ sync }: { sync: EnvironmentSyncType }) => {
             variant="primary"
             icon={FaSync}
             onClick={() => triggerSync({ variables: { syncId: sync.id }, refetchQueries })}
-            isLoading={triggering || isSyncing}
+            isLoading={isSyncing}
           >
-            Sync now
+            {isSyncing ? 'Syncing' : 'Sync now'}
           </Button>
         )}
       </div>
