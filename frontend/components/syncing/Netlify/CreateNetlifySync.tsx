@@ -145,7 +145,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       toast.error('Choose a Netlify site')
     } else if (branchError) {
       toast.error(branchError)
-    } else if (!consentGiven) {
+    } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save({
@@ -247,9 +247,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
                   itemDetail={(option) => option.url}
                 />
               )}
-            </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <SyncCombobox
                   label="Deploy context"
@@ -301,26 +299,29 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             </Field>
           </SyncFormSection>
 
-          <Alert variant="warning" size="sm">
-            <label className="flex cursor-pointer items-start gap-2">
-              {/* As tall as a line of text, to center the box on the first */}
-              <span className="flex h-6 shrink-0 items-center">
-                <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
-              </span>
-              <span className="block space-y-1">
-                <span className="block">
-                  I understand that:
-                  <Required />
+          {/* Agreed to when the sync was set up */}
+          {!sync && (
+            <Alert variant="warning" size="sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                {/* As tall as a line of text, to center the box on the first */}
+                <span className="flex h-6 shrink-0 items-center">
+                  <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
                 </span>
-                {consentPoints.map((point) => (
-                  <span key={point} className="flex gap-2 pl-1">
-                    <span aria-hidden>•</span>
-                    {point}
+                <span className="block space-y-1">
+                  <span className="block">
+                    I understand that:
+                    <Required />
                   </span>
-                ))}
-              </span>
-            </label>
-          </Alert>
+                  {consentPoints.map((point) => (
+                    <span key={point} className="flex gap-2 pl-1">
+                      <span aria-hidden>•</span>
+                      {point}
+                    </span>
+                  ))}
+                </span>
+              </label>
+            </Alert>
+          )}
         </>
       )}
 

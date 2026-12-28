@@ -52,6 +52,7 @@ jest.mock('@/components/syncing/ProviderCredentialPicker', () => ({
 }))
 jest.mock('@/components/syncing/GCP/GCPScriptTabs', () => ({ GCPScriptBlock: () => null }))
 
+import { toast } from 'react-toastify'
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { CreateAWSParameterStoreSync } from '@/components/syncing/AWS/CreateAWSParameterStoreSync'
 import { CreateNetlifySync } from '@/components/syncing/Netlify/CreateNetlifySync'
@@ -157,7 +158,7 @@ describe('sync forms', () => {
       secret: true,
     }
 
-    it('opens an existing sync on its own settings, and saves them once confirmed', async () => {
+    it('opens an existing sync on its own settings, and saves them without asking again', async () => {
       mockCheck.mockResolvedValue({ data: { netlifySites: teams } })
       await render(
         <CreateNetlifySync appId="app-1" closeModal={() => {}} sync={existingSync(stored)} />
@@ -167,16 +168,35 @@ describe('sync forms', () => {
       expect(field('Branch')!.value).toBe('staging')
 
       await type(field('Branch')!, 'release/*')
-      await submit()
-      expect(mockUpdate).not.toHaveBeenCalled()
-
-      await act(async () => container.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+      expect(container.querySelector('[role="checkbox"]')).toBeNull()
       await submit()
 
       expect(mockUpdate.mock.calls[0][0].variables).toMatchObject({
         syncId: 'sync-1',
         options: { siteId: 'site-2', context: 'branch', branch: 'release/*', secret: true },
       })
+    })
+
+    it('creates a sync only once what it will change is agreed to', async () => {
+      mockCheck.mockResolvedValue({ data: { netlifySites: [teams[0]] } })
+      await render(<CreateNetlifySync appId="app-1" closeModal={() => {}} />)
+      await pickCredential()
+      await submit()
+      await type(field('Site')!, 'blog')
+      // A combobox's options are chosen on mouse down
+      await act(async () =>
+        document
+          .querySelector('[role="option"]')!
+          .dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      )
+
+      await submit()
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('confirm'))
+      expect(mockCreate).not.toHaveBeenCalled()
+
+      await act(async () => container.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+      await submit()
+      expect(mockCreate.mock.calls[0][0].variables).toMatchObject({ siteId: 'site-1' })
     })
 
     it("asks for a site when the credentials can't see the sync's own", async () => {
