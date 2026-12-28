@@ -33,13 +33,13 @@ jest.mock('@/components/syncing/ProviderIcon', () => ({ ProviderIcon: () => null
 // The dialogs themselves, which fetch their own data
 jest.mock('@/ee/components/secrets/dynamic/ManageLeasesDialog', () => ({
   ManageLeasesDialog: jest.requireActual('react').forwardRef(function ManageLeasesDialog(
-    { secret }: any,
+    { secret, location }: any,
     ref: any
   ) {
     jest
       .requireActual('react')
       .useImperativeHandle(ref, () => ({ openModal: () => mockLeases(secret.name) }))
-    return null
+    return <div data-location>{location}</div>
   }),
 }))
 jest.mock('@/ee/components/secrets/rotation/ManageRotatingSecretDialog', () => ({
@@ -55,7 +55,7 @@ jest.mock('@/ee/components/secrets/rotation/ManageRotatingSecretDialog', () => (
 
 import DynamicSecrets from '@/app/[team]/integrations/dynamic-secrets/page'
 import RotatingSecrets from '@/app/[team]/integrations/rotating-secrets/page'
-import { groupByAppAndEnv } from '@/components/integrations/OrgSecrets'
+import { groupByApp } from '@/components/integrations/OrgSecrets'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -98,34 +98,20 @@ describe('dynamic and rotating secrets tabs', () => {
   const row = (name: string) =>
     Array.from(container.querySelectorAll('li')).find((li) => li.textContent?.startsWith(name))!
 
-  it('groups by app, by name, then by environment, in its order', () => {
-    const groups = groupByAppAndEnv([
+  it('groups by app, by name, in the order of its environments', () => {
+    const groups = groupByApp([
       secret('a', 'web', 'Production', 2),
       secret('b', 'api', 'Staging', 1),
       secret('c', 'web', 'Development', 0),
       secret('d', 'web', 'Production', 2),
     ] as never)
-    expect(
-      groups.map(({ app, environments }) => [
-        app.name,
-        environments.map(({ environment, secrets }) => [
-          environment.name,
-          secrets.map(({ id }) => id),
-        ]),
-      ])
-    ).toEqual([
-      ['api', [['Staging', ['b']]]],
-      [
-        'web',
-        [
-          ['Development', ['c']],
-          ['Production', ['a', 'd']],
-        ],
-      ],
+    expect(groups.map(({ app, secrets }) => [app.name, secrets.map(({ id }) => id)])).toEqual([
+      ['api', ['b']],
+      ['web', ['c', 'a', 'd']],
     ])
   })
 
-  it('lists dynamic secrets, each opening its leases and linking to its app', async () => {
+  it('lists dynamic secrets, each opening its leases with a link to it in its app', async () => {
     const ttls = { defaultTtlSeconds: 3600, maxTtlSeconds: 86400 }
     mockData = {
       dynamicSecrets: [
@@ -137,15 +123,15 @@ describe('dynamic and rotating secrets tabs', () => {
 
     expect(container.textContent).toContain('2 dynamic secrets across 2 apps')
     expect(texts('h3')).toEqual(['api', 'web'])
-    expect(texts('h4')).toEqual(['Staging', 'Production'])
-    expect(row('s3-reader').textContent).toContain('/backendAcme AWSTTL 1 hourMax 1 day')
+    expect(row('s3-reader').textContent).toContain('Production/backendAcme AWSTTL 1 hourMax 1 day')
     expect(row('deployer').textContent).toContain('No credentials')
-    expect(row('s3-reader').querySelector('a')!.getAttribute('href')).toBe(
-      '/acme/apps/web/backend?envs=web-Production&secret=s3-reader'
-    )
-
     const open = () => act(async () => row('s3-reader').querySelector('button')!.click())
     await open()
+    const location = container.querySelector('[data-location]')!
+    expect(location.textContent).toBe('webProduction/backendView in app')
+    expect(location.querySelector('a')!.getAttribute('href')).toBe(
+      '/acme/apps/web/backend?envs=web-Production&secret=s3-reader'
+    )
     await open()
     expect(mockLeases.mock.calls).toEqual([['s3-reader'], ['s3-reader']])
   })

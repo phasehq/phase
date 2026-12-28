@@ -4,7 +4,15 @@ import GenericDialog from '@/components/common/GenericDialog'
 import { organisationContext } from '@/contexts/organisationContext'
 import { GetDynamicSecretLeases } from '@/graphql/queries/secrets/dynamic/getSecretLeases.gql'
 import { useLazyQuery } from '@apollo/client'
-import { forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  forwardRef,
+  ReactNode,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
 import { FaAngleDoubleDown, FaAngleDoubleUp, FaCog } from 'react-icons/fa'
 import { LeaseCard } from './LeaseCard'
 import { FiRefreshCw } from 'react-icons/fi'
@@ -21,8 +29,10 @@ export const ManageLeasesDialog = forwardRef<
     secret: DynamicSecretType
     /** Without its own button, when something else opens it */
     hideButton?: boolean
+    /** Where the secret is, when it opens from somewhere that isn't there */
+    location?: ReactNode
   }
->(function ManageLeasesDialog({ secret, hideButton }, ref) {
+>(function ManageLeasesDialog({ secret, hideButton, location }, ref) {
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void; isOpen: boolean }>(null)
@@ -79,6 +89,7 @@ export const ManageLeasesDialog = forwardRef<
           Manage leases for{' '}
           <span className="font-medium text-zinc-900 dark:text-zinc-100">{secret.name}</span>
         </div>
+        {location}
         <div className="flex items-center justify-end border-b border-neutral-500/40 pb-1">
           <Button variant="ghost" onClick={handleRefetch} icon={FiRefreshCw} isLoading={loading}>
             Refresh

@@ -4,15 +4,21 @@ import { GetApps } from '@/graphql/queries/getApps.gql'
 import { userHasPermission } from '@/utils/access/permissions'
 import { appSecretsUrl } from '@/utils/appLinks'
 import { plural } from '@/utils/copy'
-import { envColor } from '@/utils/environment'
 import { useQuery } from '@apollo/client'
 import Link from 'next/link'
 import { Fragment, ReactNode, useContext } from 'react'
-import { FaExclamationTriangle, FaExternalLinkAlt, FaFolder, FaKey } from 'react-icons/fa'
+import { FaArrowRight, FaKey } from 'react-icons/fa'
 import { FaBan } from 'react-icons/fa6'
 import { AppsView } from '../apps/AppsView'
+import { Button } from '../common/Button'
 import { EmptyState } from '../common/EmptyState'
-import { ListGroup, ListSubgroup } from '../common/GroupedList'
+import {
+  ListGroup,
+  ListRowEnv,
+  ListRowFolder,
+  ListRowNoCredentials,
+  ListRows,
+} from '../common/GroupedList'
 import Spinner from '../common/Spinner'
 
 type OrgSecret = {
@@ -22,65 +28,63 @@ type OrgSecret = {
   authentication?: Pick<ProviderCredentialsType, 'id' | 'name'> | null
 }
 
-type AppGroup<T> = {
-  app: { id: string; name: string }
-  environments: { environment: EnvironmentType; secrets: T[] }[]
-}
+type AppGroup<T> = { app: { id: string; name: string }; secrets: T[] }
 
-/** By app, in alphabetical order, then by environment, in the app's order */
-export const groupByAppAndEnv = <T extends OrgSecret>(secrets: T[]): AppGroup<T>[] => {
-  const apps = new Map<string, AppGroup<T>>()
+/** By app, in alphabetical order, each app's in the order of its environments */
+export const groupByApp = <T extends OrgSecret>(secrets: T[]): AppGroup<T>[] => {
+  const groups = new Map<string, AppGroup<T>>()
   for (const secret of secrets) {
-    const { environment } = secret
-    const { app } = environment
-    const group: AppGroup<T> = apps.get(app.id) ?? { app, environments: [] }
-    const env = group.environments.find((e) => e.environment.id === environment.id)
-    if (env) env.secrets.push(secret)
-    else group.environments.push({ environment, secrets: [secret] })
-    apps.set(app.id, group)
+    const { app } = secret.environment
+    const group: AppGroup<T> = groups.get(app.id) ?? { app, secrets: [] }
+    group.secrets.push(secret)
+    groups.set(app.id, group)
   }
-  for (const { environments } of apps.values())
-    environments.sort((a, b) => (a.environment.index ?? 0) - (b.environment.index ?? 0))
-  return Array.from(apps.values()).sort((a, b) => a.app.name.localeCompare(b.app.name))
+  for (const group of groups.values())
+    group.secrets.sort((a, b) => (a.environment.index ?? 0) - (b.environment.index ?? 0))
+  return Array.from(groups.values()).sort((a, b) => a.app.name.localeCompare(b.app.name))
 }
 
 /** Where a secret is, and the credentials it uses, under its name */
 export const OrgSecretMeta = ({ secret }: { secret: OrgSecret }) => (
   <>
-    <span className="flex shrink-0 items-center gap-1 font-mono" title="Folder">
-      <FaFolder aria-hidden className="text-[9px]" />
-      {secret.path || '/'}
-    </span>
+    <ListRowEnv environment={secret.environment} />
+    <ListRowFolder path={secret.path || '/'} />
     {secret.authentication ? (
       <span className="flex min-w-0 items-center gap-1" title="Credentials">
         <FaKey aria-hidden className="shrink-0 text-[9px]" />
         <span className="truncate">{secret.authentication.name}</span>
       </span>
     ) : (
-      <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-500">
-        <FaExclamationTriangle aria-hidden className="text-[9px]" />
-        No credentials
-      </span>
+      <ListRowNoCredentials />
     )}
   </>
 )
 
-/** To the secret in its app, from the end of its row */
-export const ViewInAppLink = ({ secret }: { secret: OrgSecret }) => {
+/** Where a secret is, atop the dialog that its row opens, with a link there */
+export const OrgSecretLocation = ({ secret }: { secret: OrgSecret }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
+  const { environment } = secret
   return (
-    <Link
-      href={appSecretsUrl(organisation?.name ?? '', secret.environment.app.id, {
-        envId: secret.environment.id,
-        path: secret.path,
-        secretId: secret.id,
-      })}
-      title="View in app"
-      aria-label="View in app"
-      className="flex shrink-0 items-center border-l border-neutral-500/15 px-4 text-[11px] text-neutral-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 focus:outline-none focus-visible:bg-zinc-200/70 dark:hover:bg-zinc-700/50 dark:hover:text-zinc-100 dark:focus-visible:bg-zinc-700/50"
-    >
-      <FaExternalLinkAlt aria-hidden />
-    </Link>
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg bg-zinc-200/60 px-3 py-2 ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800/60">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-900 dark:text-zinc-100">
+        <span className="truncate font-medium">{environment.app.name}</span>
+        <ListRowEnv environment={environment} />
+        <span className="text-2xs text-neutral-500">
+          <ListRowFolder path={secret.path || '/'} />
+        </span>
+      </div>
+      <Link
+        href={appSecretsUrl(organisation?.name ?? '', environment.app.id, {
+          envId: environment.id,
+          path: secret.path,
+          secretId: secret.id,
+        })}
+      >
+        <Button variant="secondary" icon={FaArrowRight} iconPosition="right" tabIndex={-1}>
+          View in app
+        </Button>
+      </Link>
+    </div>
   )
 }
 
@@ -138,7 +142,7 @@ export const OrgSecrets = <T extends OrgSecret>(props: {
     )
 
   const all = secrets ?? []
-  const groups = groupByAppAndEnv(all)
+  const groups = groupByApp(all)
   const summary = (some: T[], extra?: string) =>
     [`${plural(some.length, noun)}${extra ?? ''}`, detailOf?.(some)].filter(Boolean).join(' · ')
 
@@ -166,27 +170,21 @@ export const OrgSecrets = <T extends OrgSecret>(props: {
         </div>
       ) : (
         <div className="space-y-4">
-          {groups.map(({ app, environments }) => (
+          {groups.map(({ app, secrets: appSecrets }) => (
             <ListGroup
               key={app.id}
               label={app.name}
-              detail={summary(environments.flatMap((env) => env.secrets))}
+              detail={summary(appSecrets)}
               link={{
                 label: 'App secrets',
                 href: appSecretsUrl(organisation.name, app.id),
               }}
             >
-              {environments.map(({ environment, secrets: envSecrets }) => (
-                <ListSubgroup
-                  key={environment.id}
-                  label={environment.name}
-                  color={envColor(environment)}
-                >
-                  {envSecrets.map((secret) => (
-                    <Fragment key={secret.id}>{renderRow(secret)}</Fragment>
-                  ))}
-                </ListSubgroup>
-              ))}
+              <ListRows>
+                {appSecrets.map((secret) => (
+                  <Fragment key={secret.id}>{renderRow(secret)}</Fragment>
+                ))}
+              </ListRows>
             </ListGroup>
           ))}
         </div>

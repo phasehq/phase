@@ -2,7 +2,7 @@
 
 import { DynamicSecretType } from '@/apollo/graphql'
 import { ListRow, ListRowDetail, ListRowName } from '@/components/common/GroupedList'
-import { OrgSecretMeta, OrgSecrets, ViewInAppLink } from '@/components/integrations/OrgSecrets'
+import { OrgSecretLocation, OrgSecretMeta, OrgSecrets } from '@/components/integrations/OrgSecrets'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { organisationContext } from '@/contexts/organisationContext'
 import {
@@ -72,7 +72,6 @@ export default function DynamicSecrets() {
                 </span>
               </>
             }
-            action={<ViewInAppLink secret={secret} />}
           />
         )}
       />
@@ -82,6 +81,7 @@ export default function DynamicSecrets() {
           ref={dialogRef}
           secret={managedSecret}
           hideButton
+          location={<OrgSecretLocation secret={managedSecret} />}
         />
       )}
     </>

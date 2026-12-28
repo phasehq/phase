@@ -3,9 +3,18 @@
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { envColor } from '@/utils/environment'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { FaCircle, FaExclamationTriangle, FaFolder, FaTimes } from 'react-icons/fa'
+import { FaTimes } from 'react-icons/fa'
 import { Button } from '../common/Button'
-import { ListGroup, ListRow, ListRowDetail, ListRowName, ListRows } from '../common/GroupedList'
+import {
+  ListGroup,
+  ListRow,
+  ListRowDetail,
+  ListRowEnv,
+  ListRowFolder,
+  ListRowName,
+  ListRowNoCredentials,
+  ListRows,
+} from '../common/GroupedList'
 import { lastRun, syncFolderLabel, syncsDetail } from './EnvSyncsMenu'
 import { ManageSyncDialog, ManageSyncDialogHandle } from './ManageSyncDialog'
 import { ProviderIcon } from './ProviderIcon'
@@ -58,29 +67,12 @@ const SyncListRow = ({
       }
       meta={
         <>
-          {showEnv && (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <FaCircle
-                aria-hidden
-                className="shrink-0 text-[6px]"
-                style={{ color: envColor(sync.environment) }}
-              />
-              <span className="truncate">{sync.environment.name}</span>
-            </span>
-          )}
-          <span
-            className="flex shrink-0 items-center gap-1 font-mono"
+          {showEnv && <ListRowEnv environment={sync.environment} />}
+          <ListRowFolder
+            path={syncFolderLabel(sync.path)}
             title="This sync sends the secrets in this folder only"
-          >
-            <FaFolder aria-hidden className="text-[9px]" />
-            {syncFolderLabel(sync.path)}
-          </span>
-          {sync.authentication === null && (
-            <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-500">
-              <FaExclamationTriangle aria-hidden className="text-[9px]" />
-              No credentials
-            </span>
-          )}
+          />
+          {sync.authentication === null && <ListRowNoCredentials />}
         </>
       }
       aside={

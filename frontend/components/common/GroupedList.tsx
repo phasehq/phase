@@ -1,13 +1,17 @@
 import clsx from 'clsx'
 import Link from 'next/link'
 import { HTMLAttributes, ReactNode, Ref } from 'react'
-import { FaArrowRight, FaChevronRight, FaCircle } from 'react-icons/fa'
+import {
+  FaArrowRight,
+  FaChevronRight,
+  FaCircle,
+  FaExclamationTriangle,
+  FaFolder,
+} from 'react-icons/fa'
+import { EnvironmentType } from '@/apollo/graphql'
+import { envColor } from '@/utils/environment'
 
-const ColorDot = ({ color }: { color: string }) => (
-  <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color }} />
-)
-
-/** A titled card of ListRows, or of ListSubgroups of them, such as an app's syncs */
+/** A titled card of ListRows, such as an app's syncs */
 export const ListGroup = ({
   label,
   color,
@@ -23,9 +27,9 @@ export const ListGroup = ({
   link?: { label: string; href: string }
   children: ReactNode
 }) => (
-  <section className="overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-neutral-500/30 dark:bg-zinc-800">
+  <section className="overflow-hidden rounded-lg border border-neutral-500/30 bg-zinc-100 dark:bg-zinc-800">
     <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-zinc-200/70 px-4 py-1.5 text-xs dark:bg-zinc-900/50">
-      {color && <ColorDot color={color} />}
+      {color && <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color }} />}
       <h3 className="max-w-[50%] shrink-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
         {label}
       </h3>
@@ -47,32 +51,12 @@ export const ListRows = ({ children }: { children: ReactNode }) => (
   <ul className="divide-y divide-neutral-500/15">{children}</ul>
 )
 
-/** Part of a ListGroup, such as one environment of an app */
-export const ListSubgroup = ({
-  label,
-  color,
-  children,
-}: {
-  label: string
-  color?: string
-  children: ReactNode
-}) => (
-  <div className="border-b border-neutral-500/20 last:border-b-0">
-    <h4 className="flex items-center gap-1.5 px-4 pt-2 text-2xs font-medium text-zinc-600 dark:text-zinc-400">
-      {color && <ColorDot color={color} />}
-      <span className="truncate">{label}</span>
-    </h4>
-    <ListRows>{children}</ListRows>
-  </div>
-)
-
 /** One item of a grouped list, as a button that opens it */
 export const ListRow = ({
   icon,
   title,
   meta,
   aside,
-  action,
   dimmed,
   onOpen,
   openLabel,
@@ -86,21 +70,19 @@ export const ListRow = ({
   meta: ReactNode
   /** At the row's end, such as its status */
   aside: ReactNode
-  /** Beside the button rather than in it, such as a link elsewhere */
-  action?: ReactNode
   /** Paused, or otherwise not in use */
   dimmed?: boolean
   onOpen: () => void
   openLabel: string
   rowRef?: Ref<HTMLLIElement>
 } & Omit<HTMLAttributes<HTMLLIElement>, 'title'>) => (
-  <li ref={rowRef} className="flex items-stretch" {...rest}>
+  <li ref={rowRef} {...rest}>
     <button
       type="button"
       onClick={onOpen}
       title={openLabel}
       className={clsx(
-        'group flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors focus:outline-none',
+        'group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors focus:outline-none',
         'hover:bg-zinc-200/70 focus-visible:bg-zinc-200/70 dark:hover:bg-zinc-700/50 dark:focus-visible:bg-zinc-700/50',
         dimmed && 'text-zinc-500 dark:text-zinc-400'
       )}
@@ -110,7 +92,7 @@ export const ListRow = ({
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-1.5 text-sm leading-6">{title}</div>
-        <div className="flex min-w-0 items-center gap-3 text-2xs leading-5 text-neutral-500">
+        <div className="flex min-w-0 items-center gap-x-3 text-2xs leading-5 text-neutral-500 max-sm:flex-wrap">
           {meta}
         </div>
       </div>
@@ -122,7 +104,6 @@ export const ListRow = ({
         className="shrink-0 text-[10px] text-neutral-400 transition-colors group-hover:text-zinc-700 dark:text-neutral-600 dark:group-hover:text-zinc-300"
       />
     </button>
-    {action}
   </li>
 )
 
@@ -149,4 +130,30 @@ export const ListRowName = ({ children, paused }: { children: ReactNode; paused?
       </span>
     )}
   </>
+)
+
+/** The environment a row is in, for its smaller line */
+export const ListRowEnv = ({ environment }: { environment: EnvironmentType }) => (
+  <span className="flex min-w-0 items-center gap-1.5">
+    <FaCircle
+      aria-hidden
+      className="shrink-0 text-[6px]"
+      style={{ color: envColor(environment) }}
+    />
+    <span className="truncate">{environment.name}</span>
+  </span>
+)
+
+export const ListRowFolder = ({ path, title = 'Folder' }: { path: string; title?: string }) => (
+  <span className="flex shrink-0 items-center gap-1 font-mono" title={title}>
+    <FaFolder aria-hidden className="text-[9px]" />
+    {path}
+  </span>
+)
+
+export const ListRowNoCredentials = () => (
+  <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-500">
+    <FaExclamationTriangle aria-hidden className="text-[9px]" />
+    No credentials
+  </span>
 )

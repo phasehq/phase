@@ -2,7 +2,7 @@
 
 import { ApiRotatingSecretHealthChoices, RotatingSecretType } from '@/apollo/graphql'
 import { ListRow, ListRowDetail, ListRowName } from '@/components/common/GroupedList'
-import { OrgSecretMeta, OrgSecrets, ViewInAppLink } from '@/components/integrations/OrgSecrets'
+import { OrgSecretLocation, OrgSecretMeta, OrgSecrets } from '@/components/integrations/OrgSecrets'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ManageRotatingSecretDialog } from '@/ee/components/secrets/rotation/ManageRotatingSecretDialog'
@@ -75,7 +75,6 @@ const RotatingSecretRow = ({
           </span>
         </>
       }
-      action={<ViewInAppLink secret={secret} />}
     />
   )
 }
@@ -128,6 +127,7 @@ export default function RotatingSecrets() {
           ref={dialogRef}
           rotatingSecret={managedSecret}
           refetchQueries={['GetRotatingSecrets', 'GetOrganisationRotatingSecrets']}
+          location={<OrgSecretLocation secret={managedSecret} />}
         />
       )}
     </>
