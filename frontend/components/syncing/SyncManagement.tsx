@@ -1,13 +1,15 @@
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { relativeTimeFromDates } from '@/utils/time'
 import { envColor } from '@/utils/environment'
-import { FaCircle, FaExclamationTriangle } from 'react-icons/fa'
-import { ReactNode } from 'react'
-import { DeleteSyncDialog } from './DeleteSyncDialog'
+import { FaCircle, FaExclamationTriangle, FaTrashAlt } from 'react-icons/fa'
+import { ReactNode, useRef } from 'react'
+import { Button } from '../common/Button'
+import { DeleteSyncDialog, DeleteSyncDialogHandle } from './DeleteSyncDialog'
 import { useAppPermissions } from '@/hooks/useAppPermissions'
 import { ServiceInfo } from './ServiceInfo'
 import { syncFolderLabel } from './EnvSyncsMenu'
 import { hasSyncForm, SyncForm } from './SyncForm'
+import { SyncFormFooterRow, SyncFormFooterStart } from './SyncFormParts'
 
 const Detail = ({ label, children }: { label: string; children: ReactNode }) => (
   <>
@@ -50,6 +52,8 @@ const SyncDetails = ({ sync }: { sync: EnvironmentSyncType }) => (
 export const SyncManagement = (props: { sync: EnvironmentSyncType; closeModal?: () => void }) => {
   const { sync, closeModal } = props
 
+  const deleteDialogRef = useRef<DeleteSyncDialogHandle>(null)
+
   const { hasPermission } = useAppPermissions(sync.environment.app.id)
 
   const userCanUpdateSyncs = hasPermission('Integrations', 'update', true)
@@ -60,25 +64,43 @@ export const SyncManagement = (props: { sync: EnvironmentSyncType; closeModal?: 
   const service = sync.serviceInfo?.id ?? ''
   const editable = userCanUpdateSyncs && userCanReadCredentials && hasSyncForm(service)
 
-  return (
-    <div className="space-y-4">
-      {editable ? (
-        <SyncForm
-          service={service}
-          appId={sync.environment.app.id}
-          sync={sync}
-          closeModal={closeModal ?? (() => {})}
-        />
-      ) : (
-        <SyncDetails sync={sync} />
+  const footerStart = (
+    <>
+      {userCanDeleteSyncs && (
+        <Button
+          type="button"
+          variant="danger"
+          icon={FaTrashAlt}
+          onClick={() => deleteDialogRef.current?.openModal()}
+        >
+          Delete sync
+        </Button>
       )}
+      <span className="text-2xs text-neutral-500">
+        Created {relativeTimeFromDates(new Date(sync.createdAt))}
+      </span>
+    </>
+  )
 
-      <div className="flex items-center justify-between gap-4 border-t border-neutral-500/20 pt-3">
-        <span className="text-2xs text-neutral-500">
-          Created {relativeTimeFromDates(new Date(sync.createdAt))}
-        </span>
-        {userCanDeleteSyncs && <DeleteSyncDialog sync={sync} />}
+  return (
+    <SyncFormFooterStart.Provider value={footerStart}>
+      <div className="space-y-5">
+        {editable ? (
+          <SyncForm
+            service={service}
+            appId={sync.environment.app.id}
+            sync={sync}
+            closeModal={closeModal ?? (() => {})}
+          />
+        ) : (
+          <>
+            <SyncDetails sync={sync} />
+            <SyncFormFooterRow />
+          </>
+        )}
       </div>
-    </div>
+      {/* Out of the form, which is replaced as its settings load */}
+      <DeleteSyncDialog ref={deleteDialogRef} sync={sync} />
+    </SyncFormFooterStart.Provider>
   )
 }

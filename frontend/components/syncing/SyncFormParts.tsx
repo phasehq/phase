@@ -21,7 +21,7 @@ import {
   RadioGroup,
 } from '@headlessui/react'
 import clsx from 'clsx'
-import { InputHTMLAttributes, ReactNode, useState } from 'react'
+import { createContext, InputHTMLAttributes, ReactNode, useContext, useState } from 'react'
 import {
   FaArrowDown,
   FaArrowRight,
@@ -383,12 +383,32 @@ export const SyncDestinationBar = ({
   </div>
 )
 
+/** What goes opposite the form's submit button, such as deleting the sync it edits */
+export const SyncFormFooterStart = createContext<ReactNode>(null)
+
+/** The row under a form, or under the settings of a sync that can't be edited */
+export const SyncFormFooterRow = ({ children }: { children?: ReactNode }) => {
+  const start = useContext(SyncFormFooterStart)
+
+  if (!start) return children ? <div className="flex justify-end pt-2">{children}</div> : null
+
+  return (
+    <div className="flex items-center justify-between gap-4 border-t border-neutral-500/20 pt-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{start}</div>
+      {children}
+    </div>
+  )
+}
+
 /** While an existing sync's settings load */
 export const SyncFormLoading = () => (
-  <div className="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500">
-    <Spinner size="sm" color="neutral" />
-    Loading settings…
-  </div>
+  <>
+    <div className="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500">
+      <Spinner size="sm" color="neutral" />
+      Loading settings…
+    </div>
+    <SyncFormFooterRow />
+  </>
 )
 
 /** The form's submit button: on to the settings, then create or save */
@@ -402,7 +422,7 @@ export const SyncFormFooter = ({
   editing: boolean
   loading: boolean
 }) => (
-  <div className="flex justify-end pt-2">
+  <SyncFormFooterRow>
     {onSettings ? (
       <Button type="submit" variant="primary" icon={FaCheck} isLoading={loading}>
         {editing ? 'Save' : 'Create'}
@@ -418,5 +438,5 @@ export const SyncFormFooter = ({
         Next
       </Button>
     )}
-  </div>
+  </SyncFormFooterRow>
 )
