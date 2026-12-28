@@ -22,8 +22,8 @@ jest.mock('@apollo/client', () => ({
   useQuery: () => ({
     data: {
       appEnvironments: [
-        { id: 'env-1', name: 'Development' },
-        { id: 'env-2', name: 'Production' },
+        { id: 'env-1', name: 'Development', secretCount: 1 },
+        { id: 'env-2', name: 'Production', secretCount: 38 },
       ],
     },
   }),
@@ -49,6 +49,7 @@ import {
   SyncCombobox,
   SyncDestinationBar,
   SyncFormFooter,
+  SyncSourceFields,
   SyncTextField,
 } from '@/components/syncing/SyncFormParts'
 import {
@@ -289,6 +290,29 @@ describe('sync form parts', () => {
       await renderField({ hint: 'Where the secrets go', error: 'Not a valid path' })
       expect(description()).toBe('Not a valid path')
       expect(input().getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe('SyncSourceFields', () => {
+    it('picks an environment from a list that counts the secrets in each', async () => {
+      const Source = () => {
+        const source = useSyncSource('app-1')
+        return <SyncSourceFields appId="app-1" source={source} />
+      }
+      await act(async () => root.render(<Source />))
+      const select = () =>
+        container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+      expect(select().textContent).toBe('Development')
+
+      await act(async () => select().click())
+      const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      expect(options.map((option) => option.textContent)).toEqual([
+        'Development1 secret',
+        'Production38 secrets',
+      ])
+
+      await act(async () => options[1].click())
+      expect(select().textContent).toBe('Production')
     })
   })
 

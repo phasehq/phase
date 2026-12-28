@@ -1,6 +1,7 @@
-import { ProviderCredentialsType } from '@/apollo/graphql'
+import { EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
 import Spinner from '@/components/common/Spinner'
+import { plural } from '@/utils/copy'
 import { envColor } from '@/utils/environment'
 import {
   Combobox,
@@ -12,6 +13,10 @@ import {
   Field,
   Input,
   Label,
+  Listbox,
+  ListboxButton,
+  ListboxOption,
+  ListboxOptions,
   Radio,
   RadioGroup,
 } from '@headlessui/react'
@@ -22,7 +27,6 @@ import {
   FaArrowRight,
   FaCheck,
   FaChevronDown,
-  FaCircle,
   FaExchangeAlt,
   FaKey,
 } from 'react-icons/fa'
@@ -249,31 +253,88 @@ export const SyncCombobox = <T,>(props: {
   )
 }
 
+const EnvDot = ({ env }: { env: EnvironmentType }) => (
+  <span
+    aria-hidden
+    className="size-2 shrink-0 rounded-full"
+    style={{ backgroundColor: envColor(env) }}
+  />
+)
+
+/** Picks one of the app's environments, listed with how many secrets each holds */
+const SyncEnvironmentSelect = (props: {
+  environments: EnvironmentType[]
+  value: EnvironmentType | null
+  onChange: (envId: string) => void
+}) => {
+  const { environments, value, onChange } = props
+
+  return (
+    <Field className="min-w-0 space-y-2">
+      <Label className={SYNC_LABEL}>
+        Environment
+        <Required />
+      </Label>
+      <Listbox value={value?.id ?? ''} onChange={onChange}>
+        <ListboxButton
+          className={clsx(
+            'group flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm focus:outline-none',
+            'bg-zinc-100 text-zinc-800 ring-1 ring-inset ring-neutral-500/40 dark:bg-zinc-800/60 dark:text-white',
+            'data-[focus]:ring-emerald-500 data-[open]:ring-emerald-500'
+          )}
+        >
+          {value && <EnvDot env={value} />}
+          <span className="min-w-0 flex-1 truncate">{value?.name ?? 'Choose an environment'}</span>
+          <FaChevronDown className="shrink-0 text-xs text-neutral-500 transition-transform group-data-[open]:rotate-180" />
+        </ListboxButton>
+        <ListboxOptions
+          anchor={{ to: 'bottom start', gap: 4, padding: 16 }}
+          transition
+          className={clsx(
+            'z-50 max-h-80 w-[var(--button-width)] overflow-y-auto p-1',
+            'rounded-md bg-zinc-200 shadow-2xl ring-1 ring-inset ring-neutral-500/20 focus:outline-none dark:bg-zinc-800',
+            'origin-top transition duration-100 ease-out data-[closed]:scale-95 data-[closed]:opacity-0'
+          )}
+        >
+          {environments.map((env) => (
+            <ListboxOption
+              key={env.id}
+              value={env.id}
+              className="group flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-[focus]:bg-zinc-300 dark:data-[focus]:bg-zinc-700"
+            >
+              <EnvDot env={env} />
+              <span className="min-w-0 flex-1 truncate text-sm text-zinc-900 dark:text-zinc-100">
+                {env.name}
+              </span>
+              <span className="shrink-0 text-2xs tabular-nums text-neutral-500">
+                {plural(env.secretCount ?? 0, 'secret')}
+              </span>
+              <FaCheck className="invisible shrink-0 text-xs text-emerald-500 group-data-[selected]:visible" />
+            </ListboxOption>
+          ))}
+        </ListboxOptions>
+      </Listbox>
+    </Field>
+  )
+}
+
 /** The environment and folder a sync sends */
 export const SyncSourceFields = ({ appId, source }: { appId: string; source: SyncSource }) => (
   <SyncFormSection title="Source">
-    <SyncPills
-      label="Environment"
-      value={source.env?.id ?? null}
-      onChange={source.setEnvId}
-      required
-      options={source.environments.map((env) => ({
-        value: env.id,
-        label: (
-          <>
-            <FaCircle aria-hidden className="text-[6px]" style={{ color: envColor(env) }} />
-            {env.name}
-          </>
-        ),
-      }))}
-    />
-    <SyncPathInput
-      appId={appId}
-      env={source.env}
-      path={source.path}
-      setPath={source.setPath}
-      label="Folder"
-    />
+    <div className="grid gap-4 sm:grid-cols-2">
+      <SyncEnvironmentSelect
+        environments={source.environments}
+        value={source.env}
+        onChange={source.setEnvId}
+      />
+      <SyncPathInput
+        appId={appId}
+        env={source.env}
+        path={source.path}
+        setPath={source.setPath}
+        label="Folder"
+      />
+    </div>
   </SyncFormSection>
 )
 
