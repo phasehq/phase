@@ -351,17 +351,28 @@ function NoAgentSeat({ seatLimit }: { seatLimit?: number | null }) {
   )
 }
 
-/** What a new Agent costs: a seat on Pro and Enterprise, billed or counted against the license. */
+/**
+ * What a new Agent costs: a seat on Pro and Enterprise, billed or counted against the license.
+ * Stands out for a member's first Agent where the card is charged for it.
+ */
 function agentSeatNote(plan?: {
   maxAgents?: number | null
   seatLimit?: number | null
   seatsUsed?: { total?: number | null } | null
+  viewerHasCreatedAgent?: boolean | null
 }) {
   if (!plan || typeof plan.maxAgents === 'number') return null
   if (typeof plan.seatLimit === 'number')
-    return `Each Agent takes a seat, like a member: ${plan.seatsUsed?.total ?? 0} of ${plan.seatLimit} seats are in use.`
-  if (isCloudHosted()) return 'Each Agent takes a seat, billed like a member.'
-  return null
+    return {
+      text: `Each Agent takes a seat, like a member: ${plan.seatsUsed?.total ?? 0} of ${plan.seatLimit} seats are in use.`,
+    }
+  if (!isCloudHosted()) return null
+  if (plan.viewerHasCreatedAgent === false)
+    return {
+      text: 'Note: Agents are billed like members. Creating this Agent adds a seat to your subscription.',
+      highlight: true,
+    }
+  return { text: 'Each Agent takes a seat, billed like a member.' }
 }
 
 export function CreateAgentDialog({
@@ -550,7 +561,14 @@ export function CreateAgentDialog({
               <FieldLabel required>Harness</FieldLabel>
               <AgentHarnessPicker value={harnessType} onChange={setHarnessType} />
             </div>
-            {seatNote && <p className="text-xs text-neutral-500">{seatNote}</p>}
+            {seatNote &&
+              (seatNote.highlight ? (
+                <Alert variant="info" icon size="sm">
+                  {seatNote.text}
+                </Alert>
+              ) : (
+                <p className="text-xs text-neutral-500">{seatNote.text}</p>
+              ))}
             <div className="flex justify-end pt-2">
               <Button
                 type="submit"

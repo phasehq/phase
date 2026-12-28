@@ -272,6 +272,35 @@ def test_the_plan_query_reports_agent_seats():
     ]
 
 
+@pytest.mark.django_db
+def test_the_plan_query_says_whether_the_viewer_ever_created_an_agent():
+    organisation = _organisation()
+    owner = _member(organisation)
+    colleague = _member(organisation, "admin", "admin")
+
+    def has_created_agent(member):
+        result = _execute(
+            """
+            query($organisationId: ID!) {
+              organisationPlan(organisationId: $organisationId) { viewerHasCreatedAgent }
+            }
+            """,
+            member,
+            {"organisationId": str(organisation.id)},
+        )
+        assert result.errors is None, result.errors
+        return result.data["organisationPlan"]["viewerHasCreatedAgent"]
+
+    assert has_created_agent(owner) is False
+    agent = _agent(organisation, owner)
+    assert has_created_agent(owner) is True
+    assert has_created_agent(colleague) is False
+
+    # They have seen what an Agent costs, even once theirs is gone.
+    agent.delete()
+    assert has_created_agent(owner) is True
+
+
 # ---------------------------------------------------------------- Stripe
 
 
