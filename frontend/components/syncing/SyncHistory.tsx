@@ -66,11 +66,19 @@ const SyncLogRow = (props: { event: EnvironmentSyncEventType; defaultOpen?: bool
               </span>
             )}
           </DisclosureButton>
-          <DisclosurePanel className="border-t border-neutral-500/15 bg-zinc-200/40 px-3 py-2.5 dark:bg-zinc-900/40">
-            <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs leading-5 text-zinc-800 dark:text-zinc-200">
-              {logText(event.meta)}
-            </pre>
-            <div className="mt-2 font-mono text-3xs text-neutral-500">Run {event.id}</div>
+          {/* A grid row eases between none and the log's own height */}
+          <DisclosurePanel
+            transition
+            className="grid grid-rows-[1fr] transition-[grid-template-rows,opacity] duration-200 ease-out data-[closed]:grid-rows-[0fr] data-[closed]:opacity-0 motion-reduce:transition-none"
+          >
+            <div className="min-h-0 overflow-hidden">
+              <div className="border-t border-neutral-500/15 bg-zinc-200/40 px-3 py-2.5 dark:bg-zinc-900/40">
+                <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs leading-5 text-zinc-800 dark:text-zinc-200">
+                  {logText(event.meta)}
+                </pre>
+                <div className="mt-2 font-mono text-3xs text-neutral-500">Run {event.id}</div>
+              </div>
+            </div>
           </DisclosurePanel>
         </>
       )}
