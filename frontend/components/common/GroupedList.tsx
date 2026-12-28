@@ -9,9 +9,10 @@ import {
   FaFolder,
 } from 'react-icons/fa'
 import { EnvironmentType } from '@/apollo/graphql'
+import { agentCardSurface } from '@/components/agents/AgentUI'
 import { envColor } from '@/utils/environment'
 
-/** A titled card of ListRows, such as an app's syncs */
+/** A titled card of ListRows, such as an app's syncs, in the colours of the Agents list */
 export const ListGroup = ({
   label,
   color,
@@ -27,8 +28,8 @@ export const ListGroup = ({
   link?: { label: string; href: string }
   children: ReactNode
 }) => (
-  <section className="overflow-hidden rounded-lg border border-neutral-500/30 bg-zinc-100 dark:bg-zinc-800">
-    <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-zinc-200/70 px-4 py-1.5 text-xs dark:bg-zinc-900/50">
+  <section className={clsx(agentCardSurface(), 'overflow-hidden')}>
+    <header className="flex items-center gap-2 border-b border-zinc-500/40 px-4 py-2 text-xs">
       {color && <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color }} />}
       <h3 className="max-w-[50%] shrink-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
         {label}
@@ -48,7 +49,7 @@ export const ListGroup = ({
 )
 
 export const ListRows = ({ children }: { children: ReactNode }) => (
-  <ul className="divide-y divide-neutral-500/15">{children}</ul>
+  <ul className="divide-y divide-zinc-500/20">{children}</ul>
 )
 
 /** One item of a grouped list, as a button that opens it */
@@ -83,7 +84,7 @@ export const ListRow = ({
       title={openLabel}
       className={clsx(
         'group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors focus:outline-none',
-        'hover:bg-zinc-200/70 focus-visible:bg-zinc-200/70 dark:hover:bg-zinc-700/50 dark:focus-visible:bg-zinc-700/50',
+        'hover:bg-neutral-500/5 focus-visible:bg-neutral-500/5 dark:hover:bg-neutral-500/10 dark:focus-visible:bg-neutral-500/10',
         dimmed && 'text-zinc-500 dark:text-zinc-400'
       )}
     >
