@@ -66,21 +66,14 @@ export const OrgSecretMeta = ({ secret }: { secret: OrgSecret }) => (
 )
 
 /** To the secret in its app, from the end of its row */
-export const ViewInAppLink = ({
-  secret,
-  secretId,
-}: {
-  secret: OrgSecret
-  /** Brings this secret into view there */
-  secretId?: string
-}) => {
+export const ViewInAppLink = ({ secret }: { secret: OrgSecret }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
   return (
     <Link
       href={appSecretsUrl(organisation?.name ?? '', secret.environment.app.id, {
         envId: secret.environment.id,
         path: secret.path,
-        secretId,
+        secretId: secret.id,
       })}
       title="View in app"
       aria-label="View in app"

@@ -72,7 +72,7 @@ export default function DynamicSecrets() {
                 </span>
               </>
             }
-            action={<ViewInAppLink secret={secret} secretId={secret.id} />}
+            action={<ViewInAppLink secret={secret} />}
           />
         )}
       />

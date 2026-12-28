@@ -10,6 +10,7 @@ import {
   dirtyEnvIds,
   duplicateKeyRowIds,
   envSecretsEqual,
+  findLinkedSecret,
   flattenAppSecrets,
   groupDynamicSecrets,
   groupRotatingRows,
@@ -1482,5 +1483,29 @@ describe('mergeImportedRows', () => {
 
       expect(merged[0]).toBe(renamed[0])
     })
+  })
+})
+
+describe('findLinkedSecret', () => {
+  const rows = [row('API_KEY', { dev: null, prod: secret('s-prod', 'API_KEY', 'x') })]
+  const dynamicSecrets = [
+    {
+      envs: [
+        { env: dev, dynamicSecret: null },
+        { env: prod, dynamicSecret: { id: 'ds-prod' } },
+      ],
+    },
+  ]
+  const rotatingSecrets = new Map([['rs-dev', { environment: dev }]])
+  const find = (id: string) => findLinkedSecret(id, rows, dynamicSecrets, rotatingSecrets)
+
+  test('finds a secret by its row, and a dynamic or rotating one by its own id', () => {
+    expect(find('s-prod')).toEqual({ rowId: rows[0].id, envId: 'prod' })
+    expect(find('ds-prod')).toEqual({ rowId: 'ds-prod', envId: 'prod' })
+    expect(find('rs-dev')).toEqual({ rowId: 'rs-dev', envId: 'dev' })
+  })
+
+  test('finds nothing for one that is gone or has yet to load', () => {
+    expect(find('gone')).toBeNull()
   })
 })
