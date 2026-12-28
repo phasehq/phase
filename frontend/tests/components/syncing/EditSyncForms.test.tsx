@@ -110,6 +110,12 @@ describe('sync forms', () => {
         .click()
     )
 
+  const type = (input: HTMLInputElement, value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
   const submit = () =>
     act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
 
@@ -160,6 +166,7 @@ describe('sync forms', () => {
       expect(field('Site')!.value).toBe('shop')
       expect(field('Branch')!.value).toBe('staging')
 
+      await type(field('Branch')!, 'release/*')
       await submit()
       expect(mockUpdate).not.toHaveBeenCalled()
 
@@ -168,7 +175,7 @@ describe('sync forms', () => {
 
       expect(mockUpdate.mock.calls[0][0].variables).toMatchObject({
         syncId: 'sync-1',
-        options: { siteId: 'site-2', context: 'branch', branch: 'staging', secret: true },
+        options: { siteId: 'site-2', context: 'branch', branch: 'release/*', secret: true },
       })
     })
 

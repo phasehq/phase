@@ -27,7 +27,13 @@ import {
   SyncPills,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 import { GitLabEnvironmentScopePicker } from './GitLabEnvironmentScopePicker'
 
 const RESOURCE_TYPES = [
@@ -195,14 +201,14 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
     setSelectedGroup(group)
   }
 
+  const resource = isGroup
+    ? selectedGroup && { id: selectedGroup.id, path: selectedGroup.fullPath }
+    : selectedProject && { id: selectedProject.id, path: selectedProject.pathWithNamespace }
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
     if (!credentialsValid) return checkCredentials()
-
-    const resource = isGroup
-      ? selectedGroup && { id: selectedGroup.id, path: selectedGroup.fullPath }
-      : selectedProject && { id: selectedProject.id, path: selectedProject.pathWithNamespace }
 
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
@@ -226,6 +232,17 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [isGroup, storedIsGroup],
+    // Older syncs only stored the path
+    stored.resource_id
+      ? [resource?.id, stored.resource_id]
+      : [resource?.path, stored.resource_path],
+    [isMasked, Boolean(stored.masked)],
+    [isProtected, Boolean(stored.protected)],
+    [environmentScope.trim(), storedScope],
+  ])
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -309,6 +326,7 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

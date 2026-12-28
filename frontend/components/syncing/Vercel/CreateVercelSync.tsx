@@ -23,7 +23,13 @@ import {
   SyncPills,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const SECRET_TYPES = [
   { value: 'plain', label: 'Plain text' },
@@ -139,6 +145,12 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
 
   if (opening) return <SyncFormLoading />
 
+  const unchanged = isUnchanged(sync, source, credential, [
+    [vercelProject?.id, stored.project?.id],
+    [vercelEnvironment?.slug, stored.environment],
+    [secretType, stored.secret_type ?? 'encrypted'],
+  ])
+
   const projects = (vercelTeam?.projects ?? []).filter(
     (project): project is VercelProjectType => project !== null
   )
@@ -222,6 +234,7 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

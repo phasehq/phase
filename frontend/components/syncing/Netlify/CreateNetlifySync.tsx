@@ -30,7 +30,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const sitesOf = (team: NetlifyTeamType | null) =>
   (team?.sites ?? []).filter((site): site is NetlifySiteType => site !== null)
@@ -155,6 +161,13 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [site?.id, stored.site?.id],
+    [context, stored.context],
+    [context === 'branch' ? branch.trim() : null, stored.branch],
+    [secretAllowed && secret, stored.secret ?? false],
+  ])
 
   const sites = sitesOf(team)
   const contextOption = NETLIFY_CONTEXTS.find((option) => option.id === context) ?? null
@@ -314,6 +327,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

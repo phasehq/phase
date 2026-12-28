@@ -35,7 +35,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const DEFAULT_REGION = 'us-east-1'
 
@@ -170,6 +176,13 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [region, stored.region],
+    [normalizeAwsParameterPath(parameterPath.trim()), stored.parameter_path],
+    [configAsString, stored.config_as_string ?? false],
+    [kmsKeyId.trim(), stored.kms_key_id ?? ''],
+  ])
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -308,6 +321,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

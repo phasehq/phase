@@ -1,7 +1,8 @@
-import { EnvironmentSyncType, EnvironmentType } from '@/apollo/graphql'
+import { EnvironmentSyncType, EnvironmentType, ProviderCredentialsType } from '@/apollo/graphql'
 import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
 import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
 import UpdateSyncSettings from '@/graphql/mutations/syncing/updateSync.gql'
+import { normalizeSecretPath } from '@/utils/syncing/paths'
 import { DocumentNode, useMutation, useQuery } from '@apollo/client'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'react-toastify'
@@ -34,6 +35,23 @@ export const useSyncSource = (appId: string, sync?: EnvironmentSyncType) => {
 }
 
 export type SyncSource = ReturnType<typeof useSyncSource>
+
+/**
+ * Whether saving would leave the sync as it is: its source, its credentials, and each of its
+ * settings, given as [in the form, stored]
+ */
+export const isUnchanged = (
+  sync: EnvironmentSyncType | undefined,
+  source: Pick<SyncSource, 'env' | 'path'>,
+  credential: ProviderCredentialsType | null,
+  settings: [inForm: unknown, stored: unknown][]
+) =>
+  sync !== undefined &&
+  // Null until the app's environments load
+  (source.env === null || source.env.id === sync.environment.id) &&
+  normalizeSecretPath(source.path) === normalizeSecretPath(sync.path) &&
+  credential?.id === sync.authentication?.id &&
+  settings.every(([inForm, stored]) => (inForm ?? null) === (stored ?? null))
 
 /**
  * When editing, runs the form's credentials step once with the sync's own credentials, so

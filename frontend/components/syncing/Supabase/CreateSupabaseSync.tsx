@@ -16,7 +16,13 @@ import {
   SyncFormSection,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -79,6 +85,8 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
 
   if (opening) return <SyncFormLoading />
 
+  const unchanged = isUnchanged(sync, source, credential, [[project?.id, stored.project_ref]])
+
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       {!credentialsValid ? (
@@ -116,6 +124,7 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

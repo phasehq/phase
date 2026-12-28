@@ -33,7 +33,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 import { GCPLocationPicker } from './GCPLocationPicker'
 import { GCPScriptBlock } from './GCPScriptTabs'
 
@@ -212,6 +218,14 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [projectId.trim(), stored.project_id],
+    [location, stored.location ?? GCP_GLOBAL_LOCATION],
+    [syncMode, stored.sync_mode ?? 'individual'],
+    syncMode === 'blob' ? [secretName, stored.secret_name] : [prefix.trim(), stored.prefix ?? ''],
+    [kmsKeyName.trim(), stored.kms_key_name ?? ''],
+  ])
 
   const consentPoints =
     syncMode === 'individual'
@@ -426,6 +440,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

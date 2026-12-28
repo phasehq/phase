@@ -415,16 +415,25 @@ export const SyncFormLoading = () => (
 export const SyncFormFooter = ({
   onSettings,
   editing,
+  unchanged,
   loading,
 }: {
   /** Whether the form is past its credentials step */
   onSettings: boolean
   editing: boolean
+  /** Nothing to save: the sync's settings are as they were */
+  unchanged: boolean
   loading: boolean
 }) => (
   <SyncFormFooterRow>
     {onSettings ? (
-      <Button type="submit" variant="primary" icon={FaCheck} isLoading={loading}>
+      <Button
+        type="submit"
+        variant="primary"
+        icon={FaCheck}
+        isLoading={loading}
+        disabled={unchanged}
+      >
         {editing ? 'Save' : 'Create'}
       </Button>
     ) : (

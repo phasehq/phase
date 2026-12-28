@@ -18,7 +18,13 @@ import {
   SyncPills,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 import { RepoTypeBadge, repoFullName, storedRepoFullName, SYNC_TO } from './GhSyncParts'
 
 const VISIBILITY_OPTIONS = [
@@ -112,6 +118,18 @@ export const CreateGhDependabotSync = ({ appId, closeModal, sync }: SyncFormProp
 
   if (opening) return <SyncFormLoading />
 
+  const orgSettings: [unknown, unknown][] = [
+    [selectedOrg?.name, stored.org],
+    [orgVisibility, stored.visibility ?? 'all'],
+  ]
+  const repoSettings: [unknown, unknown][] = [
+    [selectedRepo && repoFullName(selectedRepo), storedRepoFullName(stored)],
+  ]
+  const unchanged = isUnchanged(sync, source, credential, [
+    [isOrgSync, Boolean(stored.org_sync)],
+    ...(isOrgSync ? orgSettings : repoSettings),
+  ])
+
   const visibility = VISIBILITY_OPTIONS.find((option) => option.value === orgVisibility)
 
   return (
@@ -184,6 +202,7 @@ export const CreateGhDependabotSync = ({ appId, closeModal, sync }: SyncFormProp
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loadingRepos || loadingOrgs || saving}
       />
     </form>

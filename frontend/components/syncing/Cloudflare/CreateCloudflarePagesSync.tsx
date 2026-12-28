@@ -17,7 +17,13 @@ import {
   SyncPills,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const PROJECT_ENVS = [
   { value: 'preview', label: 'Preview' },
@@ -88,6 +94,11 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
 
   if (opening) return <SyncFormLoading />
 
+  const unchanged = isUnchanged(sync, source, credential, [
+    [cfProject?.name, stored.project_name],
+    [cfEnv, stored.environment],
+  ])
+
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       {!credentialsValid ? (
@@ -132,6 +143,7 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

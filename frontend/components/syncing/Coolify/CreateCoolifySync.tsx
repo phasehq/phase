@@ -22,7 +22,13 @@ import {
   SyncFormSection,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -101,6 +107,11 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [application?.id, stored.application_uuid],
+    [syncPreview, stored.sync_preview ?? false],
+  ])
 
   const consentPoints = [
     `Phase will delete ${syncPreview ? 'production and preview' : 'production'} variables in this Coolify application that aren't in this environment and path, including ones created in Coolify. Deleted variables can't be restored`,
@@ -183,6 +194,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

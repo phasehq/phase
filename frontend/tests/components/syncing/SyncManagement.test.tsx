@@ -15,7 +15,7 @@ jest.mock('@/components/syncing/SyncForm', () => ({
       <SyncFormLoading />
     ) : (
       <form onSubmit={mockSubmit}>
-        <SyncFormFooter onSettings editing loading={false} />
+        <SyncFormFooter onSettings editing unchanged={false} loading={false} />
       </form>
     ),
 }))

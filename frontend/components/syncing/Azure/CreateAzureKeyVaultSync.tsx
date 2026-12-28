@@ -22,7 +22,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const AZ_KV_SECRET_NAME_REGEX = /^[a-zA-Z0-9-]+$/
 
@@ -139,12 +145,12 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
     setConsentGiven(false)
   }
 
+  const secretName = secretChoice === 'existing' ? kvSecret?.name ?? '' : newSecretName
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
     if (!credentialsValid) return checkCredentials()
-
-    const secretName = secretChoice === 'existing' ? kvSecret?.name ?? '' : newSecretName
 
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
@@ -171,6 +177,12 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [vaultUri.trim().replace(/\/+$/, ''), stored.vault_uri],
+    [syncMode, stored.sync_mode ?? 'individual'],
+    [syncMode === 'blob' ? secretName : null, stored.secret_name],
+  ])
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -273,6 +285,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

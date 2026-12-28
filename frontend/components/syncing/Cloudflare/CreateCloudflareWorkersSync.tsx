@@ -16,7 +16,13 @@ import {
   SyncFormSection,
   SyncSourceFields,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -78,6 +84,8 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
 
   if (opening) return <SyncFormLoading />
 
+  const unchanged = isUnchanged(sync, source, credential, [[cfWorker?.name, stored.worker_name]])
+
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       {!credentialsValid ? (
@@ -114,6 +122,7 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

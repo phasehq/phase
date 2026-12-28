@@ -23,7 +23,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const RESOURCE_TYPES = [
   { value: RenderResourceType.Service, label: 'Service' },
@@ -104,12 +110,12 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const resource = resourceType === RenderResourceType.Service ? renderService : renderEnvgroup
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
     if (!credentialsValid) return checkCredentials()
-
-    const resource = resourceType === RenderResourceType.Service ? renderService : renderEnvgroup
 
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
@@ -129,6 +135,12 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [resourceType, storedType],
+    [resource?.id, stored.resource_id],
+    [secretFileName, stored.secret_file_name ?? ''],
+  ])
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -197,6 +209,7 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

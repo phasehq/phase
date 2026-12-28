@@ -347,17 +347,23 @@ describe('sync form parts', () => {
 
     it('moves on from the credentials, then creates or saves', async () => {
       await act(async () =>
-        root.render(<SyncFormFooter onSettings={false} editing={false} loading={false} />)
+        root.render(
+          <SyncFormFooter onSettings={false} editing={false} unchanged={false} loading={false} />
+        )
       )
       expect(buttonText()).toBe('Next')
 
       await act(async () =>
-        root.render(<SyncFormFooter onSettings={true} editing={false} loading={false} />)
+        root.render(
+          <SyncFormFooter onSettings={true} editing={false} unchanged={false} loading={false} />
+        )
       )
       expect(buttonText()).toBe('Create')
 
       await act(async () =>
-        root.render(<SyncFormFooter onSettings={true} editing={true} loading={false} />)
+        root.render(
+          <SyncFormFooter onSettings={true} editing={true} unchanged={false} loading={false} />
+        )
       )
       expect(buttonText()).toBe('Save')
     })

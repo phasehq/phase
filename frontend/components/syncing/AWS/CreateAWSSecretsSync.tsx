@@ -18,7 +18,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 type SecretChoice = 'new' | 'existing'
 
@@ -85,12 +91,12 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const secretName = secretChoice === 'existing' ? awsSecret?.name : newSecretName.trim()
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
     if (!credentialsValid) return checkCredentials()
-
-    const secretName = secretChoice === 'existing' ? awsSecret?.name : newSecretName.trim()
 
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
@@ -112,6 +118,11 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
   }
 
   if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, [
+    [secretName, stored.secret_name],
+    [kmsKeyId.trim(), stored.kms_id ?? ''],
+  ])
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -173,6 +184,7 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>

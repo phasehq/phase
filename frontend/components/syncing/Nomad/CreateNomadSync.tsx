@@ -16,7 +16,13 @@ import {
   SyncSourceFields,
   SyncTextField,
 } from '../SyncFormParts'
-import { storedOptions, useOpenOnSettings, useSaveSync, useSyncSource } from '../useSyncForm'
+import {
+  isUnchanged,
+  storedOptions,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
 const DEFAULT_NAMESPACE = 'default'
 
@@ -97,6 +103,11 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
 
   if (opening) return <SyncFormLoading />
 
+  const unchanged = isUnchanged(sync, source, credential, [
+    [nomadPath, stored.path],
+    [nomadNamespace, stored.namespace ?? DEFAULT_NAMESPACE],
+  ])
+
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       {!credentialsValid ? (
@@ -137,6 +148,7 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
       <SyncFormFooter
         onSettings={credentialsValid}
         editing={Boolean(sync)}
+        unchanged={unchanged}
         loading={loading || saving}
       />
     </form>
