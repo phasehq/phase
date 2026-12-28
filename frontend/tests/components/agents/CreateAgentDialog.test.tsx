@@ -444,21 +444,20 @@ describe('CreateAgentDialog', () => {
     cloud.mockRestore()
   })
 
-  test("spells out what a member's first Agent costs", async () => {
+  test("highlights that a member's first Agent is billed, only where it is", async () => {
     const cloud = jest.spyOn(appConfig, 'isCloudHosted')
-    const billed =
-      'Note: Agents are billed like members. Creating this Agent adds a seat to your subscription.'
-    const licensed =
-      'Note: Agents use license seats, like members. Creating this Agent uses one. 4 of 10 seats are in use.'
     const pro = { maxAgents: null, seatLimit: null, seatsUsed: { total: 4 } }
     const license = { maxAgents: null, seatLimit: 10, seatsUsed: { total: 4 } }
     const free = { maxAgents: 3, agentCount: 0 }
-    for (const [plan, viewerHasCreatedAgent, onCloud, note] of [
-      [pro, false, true, billed],
-      [pro, true, true, null],
-      [license, false, false, licensed],
-      [license, true, false, null],
-      [free, false, true, null],
+    const billed =
+      'Note: Agents are billed like members. Creating this Agent adds a seat to your subscription.'
+    const seats = 'Each Agent takes a seat, like a member: 4 of 10 seats are in use.'
+    for (const [name, plan, viewerHasCreatedAgent, onCloud, note] of [
+      ['cloud, first', pro, false, true, billed],
+      ['cloud, second', pro, true, true, 'Each Agent takes a seat, billed like a member.'],
+      ['cloud, free', free, false, true, null],
+      ['self-hosted license, first', license, false, false, seats],
+      ['self-hosted, no license, first', pro, false, false, null],
     ] as const) {
       cloud.mockReturnValue(onCloud)
       ;(useQuery as jest.Mock).mockReturnValue({
@@ -466,16 +465,12 @@ describe('CreateAgentDialog', () => {
         loading: false,
       })
       await act(async () => {
-        root.render(
-          <CreateAgentDialog
-            key={`${plan.maxAgents}-${onCloud}-${viewerHasCreatedAgent}`}
-            organisationId="org-1"
-          />
-        )
+        root.render(<CreateAgentDialog key={name} organisationId="org-1" />)
       })
       const form = container.querySelector('form')!
       if (note) expect(form.textContent).toContain(note)
-      else expect(form.textContent).not.toContain('Note:')
+      else expect(form.textContent).not.toContain('seat')
+      if (note !== billed) expect(form.textContent).not.toContain('Note:')
     }
     cloud.mockRestore()
   })
