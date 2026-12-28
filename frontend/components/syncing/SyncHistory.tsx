@@ -1,20 +1,41 @@
 import { ApiEnvironmentSyncEventStatusChoices, EnvironmentSyncEventType } from '@/apollo/graphql'
+import { JsonBlock } from '@/components/common/JsonBlock'
+import { splitJson, TextOrJson } from '@/utils/json'
 import { relativeTimeFromDates } from '@/utils/time'
 import { SyncStatusIndicator } from './SyncStatusIndicator'
 import { Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/react'
 import clsx from 'clsx'
 import { FaChevronRight } from 'react-icons/fa'
 
-const logText = (meta: string) => {
+/** What a run logged: often a sentence that ends in the provider's response, as JSON */
+const logParts = (meta: string): TextOrJson[] => {
   let parsed
   try {
     parsed = JSON.parse(meta)
   } catch (e) {
-    return meta
+    return [{ text: meta }]
   }
-  if (!parsed) return 'No logs available'
-  return parsed.message || parsed.error || JSON.stringify(parsed, null, 2)
+  if (!parsed) return [{ text: 'No logs available' }]
+  const log = parsed.message || parsed.error || parsed
+  return typeof log === 'object' ? [{ json: log }] : splitJson(String(log))
 }
+
+const RunLog = ({ meta }: { meta: string }) => (
+  <div className="space-y-1.5">
+    {logParts(meta).map((part, index) =>
+      'json' in part ? (
+        <JsonBlock key={index} data={part.json} wrap />
+      ) : (
+        <pre
+          key={index}
+          className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs leading-5 text-zinc-800 dark:text-zinc-200"
+        >
+          {part.text}
+        </pre>
+      )
+    )}
+  </div>
+)
 
 const isPending = (event: EnvironmentSyncEventType) =>
   event.status === ApiEnvironmentSyncEventStatusChoices.InProgress ||
@@ -73,9 +94,7 @@ const SyncLogRow = (props: { event: EnvironmentSyncEventType; defaultOpen?: bool
           >
             <div className="min-h-0 overflow-hidden">
               <div className="border-t border-neutral-500/15 bg-zinc-200/40 px-3 py-2.5 dark:bg-zinc-900/40">
-                <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-2xs leading-5 text-zinc-800 dark:text-zinc-200">
-                  {logText(event.meta)}
-                </pre>
+                <RunLog meta={event.meta} />
                 <div className="mt-2 font-mono text-3xs text-neutral-500">Run {event.id}</div>
               </div>
             </div>

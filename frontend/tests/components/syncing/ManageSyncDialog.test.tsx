@@ -5,6 +5,8 @@ import { ApiEnvironmentSyncStatusChoices as Status, EnvironmentSyncType } from '
 
 let mockTriggering = false
 
+// react-syntax-highlighter ships ESM that Jest does not transform.
+jest.mock('@/components/common/JsonBlock', () => ({ JsonBlock: () => null }))
 jest.mock('@/components/syncing/SyncManagement', () => ({ SyncManagement: () => null }))
 jest.mock('@/graphql/queries/syncing/getAppSyncStatus.gql', () => 'GetAppSyncStatus')
 jest.mock('@/graphql/mutations/syncing/triggerSync.gql', () => 'TriggerSync')

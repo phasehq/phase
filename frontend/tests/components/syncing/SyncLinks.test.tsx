@@ -8,6 +8,8 @@ import {
 } from '@/apollo/graphql'
 
 // Its queries and mutations aren't needed to open a sync at its runs
+// react-syntax-highlighter ships ESM that Jest does not transform.
+jest.mock('@/components/common/JsonBlock', () => ({ JsonBlock: () => null }))
 jest.mock('@/components/syncing/SyncManagement', () => ({
   SyncManagement: () => <div>Sync settings</div>,
 }))

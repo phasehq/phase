@@ -3,6 +3,8 @@ import { createRoot, Root } from 'react-dom/client'
 
 import { ApiEnvironmentSyncStatusChoices as Status, EnvironmentSyncType } from '@/apollo/graphql'
 
+// react-syntax-highlighter ships ESM that Jest does not transform.
+jest.mock('@/components/common/JsonBlock', () => ({ JsonBlock: () => null }))
 jest.mock('@/components/syncing/SyncManagement', () => ({
   SyncManagement: () => <div>Sync settings</div>,
 }))
