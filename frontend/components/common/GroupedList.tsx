@@ -1,0 +1,152 @@
+import clsx from 'clsx'
+import Link from 'next/link'
+import { HTMLAttributes, ReactNode, Ref } from 'react'
+import { FaArrowRight, FaChevronRight, FaCircle } from 'react-icons/fa'
+
+const ColorDot = ({ color }: { color: string }) => (
+  <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color }} />
+)
+
+/** A titled card of ListRows, or of ListSubgroups of them, such as an app's syncs */
+export const ListGroup = ({
+  label,
+  color,
+  detail,
+  link,
+  children,
+}: {
+  label: string
+  /** A dot before the label, such as an environment's */
+  color?: string
+  /** After the label, e.g. "3 syncs · 1 failing" */
+  detail?: ReactNode
+  link?: { label: string; href: string }
+  children: ReactNode
+}) => (
+  <section className="overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-neutral-500/30 dark:bg-zinc-800">
+    <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-zinc-200/70 px-4 py-1.5 text-xs dark:bg-zinc-900/50">
+      {color && <ColorDot color={color} />}
+      <h3 className="max-w-[50%] shrink-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
+        {label}
+      </h3>
+      <span className="min-w-0 truncate text-neutral-500">{detail}</span>
+      {link && (
+        <Link
+          href={link.href}
+          className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-emerald-600 hover:underline dark:text-emerald-400"
+        >
+          {link.label} <FaArrowRight aria-hidden className="text-[9px]" />
+        </Link>
+      )}
+    </header>
+    {children}
+  </section>
+)
+
+export const ListRows = ({ children }: { children: ReactNode }) => (
+  <ul className="divide-y divide-neutral-500/15">{children}</ul>
+)
+
+/** Part of a ListGroup, such as one environment of an app */
+export const ListSubgroup = ({
+  label,
+  color,
+  children,
+}: {
+  label: string
+  color?: string
+  children: ReactNode
+}) => (
+  <div className="border-b border-neutral-500/20 last:border-b-0">
+    <h4 className="flex items-center gap-1.5 px-4 pt-2 text-2xs font-medium text-zinc-600 dark:text-zinc-400">
+      {color && <ColorDot color={color} />}
+      <span className="truncate">{label}</span>
+    </h4>
+    <ListRows>{children}</ListRows>
+  </div>
+)
+
+/** One item of a grouped list, as a button that opens it */
+export const ListRow = ({
+  icon,
+  title,
+  meta,
+  aside,
+  action,
+  dimmed,
+  onOpen,
+  openLabel,
+  rowRef,
+  ...rest
+}: {
+  icon: ReactNode
+  /** The first line */
+  title: ReactNode
+  /** The smaller line under it */
+  meta: ReactNode
+  /** At the row's end, such as its status */
+  aside: ReactNode
+  /** Beside the button rather than in it, such as a link elsewhere */
+  action?: ReactNode
+  /** Paused, or otherwise not in use */
+  dimmed?: boolean
+  onOpen: () => void
+  openLabel: string
+  rowRef?: Ref<HTMLLIElement>
+} & Omit<HTMLAttributes<HTMLLIElement>, 'title'>) => (
+  <li ref={rowRef} className="flex items-stretch" {...rest}>
+    <button
+      type="button"
+      onClick={onOpen}
+      title={openLabel}
+      className={clsx(
+        'group flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors focus:outline-none',
+        'hover:bg-zinc-200/70 focus-visible:bg-zinc-200/70 dark:hover:bg-zinc-700/50 dark:focus-visible:bg-zinc-700/50',
+        dimmed && 'text-zinc-500 dark:text-zinc-400'
+      )}
+    >
+      <span className={clsx('flex w-5 shrink-0 justify-center text-xl', dimmed && 'opacity-60')}>
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-1.5 text-sm leading-6">{title}</div>
+        <div className="flex min-w-0 items-center gap-3 text-2xs leading-5 text-neutral-500">
+          {meta}
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-col items-end text-right text-zinc-900 dark:text-zinc-100 max-sm:max-w-[45%]">
+        {aside}
+      </div>
+      <FaChevronRight
+        aria-hidden
+        className="shrink-0 text-[10px] text-neutral-400 transition-colors group-hover:text-zinc-700 dark:text-neutral-600 dark:group-hover:text-zinc-300"
+      />
+    </button>
+    {action}
+  </li>
+)
+
+/** After a row's name, on a line of its own on phones; a long one fades out rather than wrapping */
+export const ListRowDetail = ({ children }: { children: ReactNode }) => (
+  <>
+    <span aria-hidden className="hidden shrink-0 text-neutral-500 sm:inline">
+      ·
+    </span>
+    <div className="min-w-0 basis-full overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] sm:grow sm:basis-0">
+      {children}
+    </div>
+  </>
+)
+
+export const ListRowName = ({ children, paused }: { children: ReactNode; paused?: boolean }) => (
+  <>
+    <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-100">
+      {children}
+    </span>
+    {paused && (
+      <span className="shrink-0 rounded bg-neutral-500/20 px-1.5 text-2xs leading-4 text-neutral-500">
+        Paused
+      </span>
+    )}
+  </>
+)
