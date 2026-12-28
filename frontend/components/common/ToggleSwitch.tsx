@@ -62,7 +62,7 @@ export const ToggleSwitch = (props: {
       onChange={onToggle}
       disabled={disabled}
       onClick={(e: React.MouseEvent) => e.stopPropagation()}
-      className={`${themeColors.background} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} relative inline-flex ${sizeClasses} items-center rounded-full ring-1 ring-inset`}
+      className={`${themeColors.background} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} relative inline-flex shrink-0 ${sizeClasses} items-center rounded-full ring-1 ring-inset`}
     >
       <span className="sr-only">{label}</span>
       <span
