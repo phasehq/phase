@@ -162,7 +162,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
       !AZ_KV_SECRET_NAME_REGEX.test(secretName)
     ) {
       toast.error('Secret name can only contain alphanumeric characters and hyphens')
-    } else if (!consentGiven) {
+    } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save({
@@ -266,19 +266,22 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
             )}
           </SyncFormSection>
 
-          <Alert variant="warning" size="sm">
-            <label className="flex cursor-pointer items-start gap-2">
-              {/* As tall as a line of text, to center the box on the first */}
-              <span className="flex h-6 shrink-0 items-center">
-                <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
-              </span>
-              <span>
-                I understand that secrets in the destination that are not in Phase will be{' '}
-                {syncMode === 'individual' ? 'disabled' : 'overwritten'}.
-                <Required />
-              </span>
-            </label>
-          </Alert>
+          {/* Agreed to when the sync was set up */}
+          {!sync && (
+            <Alert variant="warning" size="sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                {/* As tall as a line of text, to center the box on the first */}
+                <span className="flex h-6 shrink-0 items-center">
+                  <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
+                </span>
+                <span>
+                  I understand that secrets in the destination that are not in Phase will be{' '}
+                  {syncMode === 'individual' ? 'disabled' : 'overwritten'}.
+                  <Required />
+                </span>
+              </label>
+            </Alert>
+          )}
         </>
       )}
 

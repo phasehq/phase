@@ -200,7 +200,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
       toast.error('The prefix can only contain letters, numbers, hyphens and underscores')
     } else if (kmsError) {
       toast.error(kmsError)
-    } else if (!consentGiven) {
+    } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save({
@@ -414,26 +414,29 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
             </div>
           </SyncFormSection>
 
-          <Alert variant="warning" size="sm">
-            <label className="flex cursor-pointer items-start gap-2">
-              {/* As tall as a line of text, to center the box on the first */}
-              <span className="flex h-6 shrink-0 items-center">
-                <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
-              </span>
-              <span className="block space-y-1">
-                <span className="block">
-                  I understand that:
-                  <Required />
+          {/* Agreed to when the sync was set up */}
+          {!sync && (
+            <Alert variant="warning" size="sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                {/* As tall as a line of text, to center the box on the first */}
+                <span className="flex h-6 shrink-0 items-center">
+                  <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
                 </span>
-                {consentPoints.map((point) => (
-                  <span key={point} className="flex gap-2 pl-1">
-                    <span aria-hidden>•</span>
-                    {point}
+                <span className="block space-y-1">
+                  <span className="block">
+                    I understand that:
+                    <Required />
                   </span>
-                ))}
-              </span>
-            </label>
-          </Alert>
+                  {consentPoints.map((point) => (
+                    <span key={point} className="flex gap-2 pl-1">
+                      <span aria-hidden>•</span>
+                      {point}
+                    </span>
+                  ))}
+                </span>
+              </label>
+            </Alert>
+          )}
         </>
       )}
 

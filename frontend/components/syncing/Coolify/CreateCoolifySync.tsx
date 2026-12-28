@@ -92,7 +92,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       toast.error('Please select an environment to sync')
     } else if (!application) {
       toast.error('Please select a Coolify application')
-    } else if (!consentGiven) {
+    } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync does')
     } else {
       await save({
@@ -169,25 +169,28 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             </p>
           </SyncFormSection>
 
-          <Alert variant="warning" size="sm">
-            <label className="flex cursor-pointer items-start gap-2">
-              <span className="mt-1 shrink-0">
-                <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
-              </span>
-              <span className="block space-y-1">
-                <span className="block">
-                  I understand that:
-                  <Required />
+          {/* Agreed to when the sync was set up */}
+          {!sync && (
+            <Alert variant="warning" size="sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                <span className="mt-1 shrink-0">
+                  <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
                 </span>
-                {consentPoints.map((point) => (
-                  <span key={point} className="flex gap-2 pl-1">
-                    <span aria-hidden>•</span>
-                    {point}
+                <span className="block space-y-1">
+                  <span className="block">
+                    I understand that:
+                    <Required />
                   </span>
-                ))}
-              </span>
-            </label>
-          </Alert>
+                  {consentPoints.map((point) => (
+                    <span key={point} className="flex gap-2 pl-1">
+                      <span aria-hidden>•</span>
+                      {point}
+                    </span>
+                  ))}
+                </span>
+              </label>
+            </Alert>
+          )}
         </>
       )}
 

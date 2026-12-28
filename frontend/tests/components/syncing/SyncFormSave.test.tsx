@@ -51,7 +51,7 @@ jest.mock('@apollo/client', () => ({
     loading: false,
   }),
   useLazyQuery: () => [async () => ({ data: mockRemote }), { loading: false }],
-  useMutation: () => [jest.fn(), { loading: false }],
+  useMutation: () => [mockMutate, { loading: false }],
 }))
 jest.mock('@/contexts/organisationContext', () => ({
   organisationContext: jest
@@ -60,8 +60,13 @@ jest.mock('@/contexts/organisationContext', () => ({
 }))
 jest.mock('@/components/syncing/GCP/GCPScriptTabs', () => ({ GCPScriptBlock: () => null }))
 jest.mock('@/components/syncing/ProviderCredentialPicker', () => ({
-  ProviderCredentialPicker: () => null,
+  ProviderCredentialPicker: ({ setCredential }: any) => (
+    <button type="button" onClick={() => setCredential({ id: 'cred-1', name: 'Acme' })}>
+      Pick credential
+    </button>
+  ),
 }))
+const mockMutate = jest.fn()
 
 // What the services answer, by the queries' field names
 const mockApp = { id: 'app-1', name: 'web' }
@@ -294,6 +299,7 @@ describe('Save on an existing sync', () => {
   let root: Root
 
   beforeEach(() => {
+    mockMutate.mockClear()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -348,6 +354,48 @@ describe('Save on an existing sync', () => {
     }
     await render(service, sync)
     expect(canSave()).toBe(false)
+  })
+
+  it.each(CASES)(
+    'saves a change to %s without asking for agreement again',
+    async (service, stored) => {
+      await render(service, makeSync(stored))
+      expect(container.querySelector('[role="checkbox"]')).toBeNull()
+
+      await pickEnvironment('Development')
+      await act(async () => submitButton().click())
+      expect(
+        mockMutate.mock.calls.map(([{ variables }]) => [variables.syncId, variables.envId])
+      ).toEqual([['sync-1', 'env-1']])
+    }
+  )
+
+  // [service, what its first step needs besides credentials]
+  it.each([
+    ['aws_parameter_store', ''],
+    ['azure_key_vault', 'https://a.vault.azure.net'],
+    ['coolify', ''],
+    ['gcp_secret_manager', 'my-project'],
+    ['netlify', ''],
+  ])('asks what %s will change to be agreed to when creating it', async (service, needs) => {
+    await render(service)
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Pick credential')!
+        .click()
+    )
+    if (needs)
+      await act(async () => {
+        const input = container.querySelector<HTMLInputElement>('input[required]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          needs
+        )
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    await act(async () => submitButton().click())
+    expect(submitButton().textContent).toBe('Create')
+    expect(container.querySelector('[role="checkbox"]')!.getAttribute('aria-checked')).toBe('false')
   })
 
   it('is on for a different folder or credentials, and off once they are saved', async () => {
