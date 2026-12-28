@@ -109,13 +109,14 @@ const describe = (service: string, options: Record<string, any>): Destination =>
   }
 }
 
+/** Where a sync sends its secrets, in parts */
+export const syncDestination = (sync: EnvironmentSyncType) =>
+  describe(sync.serviceInfo?.id ?? '', JSON.parse(sync.options || '{}'))
+
 /** Where a sync sends its secrets, e.g. "acme/web (production)" */
 export const ServiceInfo = (props: { sync: EnvironmentSyncType; showMetadata?: boolean }) => {
   const { sync, showMetadata } = props
-  const { name, detail, marks, metadata } = describe(
-    sync.serviceInfo?.id ?? '',
-    JSON.parse(sync.options || '{}')
-  )
+  const { name, detail, marks, metadata } = syncDestination(sync)
 
   return (
     <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5">

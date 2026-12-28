@@ -4,18 +4,28 @@ import { EnvironmentSyncType } from '@/apollo/graphql'
 import { envColor } from '@/utils/environment'
 import clsx from 'clsx'
 import Link from 'next/link'
-import { useEffect, useRef } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FaArrowRight,
   FaChevronRight,
   FaCircle,
   FaExclamationTriangle,
   FaFolder,
+  FaTimes,
 } from 'react-icons/fa'
+import { Button } from '../common/Button'
 import { lastRun, syncFolderLabel, syncsDetail } from './EnvSyncsMenu'
 import { ManageSyncDialog, ManageSyncDialogHandle } from './ManageSyncDialog'
 import { ProviderIcon } from './ProviderIcon'
 import { ServiceInfo } from './ServiceInfo'
+import { SyncListToolbar } from './SyncListToolbar'
+import {
+  EMPTY_SYNC_FILTER,
+  parseSyncSearch,
+  searchableSync,
+  syncFilterCount,
+  syncMatches,
+} from './syncSearch'
 import { SyncStatusIndicator } from './SyncStatusIndicator'
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -138,7 +148,7 @@ const groupSyncs = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app'): SyncG
   return Array.from(groups.values()).sort((a, b) => a.order - b.order)
 }
 
-/** An app's syncs by the environment they send from, or an org's by app */
+/** An app's syncs by the environment they send from, or an org's by app, with search and filters */
 export const SyncList = ({
   syncs,
   groupBy = 'env',
@@ -154,9 +164,51 @@ export const SyncList = ({
 }) => {
   const dialogs = useRef(new Map<string, ManageSyncDialogHandle>())
 
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState(EMPTY_SYNC_FILTER)
+  const query = useDeferredValue(search)
+
+  const items = useMemo(
+    () => syncs.map((sync) => searchableSync(sync, { searchApps: groupBy === 'app' })),
+    [syncs, groupBy]
+  )
+  const shownSyncs = useMemo(() => {
+    const parsed = parseSyncSearch(query)
+    return items.filter((item) => syncMatches(item, parsed, filter)).map(({ sync }) => sync)
+  }, [items, query, filter])
+
+  const narrowed = search !== '' || syncFilterCount(filter) > 0
+  const clear = () => {
+    setSearch('')
+    setFilter(EMPTY_SYNC_FILTER)
+  }
+
   return (
     <div className="space-y-4">
-      {groupSyncs(syncs, groupBy).map((group) => {
+      {(syncs.length > 1 || narrowed) && (
+        <SyncListToolbar
+          items={items}
+          shown={shownSyncs.length}
+          search={search}
+          setSearch={setSearch}
+          filter={filter}
+          setFilter={setFilter}
+        />
+      )}
+      {narrowed && shownSyncs.length === 0 && (
+        <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-neutral-500/30 px-4 py-10 text-center">
+          <div>
+            <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              No matching syncs
+            </p>
+            <p className="text-xs text-neutral-500">Try another search, or fewer filters.</p>
+          </div>
+          <Button type="button" variant="secondary" icon={FaTimes} onClick={clear}>
+            Show all syncs
+          </Button>
+        </div>
+      )}
+      {groupSyncs(shownSyncs, groupBy).map((group) => {
         const detail = syncsDetail(group.syncs)
         return (
           <section
@@ -201,7 +253,8 @@ export const SyncList = ({
           </section>
         )
       })}
-      {/* Outside the groups, so a sync that moves to another environment keeps its dialog open */}
+      {/* Of every sync and outside the groups, so one that moves to another environment, or stops */}
+      {/* matching the filters, keeps its dialog open */}
       {syncs.map((sync) => (
         <ManageSyncDialog
           key={sync.id}

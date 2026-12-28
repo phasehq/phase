@@ -18,9 +18,9 @@ import { SyncStatusIndicator } from './SyncStatusIndicator'
 
 const Status = ApiEnvironmentSyncStatusChoices
 
-const isFailing = (sync: EnvironmentSyncType) =>
+export const isFailing = (sync: EnvironmentSyncType) =>
   sync.isActive && (sync.status === Status.Failed || sync.status === Status.TimedOut)
-const isRunning = (sync: EnvironmentSyncType) =>
+export const isRunning = (sync: EnvironmentSyncType) =>
   sync.isActive && (sync.status === Status.InProgress || sync.status === Status.Queued)
 
 export type SyncsHealth = 'failing' | 'running' | 'synced' | 'paused'
