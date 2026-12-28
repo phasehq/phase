@@ -12,11 +12,13 @@ describe('section pages', () => {
       '',
       'syncs',
       'dynamic-secrets',
+      'rotating-secrets',
     ])
     expect(getIntegrationPages(true).map((page) => page.link)).toEqual([
       '',
       'syncs',
       'dynamic-secrets',
+      'rotating-secrets',
       'log-streams',
     ])
   })

@@ -361,12 +361,17 @@ const LifetimeBar = ({
 
 interface ManageRotatingSecretDialogProps {
   rotatingSecret: RotatingSecretType
+  /** The queries behind what it was opened from, by name, to refetch after a change */
+  refetchQueries?: string[]
 }
+
+// By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
+const GRID_QUERIES = ['GetAppSecrets', 'GetRotatingSecrets']
 
 export const ManageRotatingSecretDialog = forwardRef<
   ManageRotatingSecretDialogRef,
   ManageRotatingSecretDialogProps
->(({ rotatingSecret: initialRotatingSecret }, ref) => {
+>(({ rotatingSecret: initialRotatingSecret, refetchQueries = GRID_QUERIES }, ref) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   const editRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
@@ -387,9 +392,6 @@ export const ManageRotatingSecretDialog = forwardRef<
   })
   const rotatingSecret: RotatingSecretType =
     (liveData?.rotatingSecrets?.[0] as RotatingSecretType | undefined) ?? initialRotatingSecret
-
-  // By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
-  const refetchQueries = ['GetAppSecrets', 'GetRotatingSecrets']
 
   const [rotateNow, { loading: rotating }] = useMutation(RotateRotatingSecretOP, { refetchQueries })
   const [pause, { loading: pausing }] = useMutation(PauseRotatingSecretOP, { refetchQueries })

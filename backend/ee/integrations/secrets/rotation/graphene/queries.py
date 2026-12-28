@@ -95,12 +95,18 @@ def resolve_rotating_secrets(
 
     if org_id:
         filters.update({"environment__app__organisation_id": org_id})
-        return [
-            rs
-            for rs in RotatingSecret.objects.filter(**filters)
-            if user_can_access_app(user.userId, rs.environment.app.id)
-            and user_can_access_environment(user.userId, rs.environment.id)
-        ]
+        rotating_secrets = RotatingSecret.objects.filter(**filters).select_related(
+            "environment__app", "authentication"
+        )
+        # Once per environment, not per secret: an org can hold many of them
+        accessible = {}
+        for rs in rotating_secrets:
+            env = rs.environment
+            if env.id not in accessible:
+                accessible[env.id] = user_can_access_app(
+                    user.userId, env.app_id
+                ) and user_can_access_environment(user.userId, env.id)
+        return [rs for rs in rotating_secrets if accessible[rs.environment_id]]
 
 
 def resolve_rotation_provider_import_template(
