@@ -16,6 +16,7 @@ import {
 } from '@/utils/integrationCredentials'
 import { AgentBadge } from '@/components/agents/AgentUI'
 import { agentPath } from '@/utils/agents/routes'
+import { CredentialUsage, credentialUsageSummary } from './CredentialUsage'
 import { ProviderIcon } from './ProviderIcon'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
 import { ProviderCredentialManagerDialog } from './ProviderCredentialManager'
@@ -354,6 +355,12 @@ export const IntegrationCredentialsTable = ({
                                     <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-neutral-500">
                                       <span>{credential.provider?.name || group.name}</span>
                                       <CredentialAgents credential={credential} team={team} />
+                                      {credential.usage && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{credentialUsageSummary(credential.usage)}</span>
+                                        </>
+                                      )}
                                     </p>
                                   </div>
                                   <p className="text-xs text-neutral-500">
@@ -374,6 +381,11 @@ export const IntegrationCredentialsTable = ({
                                       onDeleted={onChanged}
                                     />
                                   ) : null}
+                                  {team && credential.usage && (
+                                    <div className="col-span-full empty:hidden">
+                                      <CredentialUsage usage={credential.usage} team={team} />
+                                    </div>
+                                  )}
                                 </li>
                               )
                             })}

@@ -1,3 +1,4 @@
+import { CredentialUsageType } from '@/apollo/graphql'
 import { userHasPermission } from '@/utils/access/permissions'
 
 export type CredentialAgent = { id: string; name: string }
@@ -9,6 +10,8 @@ export type IntegrationCredentialSummary = {
   name: string
   purpose?: string | null
   agentUse?: CredentialAgentUse | null
+  /** What uses an Integration credential, once loaded */
+  usage?: CredentialUsageType | null
   revision?: string | null
   provider?: {
     id: string

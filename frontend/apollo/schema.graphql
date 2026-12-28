@@ -596,6 +596,7 @@ type ProviderCredentialsType {
   syncCount: Int
   agentConnectionCount: Int
   agentUse: CredentialAgentUseType
+  usage: CredentialUsageType
   sealedCredentials: [String!]
 }
 
@@ -623,6 +624,25 @@ type CredentialAgentUseType {
 type CredentialAgentType {
   id: ID!
   name: String!
+}
+
+type CredentialUsageType {
+  items: [CredentialUseType!]!
+  hiddenCount: Int!
+}
+
+type CredentialUseType {
+  id: ID!
+
+  """sync, dynamic_secret, rotating_secret or log_stream"""
+  kind: String!
+  name: String!
+  service: String!
+
+  """Where a sync sends to"""
+  options: JSONString
+  environment: EnvironmentType
+  path: String
 }
 
 """An enumeration."""
