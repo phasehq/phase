@@ -158,7 +158,7 @@ describe('sync forms', () => {
       secret: true,
     }
 
-    it('opens an existing sync on its own settings, and saves them without asking again', async () => {
+    it('opens an existing sync on its own settings, agreed to when it was set up', async () => {
       mockCheck.mockResolvedValue({ data: { netlifySites: teams } })
       await render(
         <CreateNetlifySync appId="app-1" closeModal={() => {}} sync={existingSync(stored)} />
@@ -166,11 +166,23 @@ describe('sync forms', () => {
       expect(field('Team')!.value).toBe('Acme')
       expect(field('Site')!.value).toBe('shop')
       expect(field('Branch')!.value).toBe('staging')
-
-      await type(field('Branch')!, 'release/*')
       expect(container.querySelector('[role="checkbox"]')).toBeNull()
-      await submit()
+    })
 
+    it('saves an edit that sends a sync elsewhere only once that is agreed to', async () => {
+      mockCheck.mockResolvedValue({ data: { netlifySites: teams } })
+      await render(
+        <CreateNetlifySync appId="app-1" closeModal={() => {}} sync={existingSync(stored)} />
+      )
+
+      // Another branch's values, which the sync will write over
+      await type(field('Branch')!, 'release/*')
+      await submit()
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('confirm'))
+      expect(mockUpdate).not.toHaveBeenCalled()
+
+      await act(async () => container.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+      await submit()
       expect(mockUpdate.mock.calls[0][0].variables).toMatchObject({
         syncId: 'sync-1',
         options: { siteId: 'site-2', context: 'branch', branch: 'release/*', secret: true },

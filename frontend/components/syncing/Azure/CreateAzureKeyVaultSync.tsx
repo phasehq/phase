@@ -23,6 +23,7 @@ import {
   SyncTextField,
 } from '../SyncFormParts'
 import {
+  consentNeeded,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -153,6 +154,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
     [syncMode, stored.sync_mode ?? 'individual'],
     [syncMode === 'blob' ? secretName : null, stored.secret_name],
   ]
+  const asksConsent = consentNeeded(sync, credential, settings)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -169,7 +171,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
       !AZ_KV_SECRET_NAME_REGEX.test(secretName)
     ) {
       toast.error('Secret name can only contain alphanumeric characters and hyphens')
-    } else if (!sync && !consentGiven) {
+    } else if (asksConsent && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save(
@@ -272,8 +274,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
             )}
           </SyncFormSection>
 
-          {/* Agreed to when the sync was set up */}
-          {!sync && (
+          {asksConsent && (
             <Alert variant="warning" size="sm">
               <label className="flex cursor-pointer items-start gap-2">
                 {/* As tall as a line of text, to center the box on the first */}

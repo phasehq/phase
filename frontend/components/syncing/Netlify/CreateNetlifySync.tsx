@@ -31,6 +31,7 @@ import {
   SyncTextField,
 } from '../SyncFormParts'
 import {
+  consentNeeded,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -141,6 +142,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     [context === 'branch' ? branch.trim() : null, stored.branch],
     [secretAllowed && secret, stored.secret ?? false],
   ]
+  const asksConsent = consentNeeded(sync, credential, settings)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -153,7 +155,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       toast.error('Choose a Netlify site')
     } else if (branchError) {
       toast.error(branchError)
-    } else if (!sync && !consentGiven) {
+    } else if (asksConsent && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save(
@@ -305,8 +307,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             </Field>
           </SyncFormSection>
 
-          {/* Agreed to when the sync was set up */}
-          {!sync && (
+          {asksConsent && (
             <Alert variant="warning" size="sm">
               <label className="flex cursor-pointer items-start gap-2">
                 {/* As tall as a line of text, to center the box on the first */}

@@ -50,6 +50,16 @@ export type SyncSettings = [inForm: unknown, stored: unknown][]
 export const settingsChanged = (settings: SyncSettings) =>
   settings.some(([inForm, stored]) => (inForm ?? null) !== (stored ?? null))
 
+/**
+ * Whether what a sync will change at its destination has to be agreed to: when it's set up, and
+ * again when an edit sends it somewhere else or changes how it writes there
+ */
+export const consentNeeded = (
+  sync: EnvironmentSyncType | undefined,
+  credential: ProviderCredentialsType | null,
+  settings: SyncSettings
+) => sync === undefined || credential?.id !== sync.authentication?.id || settingsChanged(settings)
+
 /** Whether saving would leave the sync as it is: its source, its credentials and its settings */
 export const isUnchanged = (
   sync: EnvironmentSyncType | undefined,

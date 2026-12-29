@@ -36,6 +36,7 @@ import {
   SyncTextField,
 } from '../SyncFormParts'
 import {
+  consentNeeded,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -156,6 +157,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
     [configAsString, stored.config_as_string ?? false],
     [kmsKeyId.trim(), stored.kms_key_id ?? ''],
   ]
+  const asksConsent = consentNeeded(sync, credential, settings)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -168,7 +170,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
       toast.error(pathError)
     } else if (kmsError) {
       toast.error(kmsError)
-    } else if (!sync && !consentGiven) {
+    } else if (asksConsent && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
       await save(
@@ -301,8 +303,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
             />
           </SyncFormSection>
 
-          {/* Agreed to when the sync was set up */}
-          {!sync && (
+          {asksConsent && (
             <Alert variant="warning" size="sm">
               <label className="flex cursor-pointer items-start gap-2">
                 {/* As tall as a line of text, to center the box on the first */}

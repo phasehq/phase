@@ -23,6 +23,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  consentNeeded,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -53,7 +54,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
   const [applications, setApplications] = useState<CoolifyApplicationType[]>([])
   const [application, setApplication] = useState<CoolifyApplicationType | null>(null)
   const [syncPreview, setSyncPreview] = useState<boolean>(stored.sync_preview ?? false)
-  // Unticked when editing too: changes to a sync are confirmed again
+  // Unticked when editing too: an edit that sends the sync elsewhere is agreed to again
   const [consentGiven, setConsentGiven] = useState(false)
 
   const checkCredentials = async () => {
@@ -88,6 +89,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     [application?.id, stored.application_uuid],
     [syncPreview, stored.sync_preview ?? false],
   ]
+  const asksConsent = consentNeeded(sync, credential, settings)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -98,7 +100,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
       toast.error('Please select an environment to sync')
     } else if (!application) {
       toast.error('Please select a Coolify application')
-    } else if (!sync && !consentGiven) {
+    } else if (asksConsent && !consentGiven) {
       toast.error('Please confirm that you understand what this sync does')
     } else {
       await save(
@@ -175,8 +177,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             </p>
           </SyncFormSection>
 
-          {/* Agreed to when the sync was set up */}
-          {!sync && (
+          {asksConsent && (
             <Alert variant="warning" size="sm">
               <label className="flex cursor-pointer items-start gap-2">
                 <span className="mt-1 shrink-0">

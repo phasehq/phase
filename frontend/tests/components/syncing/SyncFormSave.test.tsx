@@ -375,6 +375,38 @@ describe('Save on an existing sync', () => {
     }
   )
 
+  it.each(
+    CASES.filter(([service]) =>
+      [
+        'aws_parameter_store',
+        'azure_key_vault',
+        'coolify',
+        'gcp_secret_manager',
+        'netlify',
+      ].includes(service)
+    ).flatMap(([service, stored, changes]) =>
+      Object.entries(changes).map(([option, value]) => [service, option, stored, value] as const)
+    )
+  )(
+    'asks again before saving an edit of %s that changes its %s',
+    async (service, option, stored, value) => {
+      await render(service, makeSync(stored))
+      expect(container.querySelector('[role="checkbox"]')).toBeNull()
+
+      // The form keeps its fields, so a different stored value stands in for editing one
+      await render(service, makeSync({ ...stored, [option]: value }))
+      expect(container.querySelector('[role="checkbox"]')!.getAttribute('aria-checked')).toBe(
+        'false'
+      )
+      await act(async () => submitButton().click())
+      expect(mockMutate).not.toHaveBeenCalled()
+
+      await act(async () => container.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+      await act(async () => submitButton().click())
+      expect(mockMutate.mock.calls.map(([{ variables }]) => variables.syncId)).toEqual(['sync-1'])
+    }
+  )
+
   it("doesn't take production for a Vercel environment the project no longer lists", async () => {
     await render(
       'vercel',
