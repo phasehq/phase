@@ -1,4 +1,5 @@
 import TestVaultAuth from '@/graphql/queries/syncing/vault/testAuth.gql'
+import { vaultSecretsPath } from '@/utils/syncing/vault'
 import CreateNewVaultSync from '@/graphql/mutations/syncing/vault/createVaultSync.gql'
 import { useLazyQuery } from '@apollo/client'
 import { FormEvent, useContext, useEffect, useState } from 'react'
@@ -149,7 +150,7 @@ export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
             <p className="text-xs text-neutral-500">
               Secrets will be synced to{' '}
               <span className="break-all font-mono text-zinc-900 dark:text-zinc-100">
-                {engine}data/{vaultPath}
+                {vaultSecretsPath(engine, vaultPath)}
               </span>
             </p>
           </SyncFormSection>

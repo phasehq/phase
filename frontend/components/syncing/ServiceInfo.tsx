@@ -1,4 +1,5 @@
 import { EnvironmentSyncType } from '@/apollo/graphql'
+import { vaultSecretsPath } from '@/utils/syncing/vault'
 import { ReactNode } from 'react'
 import { FaEyeSlash, FaLock } from 'react-icons/fa'
 import { GITLAB_ALL_ENVIRONMENTS_SCOPE } from '@/utils/syncing/gitlab'
@@ -35,7 +36,7 @@ const describe = (service: string, options: Record<string, any>): Destination =>
           }
         : { name: `${options.owner}/${options.repo_name}`, detail: options.environment_name }
     case 'hashicorp_vault':
-      return { name: `${options.engine}data/${options.path}` }
+      return { name: vaultSecretsPath(String(options.engine ?? ''), String(options.path ?? '')) }
     case 'hashicorp_nomad':
       return { name: `${options.path}@${options.namespace || 'default'}` }
     case 'gitlab_ci':
