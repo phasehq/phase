@@ -192,7 +192,11 @@ export const SyncCombobox = <T,>(props: {
       </Label>
       <Combobox
         value={value}
-        onChange={onChange}
+        // Picking the selected item again changes nothing, so what was chosen under it is kept
+        onChange={(item: T | null) => {
+          if (item && value && itemKey(item) === itemKey(value)) return
+          onChange(item)
+        }}
         // Items are fetched again on each visit, so compare them by key rather than identity
         by={(a: T | null, b: T | null) => (a && b ? itemKey(a) === itemKey(b) : a === b)}
         onClose={() => setQuery('')}

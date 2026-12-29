@@ -283,6 +283,42 @@ describe('sync form parts', () => {
       )
       expect(selected.map((option) => option.textContent)).toEqual(['docs'])
     })
+
+    it('reports another choice, but not the same one picked again', async () => {
+      const onChange = jest.fn()
+      await act(async () =>
+        root.render(
+          <SyncCombobox<Project>
+            label="Project"
+            items={projects}
+            value={{ id: 'prj_2', name: 'docs' }}
+            onChange={onChange}
+            itemKey={(project) => project.id}
+            itemLabel={(project) => project.name}
+          />
+        )
+      )
+      const pick = async (name: string) => {
+        await act(async () => {
+          ;(container.querySelector('button') as HTMLButtonElement).click()
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        })
+        const option = Array.from(document.querySelectorAll('[role="option"]')).find(
+          (element) => element.textContent === name
+        ) as HTMLElement
+        await act(async () => {
+          option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+          option.click()
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        })
+      }
+
+      await pick('docs')
+      expect(onChange).not.toHaveBeenCalled()
+
+      await pick('web')
+      expect(onChange).toHaveBeenCalledWith(projects[0])
+    })
   })
 
   describe('SyncTextField', () => {
