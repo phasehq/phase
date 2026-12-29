@@ -49,6 +49,7 @@ import {
   SyncCombobox,
   SyncDestinationBar,
   SyncFormFooter,
+  SyncPills,
   SyncSourceFields,
   SyncTextField,
 } from '@/components/syncing/SyncFormParts'
@@ -72,6 +73,12 @@ globals.ResizeObserver ??= class {
 const elementPrototype = Element.prototype as unknown as Record<string, unknown>
 elementPrototype.getAnimations ??= () => []
 elementPrototype.scrollIntoView ??= () => {}
+if (!('role' in Element.prototype))
+  Object.defineProperty(Element.prototype, 'role', {
+    get(this: Element) {
+      return this.getAttribute('role')
+    },
+  })
 
 const sync = {
   id: 'sync-1',
@@ -339,6 +346,34 @@ describe('sync form parts', () => {
       expect(onChange).toHaveBeenCalledTimes(1)
       expect(onSubmit).not.toHaveBeenCalled()
     })
+  })
+
+  it('keeps the pill chosen when the label is clicked', async () => {
+    const onChange = jest.fn()
+    await act(async () =>
+      root.render(
+        <SyncPills
+          label="Secret type"
+          value="encrypted"
+          onChange={onChange}
+          options={[
+            { value: 'plain', label: 'Plain text' },
+            { value: 'encrypted', label: 'Encrypted' },
+          ]}
+        />
+      )
+    )
+    const label = container.querySelector<HTMLElement>('[id^="headlessui-label"]')!
+    expect(label.textContent).toBe('Secret type')
+    await act(async () => label.click())
+    expect(onChange).not.toHaveBeenCalled()
+
+    const group = container.querySelector('[role="radiogroup"]')!
+    expect(group.getAttribute('aria-labelledby')).toBe(label.id)
+    const pills = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'))
+    expect(new Set(pills.map(({ id }) => id)).size).toBe(2)
+    await act(async () => pills[0].click())
+    expect(onChange).toHaveBeenCalledWith('plain')
   })
 
   describe('SyncFormFooter', () => {

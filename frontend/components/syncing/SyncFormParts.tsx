@@ -70,12 +70,13 @@ export const SyncPills = <T extends string | boolean>(props: {
   const { label, value, onChange, options, required } = props
 
   return (
-    <Field className="space-y-1.5">
+    // Not in a Field, which ties the label to the first pill: clicking it would choose that one
+    <RadioGroup value={value ?? undefined} onChange={onChange} className="space-y-1.5">
       <Label className={SYNC_LABEL}>
         {label}
         {required && <Required />}
       </Label>
-      <RadioGroup value={value ?? undefined} onChange={onChange} className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5">
         {options.map((option) => (
           <Radio
             key={String(option.value)}
@@ -91,8 +92,8 @@ export const SyncPills = <T extends string | boolean>(props: {
             {option.label}
           </Radio>
         ))}
-      </RadioGroup>
-    </Field>
+      </div>
+    </RadioGroup>
   )
 }
 
