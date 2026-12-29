@@ -11,6 +11,10 @@ jest.mock('@/graphql/queries/syncing/getSyncPathStats.gql', () => 'GetSyncPathSt
 jest.mock('@/graphql/queries/syncing/getSavedCredential.gql', () => 'GetSavedCredential')
 jest.mock('@/graphql/queries/syncing/aws/getParameterStoreAccess.gql', () => 'GetAccess')
 jest.mock('@/graphql/queries/syncing/netlify/getSites.gql', () => 'GetNetlifySites')
+jest.mock('@/graphql/queries/syncing/github/getRepos.gql', () => 'GetGithubRepos')
+jest.mock('@/graphql/queries/syncing/github/getOrgs.gql', () => 'GetGithubOrgs')
+jest.mock('@/graphql/queries/syncing/github/getEnvironments.gql', () => 'GetGithubEnvironments')
+jest.mock('@/graphql/mutations/syncing/github/CreateGhActionsSync.gql', () => 'CreateSync')
 jest.mock('@/graphql/mutations/syncing/updateSync.gql', () => 'UpdateSyncSettings')
 jest.mock('@/graphql/mutations/syncing/aws/createAwsParameterStoreSync.gql', () => 'CreateSync')
 jest.mock('@/graphql/mutations/syncing/netlify/createNetlifySync.gql', () => 'CreateSync')
@@ -55,6 +59,7 @@ jest.mock('@/components/syncing/GCP/GCPScriptTabs', () => ({ GCPScriptBlock: () 
 import { toast } from 'react-toastify'
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { CreateAWSParameterStoreSync } from '@/components/syncing/AWS/CreateAWSParameterStoreSync'
+import { CreateGhActionsSync } from '@/components/syncing/GitHub/CreateGhActionsSync'
 import { CreateNetlifySync } from '@/components/syncing/Netlify/CreateNetlifySync'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -219,6 +224,57 @@ describe('sync forms', () => {
 
       expect(field('Team')).toBeNull()
       expect(field('Site')!.value).toBe('')
+    })
+  })
+
+  describe('GitHub Actions', () => {
+    const stored = { owner: 'acme', repo_name: 'web', environment_name: 'production' }
+    const sync = existingSync(stored)
+
+    // What GitHub answers when asked for the repo's environments
+    const answerEnvironments = (answer: object) =>
+      mockCheck.mockImplementation(async ({ variables }: { variables: { repoName?: string } }) =>
+        variables.repoName
+          ? answer
+          : {
+              data: {
+                githubRepos: [{ name: 'web', owner: 'acme', type: 'private' }],
+                githubOrgs: [],
+              },
+            }
+      )
+    // The form keeps its fields, so another stored folder stands in for editing it
+    const editFolder = () =>
+      render(
+        <CreateGhActionsSync
+          appId="app-1"
+          closeModal={() => {}}
+          sync={{ ...sync, path: '/backend' }}
+        />
+      )
+
+    it("keeps a sync's environment when GitHub's list of them can't be read", async () => {
+      answerEnvironments({ error: { message: 'API rate limit exceeded' } })
+      await render(<CreateGhActionsSync appId="app-1" closeModal={() => {}} sync={sync} />)
+      expect(container.textContent).not.toContain('has no environment named')
+
+      await editFolder()
+      await submit()
+      // Its settings, the environment among them, stay as stored
+      expect(mockUpdate.mock.calls[0][0].variables).toMatchObject({
+        syncId: 'sync-1',
+        options: undefined,
+      })
+    })
+
+    it('asks for another environment once the repo no longer lists it', async () => {
+      answerEnvironments({ data: { githubEnvironments: ['staging'] } })
+      await render(<CreateGhActionsSync appId="app-1" closeModal={() => {}} sync={sync} />)
+      expect(container.textContent).toContain('This repo has no environment named production now')
+
+      await editFolder()
+      await submit()
+      expect(mockUpdate).not.toHaveBeenCalled()
     })
   })
 })

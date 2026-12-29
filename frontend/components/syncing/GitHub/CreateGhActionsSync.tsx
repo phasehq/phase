@@ -106,19 +106,22 @@ export const CreateGhActionsSync = ({ appId, closeModal, sync }: SyncFormProps) 
       ? selectedEnvironment ?? missingEnvironment
       : stored.environment_name
     let environment: string | null = null
+    let missing = false
     if (repo && environmentName) {
       const { data } = await getGhEnvironments({
         variables: { credentialId: credential.id, owner: repo.owner, repoName: repo.name },
       })
-      environment =
-        data?.githubEnvironments?.find((env: string | null) => env === environmentName) ?? null
+      const listed: (string | null)[] | undefined = data?.githubEnvironments
+      // Kept when the list couldn't be read, which doesn't show that it's gone
+      environment = listed ? listed.find((env) => env === environmentName) ?? null : environmentName
+      missing = !environment
     }
 
     setRepos(fetchedRepos)
     setOrgs(fetchedOrgs)
     setSelectedRepo(repo)
     setSelectedEnvironment(environment)
-    setMissingEnvironment(repo && environmentName && !environment ? environmentName : null)
+    setMissingEnvironment(missing && environmentName ? environmentName : null)
     setSelectedOrg(org)
     setCredentialsValid(true)
   }
