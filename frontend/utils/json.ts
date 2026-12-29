@@ -22,6 +22,37 @@ const endOfBracket = (text: string, start: number) => {
   return -1
 }
 
+const NUMBER = /\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+
+/** Whether JSON holds a whole number too large to be read back digit for digit */
+export const hasUnsafeInteger = (json: string) => {
+  let inString = false
+  for (let i = 0; i < json.length; i++) {
+    const char = json[i]
+    if (inString) {
+      if (char === '\\') i++
+      else if (char === '"') inString = false
+    } else if (char === '"') inString = true
+    else if (char >= '0' && char <= '9') {
+      NUMBER.lastIndex = i
+      const number = NUMBER.exec(json)?.[0] ?? char
+      if (/^\d+$/.test(number) && !Number.isSafeInteger(Number(number))) return true
+      i += number.length - 1
+    }
+  }
+  return false
+}
+
+/** Whether text ends within a bracket it opened, as a Python dict around JSON does */
+const endsInsideBracket = (text: string) => {
+  let depth = 0
+  for (const char of text) {
+    if (char === '{' || char === '[') depth++
+    else if ((char === '}' || char === ']') && depth > 0) depth--
+  }
+  return depth > 0
+}
+
 /** Splits text such as `Error: {"code": 1}` into its words and the JSON within, in order */
 export const splitJson = (text: string): TextOrJson[] => {
   const parts: TextOrJson[] = []
@@ -41,8 +72,11 @@ export const splitJson = (text: string): TextOrJson[] => {
     // Cut short, so what's nested in it isn't worth picking out
     if (end === -1) break
     searchFrom = end
+    const source = text.slice(start, end)
     try {
-      const json = JSON.parse(text.slice(start, end))
+      const json = JSON.parse(source)
+      // Left as written where taking it out would split what it's part of, or change its digits
+      if (endsInsideBracket(text.slice(shownTo, start)) || hasUnsafeInteger(source)) continue
       addText(shownTo, start)
       parts.push({ json })
       shownTo = end

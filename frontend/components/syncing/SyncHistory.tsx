@@ -1,6 +1,6 @@
 import { ApiEnvironmentSyncEventStatusChoices, EnvironmentSyncEventType } from '@/apollo/graphql'
 import { JsonBlock } from '@/components/common/JsonBlock'
-import { splitJson, TextOrJson } from '@/utils/json'
+import { hasUnsafeInteger, splitJson, TextOrJson } from '@/utils/json'
 import { relativeTimeFromDates } from '@/utils/time'
 import { SyncStatusIndicator } from './SyncStatusIndicator'
 import { Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/react'
@@ -17,7 +17,8 @@ const logParts = (meta: string): TextOrJson[] => {
   }
   if (!parsed) return [{ text: 'No logs available' }]
   const log = parsed.message || parsed.error || parsed
-  return typeof log === 'object' ? [{ json: log }] : splitJson(String(log))
+  if (typeof log !== 'object') return splitJson(String(log))
+  return hasUnsafeInteger(meta) ? [{ text: meta }] : [{ json: log }]
 }
 
 const RunLog = ({ meta }: { meta: string }) => (
