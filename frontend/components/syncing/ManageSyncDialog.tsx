@@ -49,7 +49,11 @@ const SyncStatusBar = ({ sync }: { sync: EnvironmentSyncType }) => {
   const userCanUpdateSyncs = hasPermission('Integrations', 'update', true)
   const userCanTriggerSyncs = hasPermission('Integrations', 'create', true) || userCanUpdateSyncs
 
-  const refetchQueries = [{ query: GetAppSyncStatus, variables: { appId } }]
+  // Busy until the sync has been read again, so a second click can't act on what it was
+  const refetch = {
+    refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
+    awaitRefetchQueries: true,
+  }
   const [triggerSync, { loading: triggering }] = useMutation(TriggerEnvSync)
   const [toggleSyncActive, { loading: toggling }] = useMutation(ToggleSync)
 
@@ -59,7 +63,7 @@ const SyncStatusBar = ({ sync }: { sync: EnvironmentSyncType }) => {
     sync.status === ApiEnvironmentSyncStatusChoices.Queued
 
   const handleToggle = async () => {
-    await toggleSyncActive({ variables: { syncId: sync.id }, refetchQueries })
+    await toggleSyncActive({ variables: { syncId: sync.id }, ...refetch })
     toast.success(sync.isActive ? 'Paused syncing' : 'Resumed syncing', { autoClose: 2000 })
   }
 
@@ -111,7 +115,7 @@ const SyncStatusBar = ({ sync }: { sync: EnvironmentSyncType }) => {
           <Button
             variant="primary"
             icon={FaSync}
-            onClick={() => triggerSync({ variables: { syncId: sync.id }, refetchQueries })}
+            onClick={() => triggerSync({ variables: { syncId: sync.id }, ...refetch })}
             isLoading={isSyncing}
           >
             {isSyncing ? 'Syncing' : 'Sync now'}

@@ -4,6 +4,7 @@ import { createRoot, Root } from 'react-dom/client'
 import { ApiEnvironmentSyncStatusChoices as Status, EnvironmentSyncType } from '@/apollo/graphql'
 
 let mockTriggering = false
+const mockMutate = jest.fn()
 
 // react-syntax-highlighter ships ESM that Jest does not transform.
 jest.mock('@/components/common/JsonBlock', () => ({ JsonBlock: () => null }))
@@ -19,7 +20,7 @@ jest.mock('@/hooks/useAppPermissions', () => ({
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useMutation: (document: string) => [
-    jest.fn(),
+    (options: object) => mockMutate(document, options),
     { loading: document === 'TriggerSync' && mockTriggering },
   ],
 }))
@@ -52,6 +53,37 @@ describe('ManageSyncDialog', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+  })
+
+  it.each([
+    ['Pause', 'ToggleSync'],
+    ['Sync now', 'TriggerSync'],
+  ])('stays busy after %s until the sync has been read again', async (label, mutation) => {
+    mockTriggering = false
+    mockMutate.mockReset()
+    const sync = {
+      id: 'sync-1',
+      isActive: true,
+      status: Status.Completed,
+      path: '/',
+      options: '{}',
+      createdAt: '2026-05-01T00:00:00Z',
+      serviceInfo: { id: 'vercel', name: 'Vercel' },
+      environment: { id: 'prod', name: 'Production', app: { id: 'app-1', name: 'web' } },
+      history: [],
+    } as unknown as EnvironmentSyncType
+    await act(async () => root.render(<ManageSyncDialog sync={sync} openAt="history" />))
+
+    const button = Array.from(document.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent?.trim() === label
+    )!
+    await act(async () => button.click())
+
+    expect(mockMutate).toHaveBeenCalledWith(mutation, {
+      variables: { syncId: 'sync-1' },
+      refetchQueries: [{ query: 'GetAppSyncStatus', variables: { appId: 'app-1' } }],
+      awaitRefetchQueries: true,
+    })
   })
 
   it.each([
