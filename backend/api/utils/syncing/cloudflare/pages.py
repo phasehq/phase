@@ -12,18 +12,32 @@ class CloudFlarePagesType(ObjectType):
     environments = graphene.List(graphene.String)
 
 
-# Function to list all Cloudflare pages. This is a straightforward API call
-# that prints out details of all pages/projects within the Cloudflare account.
+# Cloudflare lists projects a page at a time
+LIST_MAX_PAGES = 100
+
+
 def list_cloudflare_pages(ACCOUNT_ID, ACCESS_TOKEN):
     """List all Cloudflare pages."""
     url = f"{CLOUDFLARE_API_BASE_URL}/accounts/{ACCOUNT_ID}/pages/projects"
-    response = requests.get(url, headers=get_cloudflare_headers(ACCESS_TOKEN))
-    if response.status_code == 200:
-        projects = response.json().get("result", [])
 
-        cf_projects = []
+    cf_projects = []
+    seen = set()
+    for page in range(1, LIST_MAX_PAGES + 1):
+        response = requests.get(
+            url, headers=get_cloudflare_headers(ACCESS_TOKEN), params={"page": page}
+        )
+        if response.status_code == 401 or response.status_code == 403:
+            raise Exception("Error listing Cloudflare Pages: Incorrect credentials")
+        if response.status_code != 200:
+            raise Exception(
+                "Error listing Cloudflare Pages. Please verify that your credentials are correct."
+            )
 
-        for project in projects:
+        body = response.json()
+        projects = body.get("result") or []
+        new_projects = [project for project in projects if project["id"] not in seen]
+        for project in new_projects:
+            seen.add(project["id"])
             cf_projects.append(
                 {
                     "name": project["name"],
@@ -33,15 +47,17 @@ def list_cloudflare_pages(ACCOUNT_ID, ACCESS_TOKEN):
                     ),
                 }
             )
-        return cf_projects
 
-    elif response.status_code == 401 or response.status_code == 403:
-        raise Exception("Error listing Cloudflare Pages: Incorrect credentials")
+        # The last page is short or empty. Nothing new means the page asked for was ignored
+        result_info = body.get("result_info") or {}
+        if (
+            not new_projects
+            or len(projects) < (result_info.get("per_page") or 0)
+            or page >= (result_info.get("total_pages") or LIST_MAX_PAGES)
+        ):
+            break
 
-    else:
-        raise Exception(
-            "Error listing Cloudflare Pages. Please verify that your credentials are correct."
-        )
+    return cf_projects
 
 
 # TODO replace this with a generic util using the logic in the credential resolver for EnvironmentSyncType
