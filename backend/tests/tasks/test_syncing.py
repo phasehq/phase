@@ -300,16 +300,38 @@ def test_gitlab_sync_that_only_stored_the_path_stores_the_id(
     env_sync = _gitlab_sync()
     del env_sync.options["resource_id"]
 
+    queued_with = dict(env_sync.options)
+
     perform_gitlab_sync(env_sync)
 
     mock_resolve.assert_called_once_with("cred-1", "phase/backend", False)
     assert env_sync.options["resource_id"] == "42"
     model = mock_get_model.return_value
-    model.objects.filter.assert_called_once_with(id=env_sync.id)
+    model.objects.filter.assert_called_once_with(id=env_sync.id, options=queued_with)
     model.objects.filter.return_value.update.assert_called_once_with(
         options=env_sync.options
     )
     assert mock_handle.call_args.args[3] == "42"
+
+
+@patch("api.tasks.syncing.environment_is_locked", return_value=False)
+@patch("api.tasks.syncing.organisation_is_locked", return_value=False)
+@patch("api.tasks.syncing.apps.get_model")
+@patch("api.tasks.syncing.resolve_gitlab_resource_id", return_value="42")
+@patch("api.tasks.syncing.handle_sync_event")
+def test_gitlab_sync_doesnt_store_the_id_over_options_edited_since_it_was_queued(
+    mock_handle, mock_resolve, mock_get_model, mock_is_locked, mock_env_is_locked
+):
+    """The job holds the options it was queued with: writing them back would undo the edit."""
+    env_sync = _gitlab_sync()
+    del env_sync.options["resource_id"]
+    queued_with = dict(env_sync.options)
+    # No row still has those options
+    mock_get_model.return_value.objects.filter.return_value.update.return_value = 0
+
+    perform_gitlab_sync(env_sync)
+
+    assert env_sync.options == queued_with
 
 
 @pytest.mark.parametrize("failure", [None, Exception("GitLab is down")])
@@ -365,11 +387,20 @@ def test_gitlab_sync_with_id_does_not_look_it_up(mock_handle, mock_resolve):
 # --- handle_sync_event: the job writes back only what it owns ---
 
 
-def _run_job(sync_function, locked=False, env_sync=None, path_now="/", steps=None):
+def _run_job(
+    sync_function,
+    locked=False,
+    env_sync=None,
+    path_now="/",
+    steps=None,
+    row_now=None,
+    models=None,
+):
     """handle_sync_event on a sync as a worker holds it: the copy pickled when the job was queued.
 
-    `path_now` is the path its row has by the time the job runs. `steps`, if given, collects what
-    the job does around its read of the secrets, in order.
+    `path_now` is the path its row has by the time the job runs, and `row_now` what else of it
+    was edited since the job was queued. `steps`, if given, collects what the job does around
+    its read of the secrets, in order, and `models` the model it writes with.
     """
     from api.tasks.syncing import handle_sync_event
 
@@ -387,9 +418,16 @@ def _run_job(sync_function, locked=False, env_sync=None, path_now="/", steps=Non
         objects.filter.return_value.order_by.return_value.first.return_value = MagicMock()
         transaction.atomic.return_value.__enter__.side_effect = lambda: steps.append("begin")
         transaction.atomic.return_value.__exit__.side_effect = lambda *exc: steps.append("commit")
-        row = objects.select_for_update.return_value.values_list.return_value
-        row.get.side_effect = lambda **kwargs: steps.append(("lock", kwargs)) or path_now
+        row = objects.select_for_update.return_value.values.return_value
+        row.get.side_effect = lambda **kwargs: steps.append(("lock", kwargs)) or {
+            "path": path_now,
+            "environment_id": env_sync.environment_id,
+            "options": env_sync.options,
+            **(row_now or {}),
+        }
         handle_sync_event(env_sync, sync_function)
+        if models is not None:
+            models.append(mock_get_model.return_value)
     return [call.kwargs for call in env_sync.save.call_args_list]
 
 
@@ -486,6 +524,50 @@ def test_sync_job_reads_path_and_secrets_as_one_then_lets_go_before_pushing():
     ]
 
 
+@pytest.mark.parametrize(
+    "row_now",
+    [{"environment_id": "env-production"}, {"options": {"project": "another"}}],
+    ids=["environment", "options"],
+)
+def test_sync_job_queued_before_its_sync_was_edited_sends_nothing(row_now):
+    """It would send the folder the sync has now from the environment it had, or to the
+    destination it had. Saving the edit queued a run of the sync as it is."""
+    queued = MagicMock(id="sync-1", environment_id="env-staging", options={"project": "web"})
+    steps, models = [], []
+    sync_function = MagicMock()
+
+    saves = _run_job(
+        sync_function, env_sync=queued, steps=steps, row_now=row_now, models=models
+    )
+
+    sync_function.assert_not_called()
+    assert not [step for step in steps if step[0] == "read"]
+    # In progress, then left to the newer run
+    assert saves == [{"update_fields": ["status", "updated_at"]}]
+    model = models[0]
+    model.objects.filter.assert_any_call(id="sync-1", status=model.IN_PROGRESS)
+    model.objects.filter.return_value.update.assert_called_once_with(status=model.CANCELLED)
+
+
+def test_a_sync_is_queued_as_it_is_now_not_as_its_caller_loaded_it():
+    """A caller can hold a sync for a while before queueing it, and an edit in between would
+    be undone by a run of the sync as it was."""
+    from api.services import ServiceConfig
+    from api.tasks.syncing import trigger_sync_tasks
+
+    loaded = MagicMock(id="sync-1", service=ServiceConfig.SUPABASE_EDGE_FUNCTIONS["id"])
+    with patch("api.tasks.syncing.apps.get_model") as mock_get_model, patch(
+        "api.tasks.syncing.organisation_is_locked", return_value=False
+    ), patch("api.tasks.syncing.environment_is_locked", return_value=False), patch(
+        "api.tasks.syncing.cancel_sync_tasks"
+    ), patch(
+        "api.tasks.syncing.perform_supabase_sync"
+    ) as job:
+        current = mock_get_model.return_value.objects.filter.return_value.first.return_value
+        trigger_sync_tasks(loaded)
+
+    mock_get_model.return_value.objects.filter.assert_called_with(id="sync-1")
+    job.delay.assert_called_once_with(current)
 
 
 @pytest.mark.parametrize(

@@ -524,7 +524,7 @@ class TestSyncsPauseWhileLocked:
         with patch.object(
             syncing.apps, "get_model", side_effect=lambda app, name: models[name]
         ), patch.object(syncing, "organisation_is_locked", return_value=False):
-            yield SimpleNamespace(module=syncing, event=event)
+            yield SimpleNamespace(module=syncing, event=event, sync_model=sync_model)
 
     def test_locked_environment_skips_the_sync_job(self, syncing):
         env_sync, sync_function = MagicMock(environment_id="env-1"), MagicMock()
@@ -558,11 +558,20 @@ class TestSyncsPauseWhileLocked:
             cancel.assert_not_called()
             sync_job.delay.assert_not_called()
         else:
-            sync_job.delay.assert_called_once_with(env_sync)
+            # As its row is now, not as the caller holds it
+            row = syncing.sync_model.objects.filter.return_value.first.return_value
+            sync_job.delay.assert_called_once_with(row)
 
     def test_unlocked_environment_runs_the_sync_job(self, syncing):
         env_sync, sync_function = MagicMock(), MagicMock(return_value=(True, {}))
-        # The job reads the sync's path under a row lock, in a transaction
+        # The job reads the sync's path under a row lock, in a transaction, and
+        # runs when the rest of the row is as it was queued
+        rows = syncing.sync_model.objects.select_for_update.return_value.values
+        rows.return_value.get.return_value = {
+            "path": "/",
+            "environment_id": env_sync.environment_id,
+            "options": env_sync.options,
+        }
         with patch.object(
             syncing.module, "environment_is_locked", return_value=False
         ), patch.object(

@@ -120,7 +120,9 @@ def trigger_sync_tasks(env_sync):
     env_sync.save(update_fields=_STATUS_FIELDS)
 
     try:
-        job = sync_func.delay(env_sync)
+        # As it is now: the caller may have loaded it before it was edited
+        current = EnvironmentSync.objects.filter(id=env_sync.id).first()
+        job = sync_func.delay(current or env_sync)
         job_id = job.get_id()
         EnvironmentSyncEvent.objects.create(id=job_id, env_sync=env_sync)
     except Exception as e:
@@ -154,6 +156,21 @@ def _pause_if_locked(env_sync, sync_event=None):
         sync_event.completed_at = timezone.now()
         sync_event.save()
     return True
+
+
+def _cancel_outdated_run(env_sync, sync_event):
+    """Ends a run of a sync that was edited after the run was queued. Saving the
+    edit queued a run of the sync as it is now, unless it's paused."""
+    EnvironmentSync = apps.get_model("api", "EnvironmentSync")
+    if sync_event:
+        sync_event.status = EnvironmentSync.CANCELLED
+        sync_event.meta = {"message": "Cancelled: the sync's settings were changed"}
+        sync_event.completed_at = timezone.now()
+        sync_event.save()
+    # Not over the newer run's status
+    EnvironmentSync.objects.filter(
+        id=env_sync.id, status=EnvironmentSync.IN_PROGRESS
+    ).update(status=EnvironmentSync.CANCELLED)
 
 
 # try and cancel running or queued jobs for this sync
@@ -202,20 +219,31 @@ def handle_sync_event(environment_sync, sync_function, *args, include_type=False
         sync_event.status = EnvironmentSync.IN_PROGRESS
         sync_event.save()
 
+    edited = False
     try:
         # The job holds the sync as it was queued. Its folder may have been renamed
         # or moved since, and the old path would read as empty, which most providers
         # take as "delete everything". Locking the row holds such a change off, so
         # the path and the secrets under it are read as one.
         with transaction.atomic():
-            path = (
+            row = (
                 EnvironmentSync.objects.select_for_update()
-                .values_list("path", flat=True)
+                .values("path", "environment_id", "options")
                 .get(id=environment_sync.id)
             )
-            secrets = get_environment_secrets(
-                environment_sync.environment, path, include_type=include_type
+            # Sending the new folder from the old environment, or to the old destination
+            edited = (
+                row["environment_id"] != environment_sync.environment_id
+                or row["options"] != environment_sync.options
             )
+            if not edited:
+                secrets = get_environment_secrets(
+                    environment_sync.environment, row["path"], include_type=include_type
+                )
+
+        if edited:
+            _cancel_outdated_run(environment_sync, sync_event)
+            return
 
         if environment_sync.authentication is None:
             sync_data = (
@@ -264,10 +292,11 @@ def handle_sync_event(environment_sync, sync_function, *args, include_type=False
         environment_sync.status = EnvironmentSync.FAILED
 
     finally:
-        environment_sync.last_sync = timezone.now()
-        environment_sync.save(update_fields=[*_STATUS_FIELDS, "last_sync"])
-        sync_event.completed_at = timezone.now()
-        sync_event.save()
+        if not edited:
+            environment_sync.last_sync = timezone.now()
+            environment_sync.save(update_fields=[*_STATUS_FIELDS, "last_sync"])
+            sync_event.completed_at = timezone.now()
+            sync_event.save()
 
 
 @job("default", timeout=DEFAULT_TIMEOUT)
@@ -533,11 +562,13 @@ def perform_gitlab_sync(environment_sync):
         except Exception:
             resource_id = None
         if resource_id is not None:
+            # Only over the options the job was queued with, not over an edit since
+            stored = apps.get_model("api", "EnvironmentSync").objects.filter(
+                id=environment_sync.id, options=project_info
+            )
             project_info = {**project_info, "resource_id": resource_id}
-            environment_sync.options = project_info
-            apps.get_model("api", "EnvironmentSync").objects.filter(
-                id=environment_sync.id
-            ).update(options=project_info)
+            if stored.update(options=project_info):
+                environment_sync.options = project_info
 
     # Syncs created before environment scopes were supported have no scope, and leave
     # the scopes of other syncs to the same project or group alone.

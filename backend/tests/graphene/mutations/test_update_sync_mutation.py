@@ -104,6 +104,8 @@ def mocks(monkeypatch):
     monkeypatch.setattr(mutations, "user_has_permission", permission)
     trigger = MagicMock()
     monkeypatch.setattr(mutations, "trigger_sync_tasks", trigger)
+    cancel = MagicMock()
+    monkeypatch.setattr(mutations, "cancel_sync_tasks", cancel)
     # (environment id, folder) of every source with secrets
     sources = {("env-1", "/"), ("env-1", "/backend"), ("env-2", "/"), ("env-2", "/backend")}
     secret_model = MagicMock()
@@ -153,6 +155,7 @@ def mocks(monkeypatch):
         accessible=accessible,
         permission=permission,
         trigger=trigger,
+        cancel=cancel,
         sources=sources,
         sync_model=sync_model,
         add_sync=add_sync,
@@ -311,6 +314,8 @@ def test_a_paused_sync_is_saved_but_not_run(mocks):
 
     sync.save.assert_called_once_with(update_fields=["path", "updated_at"])
     mocks.trigger.assert_not_called()
+    # Nor is a run that was queued before the pause, which holds the sync as it was
+    mocks.cancel.assert_called_once_with(sync)
 
 
 @pytest.mark.parametrize(

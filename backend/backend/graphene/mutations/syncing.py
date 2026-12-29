@@ -5,7 +5,7 @@ from copy import deepcopy
 from inspect import Parameter, signature
 from uuid import uuid4
 
-from api.tasks.syncing import trigger_sync_tasks
+from api.tasks.syncing import cancel_sync_tasks, trigger_sync_tasks
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
 from api.utils.safe_requests import describe_error
 from api.utils.secrets import normalize_path_string
@@ -1743,6 +1743,9 @@ class ToggleSyncActive(graphene.Mutation):
 
         if env_sync.is_active:
             trigger_sync_tasks(env_sync)
+        else:
+            # A run queued before the pause would still go ahead
+            cancel_sync_tasks(env_sync)
 
         return ToggleSyncActive(ok=True)
 
@@ -1957,6 +1960,9 @@ class UpdateSync(graphene.Mutation):
 
         if changed and env_sync.is_active:
             trigger_sync_tasks(env_sync)
+        elif changed:
+            # A run queued before the pause would send the sync as it was
+            cancel_sync_tasks(env_sync)
 
         return UpdateSync(sync=env_sync)
 
