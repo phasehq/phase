@@ -1124,6 +1124,13 @@ export const findLinkedSecret = (
   const dynamicEntry = dynamicSecrets
     .flatMap((group) => group.envs)
     .find((e) => e.dynamicSecret?.id === id)
-  const envId = dynamicEntry?.env.id ?? rotatingSecretsById.get(id)?.environment?.id
-  return envId ? { rowId: id, envId } : null
+  if (dynamicEntry) return { rowId: id, envId: dynamicEntry.env.id }
+
+  // Not before its rows have loaded: the list of rotating secrets comes ahead of them, and a
+  // link is followed only once
+  const envId = rotatingSecretsById.get(id)?.environment?.id
+  const loaded = rows.some((row) =>
+    row.envs.some((e) => e.env.id === envId && e.secret?.rotatingSecretId === id)
+  )
+  return envId && loaded ? { rowId: id, envId } : null
 }

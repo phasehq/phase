@@ -1487,7 +1487,13 @@ describe('mergeImportedRows', () => {
 })
 
 describe('findLinkedSecret', () => {
-  const rows = [row('API_KEY', { dev: null, prod: secret('s-prod', 'API_KEY', 'x') })]
+  const rows = [
+    row('API_KEY', { dev: null, prod: secret('s-prod', 'API_KEY', 'x') }),
+    row('DB_PASSWORD', {
+      dev: secret('s-rotated', 'DB_PASSWORD', 'y', { rotatingSecretId: 'rs-dev' }),
+      prod: null,
+    }),
+  ]
   const dynamicSecrets = [
     {
       envs: [
@@ -1507,5 +1513,11 @@ describe('findLinkedSecret', () => {
 
   test('finds nothing for one that is gone or has yet to load', () => {
     expect(find('gone')).toBeNull()
+  })
+
+  test('finds a rotating secret only once the rows it rotates have loaded', () => {
+    // The rotating secrets are listed before the app's secrets are fetched and decrypted
+    expect(findLinkedSecret('rs-dev', [], dynamicSecrets, rotatingSecrets)).toBeNull()
+    expect(findLinkedSecret('rs-dev', rows.slice(0, 1), dynamicSecrets, rotatingSecrets)).toBeNull()
   })
 })
