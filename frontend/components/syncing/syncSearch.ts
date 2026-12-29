@@ -1,4 +1,5 @@
 import { ApiEnvironmentSyncStatusChoices, EnvironmentSyncType } from '@/apollo/graphql'
+import { ownValue } from '@/utils/agents/ownValue'
 import { stripQuotes } from '@/utils/secrets'
 import { isFailing, isRunning, syncFolderLabel } from './EnvSyncsMenu'
 import { syncDestination } from './ServiceInfo'
@@ -122,7 +123,8 @@ export const parseSyncSearch = (query: string): SyncSearch => {
 
   for (const token of query.match(/(\w+:)?("[^"]*"|'[^']*'|\S+)|\w+:/g) ?? []) {
     const [, key, rest] = token.match(/^([a-zA-Z]+):([\s\S]*)$/) ?? []
-    const qualifier = key && QUALIFIERS[key.toLowerCase()]
+    // Its own names only: `constructor:` would find what every object inherits
+    const qualifier = key ? ownValue(QUALIFIERS, key.toLowerCase()) : undefined
     const value = stripQuotes(qualifier ? rest : token)
       .trim()
       .toLowerCase()

@@ -91,6 +91,9 @@ describe('searching syncs', () => {
     ['vercel billing', ['billing-us']],
     ['PRODUCTION vercel', ['storefront-prod']],
     ['nothing-like-this', []],
+    // Not a field to narrow by, though every object has one of that name
+    ['constructor:acme', []],
+    ['toString:acme', []],
   ])('finds %j', (query, expected) => {
     expect(find(query)).toEqual(expected)
   })
