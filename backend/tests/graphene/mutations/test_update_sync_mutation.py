@@ -416,6 +416,16 @@ def test_conflicts_are_checked_with_the_new_credentials(mocks):
     other.save.assert_not_called()
 
 
+def test_an_optional_option_left_out_takes_its_default_as_for_a_new_sync(mocks):
+    """The options are the whole of them: stored ones aren't in the shape to fill gaps."""
+    stored = {"repo_name": "web", "owner": "acme", "environment_name": "production"}
+    sync = mocks.add_sync(service="github_actions", options=stored)
+
+    _update(options={"repoName": "web", "owner": "acme"})
+
+    assert sync.options == {"repo_name": "web", "owner": "acme"}
+
+
 def test_a_new_token_for_the_same_gitlab_instance_is_not_held_up(mocks, monkeypatch):
     stored = {
         "resource_path": "acme/web",

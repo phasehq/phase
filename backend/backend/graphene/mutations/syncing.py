@@ -1840,9 +1840,10 @@ class UpdateSyncAuthentication(graphene.Mutation):
 
 class UpdateSync(graphene.Mutation):
     """
-    Edits a sync: its environment, folder, credentials and service options. The
-    options are the arguments of the service's create mutation, by GraphQL name.
-    Values left out keep what the sync has.
+    Edits a sync. An environment, folder or credentials left out stay as they are.
+    The options, when given, are all of the service's: the arguments of its create
+    mutation, by GraphQL name. An optional one left out takes its default, as it
+    would for a new sync, and not what the sync has.
     """
 
     class Arguments:
