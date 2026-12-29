@@ -29,7 +29,7 @@ export const ListGroup = ({
   children: ReactNode
 }) => (
   <section className={clsx(agentCardSurface(), 'overflow-hidden')}>
-    <header className="flex items-center gap-2 border-b border-zinc-500/40 px-4 py-2 text-xs">
+    <header className="flex items-center gap-2 border-b border-neutral-500/20 bg-neutral-500/5 px-4 py-2 text-xs">
       {color && <FaCircle aria-hidden className="shrink-0 text-[7px]" style={{ color }} />}
       <h3 className="max-w-[50%] shrink-0 truncate font-semibold text-zinc-800 dark:text-zinc-200">
         {label}
