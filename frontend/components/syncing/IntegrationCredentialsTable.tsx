@@ -241,7 +241,8 @@ export const IntegrationCredentialsTable = ({
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-neutral-500/20">
+        // Relative, or its sr-only text widens the whole page on phones
+        <div className="relative overflow-x-auto rounded-xl border border-neutral-500/20">
           <table className="min-w-[860px] w-full divide-y divide-neutral-500/20 text-sm">
             <caption className="sr-only">Connected third-party integrations</caption>
             <thead className="bg-neutral-500/5 text-left text-2xs uppercase tracking-wider text-neutral-500">
