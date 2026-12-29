@@ -176,6 +176,19 @@ describe('links to a sync', () => {
     expect(scrolledIntoView).toEqual([row('sync-1')])
   })
 
+  it('opens a sync at its settings when its link asks for them', async () => {
+    await render(
+      <SyncList
+        syncs={[makeSync('sync-1', { history: failedHistory }), makeSync('sync-2')]}
+        linkedSyncId="sync-1"
+        linkedTab="settings"
+      />
+    )
+
+    expect(selectedTab()).toBe('Settings')
+    expect(scrolledIntoView).toEqual([row('sync-1')])
+  })
+
   it('leaves a sync that was not linked to closed', async () => {
     await render(<SyncList syncs={[makeSync('sync-1', { history: failedHistory })]} />)
 

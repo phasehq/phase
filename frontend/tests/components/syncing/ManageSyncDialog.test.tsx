@@ -70,7 +70,7 @@ describe('ManageSyncDialog', () => {
       environment: { id: 'prod', name: 'Production', app: { id: 'app-1', name: 'web' } },
       history: [],
     } as unknown as EnvironmentSyncType
-    await act(async () => root.render(<ManageSyncDialog sync={sync} openAtHistory />))
+    await act(async () => root.render(<ManageSyncDialog sync={sync} openAt="history" />))
 
     const button = Array.from(document.querySelectorAll('button')).find((element) =>
       element.textContent?.endsWith(label)

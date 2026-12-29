@@ -22,6 +22,7 @@ export default function Syncing(props: { params: Promise<{ team: string; app: st
   const searchParams = useSearchParams()
   const openCreateSyncPanel = Boolean(searchParams?.get('newSync'))
   const linkedSyncId = searchParams?.get('sync')
+  const linkedTab = searchParams?.get('tab') === 'settings' ? 'settings' : 'history'
 
   const { hasPermission } = useAppPermissions(params.app)
 
@@ -103,7 +104,9 @@ export default function Syncing(props: { params: Promise<{ team: string; app: st
         </div>
       )}
 
-      {syncs.length > 0 && <SyncList syncs={syncs} linkedSyncId={linkedSyncId} />}
+      {syncs.length > 0 && (
+        <SyncList syncs={syncs} linkedSyncId={linkedSyncId} linkedTab={linkedTab} />
+      )}
 
       {sseEnabled && !userCanCreateSyncs && syncs.length === 0 && (
         <EmptyState

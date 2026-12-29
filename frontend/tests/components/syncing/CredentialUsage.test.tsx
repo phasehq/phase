@@ -54,7 +54,7 @@ test('links each use to where it is managed', async () => {
 
   expect(links().map((link) => link.getAttribute('href'))).toEqual([
     '/acme/integrations/log-streams',
-    '/acme/apps/app-1/syncing?sync=sync-1',
+    '/acme/apps/app-1/syncing?sync=sync-1&tab=settings',
     '/acme/apps/app-1/ci?envs=env-1&secret=deployer',
     '/acme/apps/app-1/ci?envs=env-1&secret=openai',
   ])

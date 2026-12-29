@@ -12,7 +12,7 @@ import GenericDialog from '@/components/common/GenericDialog'
 import { Button } from '@/components/common/Button'
 import { useAppPermissions } from '@/hooks/useAppPermissions'
 import { envColor } from '@/utils/environment'
-import { lastRun, syncFolderLabel } from './EnvSyncsMenu'
+import { lastRun, syncFolderLabel, SyncTab } from './EnvSyncsMenu'
 import { ProviderIcon } from './ProviderIcon'
 import { ServiceInfo } from './ServiceInfo'
 import { SyncHistory } from './SyncHistory'
@@ -126,11 +126,11 @@ export const ManageSyncDialog = forwardRef<
   ManageSyncDialogHandle,
   {
     sync: EnvironmentSyncType
-    /** Opens at once on the sync's history, its latest run expanded */
-    openAtHistory?: boolean
+    /** Opens at once on this tab; on its history, with the latest run expanded */
+    openAt?: SyncTab
   }
->(function ManageSyncDialog({ sync, openAtHistory }, ref) {
-  const [tabIndex, setTabIndex] = useState(openAtHistory ? HISTORY_TAB : 0)
+>(function ManageSyncDialog({ sync, openAt }, ref) {
+  const [tabIndex, setTabIndex] = useState(openAt === 'history' ? HISTORY_TAB : 0)
   const dialogRef = useRef<ManageSyncDialogHandle>(null)
 
   const closeModal = () => dialogRef.current?.closeModal()
@@ -141,10 +141,10 @@ export const ManageSyncDialog = forwardRef<
   }))
 
   useEffect(() => {
-    if (!openAtHistory) return
-    setTabIndex(HISTORY_TAB)
+    if (!openAt) return
+    setTabIndex(openAt === 'history' ? HISTORY_TAB : 0)
     dialogRef.current?.openModal()
-  }, [openAtHistory])
+  }, [openAt])
 
   const tabs = [
     {
@@ -154,7 +154,7 @@ export const ManageSyncDialog = forwardRef<
     {
       label: 'History',
       count: sync.history.length,
-      component: <SyncHistory history={sync.history} openLatest={openAtHistory} />,
+      component: <SyncHistory history={sync.history} openLatest={openAt === 'history'} />,
     },
   ]
 

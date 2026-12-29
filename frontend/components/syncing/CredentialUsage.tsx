@@ -28,7 +28,7 @@ export const credentialUseHref = (
 ) => {
   const org = encodeURIComponent(team)
   if (!environment) return `/${org}/integrations/log-streams`
-  if (kind === 'sync') return syncHref(`/${org}/apps/${environment.app.id}/syncing`, id)
+  if (kind === 'sync') return syncHref(`/${org}/apps/${environment.app.id}/syncing`, id, 'settings')
   return appSecretsUrl(team, environment.app.id, { envId: environment.id, path, secretId: id })
 }
 

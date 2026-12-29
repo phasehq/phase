@@ -15,7 +15,7 @@ import {
   ListRowNoCredentials,
   ListRows,
 } from '../common/GroupedList'
-import { lastRun, syncFolderLabel, syncsDetail } from './EnvSyncsMenu'
+import { lastRun, syncFolderLabel, syncsDetail, SyncTab } from './EnvSyncsMenu'
 import { ManageSyncDialog, ManageSyncDialogHandle } from './ManageSyncDialog'
 import { ProviderIcon } from './ProviderIcon'
 import { ServiceInfo } from './ServiceInfo'
@@ -116,12 +116,14 @@ export const SyncList = ({
   syncs,
   groupBy = 'env',
   linkedSyncId,
+  linkedTab = 'history',
   appHref,
 }: {
   syncs: EnvironmentSyncType[]
   groupBy?: 'env' | 'app'
-  /** The sync a link pointed at: brought into view, open at its runs */
+  /** The sync a link pointed at: brought into view, open at its runs or its settings */
   linkedSyncId?: string | null
+  linkedTab?: SyncTab
   /** Where an app's group header links to, when grouped by app */
   appHref?: (appId: string) => string
 }) => {
@@ -209,7 +211,7 @@ export const SyncList = ({
             else dialogs.current.delete(sync.id)
           }}
           sync={sync}
-          openAtHistory={sync.id === linkedSyncId}
+          openAt={sync.id === linkedSyncId ? linkedTab : undefined}
         />
       ))}
     </div>

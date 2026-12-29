@@ -111,9 +111,11 @@ export const lastRun = (sync: EnvironmentSyncType) =>
       ? relativeTimeFromDates(new Date(sync.lastSync))
       : 'never'
 
-/** A sync's place on the app's syncing tab, which opens at its runs */
-export const syncHref = (syncsHref: string, syncId: string) =>
-  `${syncsHref}?sync=${encodeURIComponent(syncId)}`
+export type SyncTab = 'settings' | 'history'
+
+/** A sync's place on the app's syncing tab, which opens at its runs unless told otherwise */
+export const syncHref = (syncsHref: string, syncId: string, tab: SyncTab = 'history') =>
+  `${syncsHref}?sync=${encodeURIComponent(syncId)}${tab === 'history' ? '' : `&tab=${tab}`}`
 
 const ROW = 'flex items-center gap-3 px-3 py-2'
 
