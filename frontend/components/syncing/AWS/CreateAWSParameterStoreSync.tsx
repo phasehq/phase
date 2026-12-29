@@ -15,7 +15,7 @@ import {
   awsIntegrationPolicy,
   awsKmsKeyError,
   awsParameterPathError,
-  awsRegions,
+  awsRegionsWith,
   defaultAwsParameterPath,
   normalizeAwsParameterPath,
 } from '@/utils/syncing/aws'
@@ -101,6 +101,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
   // The region picked here or the sync's own; until one is, the credential's
   const [pickedRegion, setPickedRegion] = useState<string | null>(stored.region ?? null)
   const region = pickedRegion ?? savedValues['region'] ?? DEFAULT_REGION
+  const regions = awsRegionsWith(region)
   const [accessError, setAccessError] = useState<string | null>(null)
   const [credentialsValid, setCredentialsValid] = useState(false)
 
@@ -206,8 +207,8 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
           <div className="grid gap-4 sm:grid-cols-2">
             <SyncCombobox<AwsRegion>
               label="Region"
-              items={awsRegions}
-              value={awsRegions.find((r) => r.region === region) ?? null}
+              items={regions}
+              value={regions.find((r) => r.region === region) ?? null}
               onChange={(next) => {
                 if (!next) return
                 setPickedRegion(next.region)
@@ -216,6 +217,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
               itemKey={(r) => r.region}
               itemLabel={(r) => r.region}
               itemDetail={(r) => r.regionName}
+              itemSearch={(r) => r.regionName}
             />
           </div>
 

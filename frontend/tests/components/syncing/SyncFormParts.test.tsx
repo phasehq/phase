@@ -292,6 +292,39 @@ describe('sync form parts', () => {
       expect(selected.map((option) => option.textContent)).toEqual(['docs'])
     })
 
+    it('finds an item by what it is named for the search, as well as by its label', async () => {
+      await act(async () =>
+        root.render(
+          <SyncCombobox<Project>
+            label="Project"
+            items={projects}
+            value={null}
+            onChange={() => {}}
+            itemKey={(project) => project.id}
+            itemLabel={(project) => project.id}
+            itemSearch={(project) => project.name}
+          />
+        )
+      )
+      const input = container.querySelector('input') as HTMLInputElement
+      const options = async (typed: string) => {
+        await act(async () => {
+          input.focus()
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+            input,
+            typed
+          )
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        })
+        return Array.from(document.querySelectorAll('[role="option"]'), (o) => o.textContent)
+      }
+
+      expect(await options('Docs ')).toEqual(['prj_2'])
+      expect(await options('prj_1')).toEqual(['prj_1'])
+      expect(await options('nothing')).toEqual([])
+    })
+
     it('reports another choice, but not the same one picked again', async () => {
       const onChange = jest.fn()
       await act(async () =>

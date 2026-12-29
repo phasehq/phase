@@ -151,6 +151,8 @@ export const SyncCombobox = <T,>(props: {
   itemLabel: (item: T) => string
   /** A second line under the item, such as its id */
   itemDetail?: (item: T) => ReactNode
+  /** More to find the item by as you type, such as a name its second line shows */
+  itemSearch?: (item: T) => string
   /** Shown at the end of the item's row */
   itemBadge?: (item: T) => ReactNode
   /** Offers no choice at all, with this label */
@@ -167,6 +169,7 @@ export const SyncCombobox = <T,>(props: {
     itemKey,
     itemLabel,
     itemDetail,
+    itemSearch,
     itemBadge,
     noneLabel,
     placeholder,
@@ -176,10 +179,13 @@ export const SyncCombobox = <T,>(props: {
 
   const [query, setQuery] = useState('')
 
+  const typed = query.trim().toLowerCase()
   const filtered =
-    query === ''
+    typed === ''
       ? items
-      : items.filter((item) => itemLabel(item).toLowerCase().includes(query.toLowerCase()))
+      : items.filter((item) =>
+          `${itemLabel(item)}\n${itemSearch?.(item) ?? ''}`.toLowerCase().includes(typed)
+        )
 
   const optionStyle =
     'group flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 data-[focus]:bg-zinc-300 dark:data-[focus]:bg-zinc-700'
