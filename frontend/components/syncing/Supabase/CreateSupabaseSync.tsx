@@ -102,6 +102,7 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
           orgId={organisation!.id}
           providerFilter="supabase"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

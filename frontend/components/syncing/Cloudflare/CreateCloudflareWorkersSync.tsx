@@ -101,6 +101,7 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
           orgId={organisation!.id}
           providerFilter="cloudflare"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

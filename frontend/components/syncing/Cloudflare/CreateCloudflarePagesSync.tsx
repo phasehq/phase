@@ -114,6 +114,7 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
           orgId={organisation!.id}
           providerFilter="cloudflare"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

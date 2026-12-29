@@ -157,6 +157,7 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
           orgId={organisation!.id}
           providerFilter="render"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

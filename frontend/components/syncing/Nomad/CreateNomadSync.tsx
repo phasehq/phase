@@ -123,6 +123,7 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
           orgId={organisation!.id}
           providerFilter="hashicorp_nomad"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

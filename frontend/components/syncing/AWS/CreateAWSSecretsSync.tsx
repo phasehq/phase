@@ -139,6 +139,7 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
           orgId={organisation!.id}
           providerFilter="aws"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

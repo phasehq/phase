@@ -136,6 +136,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             orgId={organisation!.id}
             providerFilter="coolify"
             setDefault={!sync}
+            disabled={loading}
           />
           <p className="text-xs text-neutral-500">
             The Coolify API must be enabled, and the API token needs read and write access.

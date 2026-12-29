@@ -254,6 +254,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
             orgId={organisation!.id}
             providerFilter="gcp"
             setDefault={!sync}
+            disabled={loading}
           />
           <div className="grid gap-4 sm:grid-cols-2">
             <SyncTextField
@@ -265,6 +266,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
               }}
               placeholder="my-project"
               required
+              disabled={loading}
               hint="Defaults to the project that holds this credential's Workload Identity pool."
               error={
                 projectId &&
@@ -274,6 +276,7 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
             />
             <GCPLocationPicker
               value={location}
+              disabled={loading}
               onChange={(value) => {
                 setLocation(value)
                 setAccessError(null)

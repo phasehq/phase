@@ -121,6 +121,7 @@ export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
           orgId={organisation!.id}
           providerFilter="hashicorp_vault"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

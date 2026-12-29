@@ -94,6 +94,7 @@ export const ProviderCredentialPicker = (props: {
         onChange={(nextCredential) => {
           if (nextCredential) setCredential(nextCredential)
         }}
+        disabled={disabled}
       >
         {({ open }) => (
           <>

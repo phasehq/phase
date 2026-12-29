@@ -147,6 +147,7 @@ export const CreateGhDependabotSync = ({ appId, closeModal, sync }: SyncFormProp
           orgId={organisation!.id}
           providerFilter="github"
           setDefault={!sync}
+          disabled={loadingRepos || loadingOrgs}
         />
       ) : (
         <>

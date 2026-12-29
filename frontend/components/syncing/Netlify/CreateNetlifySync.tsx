@@ -209,6 +209,7 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
             orgId={organisation!.id}
             providerFilter="netlify"
             setDefault={!sync}
+            disabled={loading}
           />
           {accessError && (
             <Alert variant="danger" icon size="sm">

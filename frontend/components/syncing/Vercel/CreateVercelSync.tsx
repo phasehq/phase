@@ -186,6 +186,7 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
           orgId={organisation!.id}
           providerFilter="vercel"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

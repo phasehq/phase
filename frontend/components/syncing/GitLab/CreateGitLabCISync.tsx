@@ -263,6 +263,7 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
           orgId={organisation!.id}
           providerFilter="gitlab"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

@@ -203,6 +203,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
             orgId={organisation!.id}
             providerFilter="aws"
             setDefault={!sync}
+            disabled={loading}
           />
           <div className="grid gap-4 sm:grid-cols-2">
             <SyncCombobox<AwsRegion>
@@ -218,6 +219,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
               itemLabel={(r) => r.region}
               itemDetail={(r) => r.regionName}
               itemSearch={(r) => r.regionName}
+              disabled={loading}
             />
           </div>
 

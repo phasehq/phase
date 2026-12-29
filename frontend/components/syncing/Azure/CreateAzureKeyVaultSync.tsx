@@ -202,6 +202,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
             orgId={organisation!.id}
             providerFilter="azure"
             setDefault={!sync}
+            disabled={loading}
           />
           <SyncTextField
             label="Vault URI"
@@ -209,6 +210,7 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
             onChange={setVaultUri}
             placeholder="https://myvault.vault.azure.net"
             required
+            disabled={loading}
           />
         </>
       ) : (

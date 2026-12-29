@@ -150,6 +150,7 @@ export const CreateRailwaySync = ({ appId, closeModal, sync }: SyncFormProps) =>
           orgId={organisation!.id}
           providerFilter="railway"
           setDefault={!sync}
+          disabled={loading}
         />
       ) : (
         <>

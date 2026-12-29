@@ -201,6 +201,7 @@ export const CreateGhActionsSync = ({ appId, closeModal, sync }: SyncFormProps) 
           orgId={organisation!.id}
           providerFilter="github"
           setDefault={!sync}
+          disabled={loadingRepos || loadingOrgs}
         />
       ) : (
         <>
