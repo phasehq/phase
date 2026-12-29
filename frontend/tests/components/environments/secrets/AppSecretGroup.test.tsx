@@ -14,6 +14,12 @@ const dev = env('dev', 'Development')
 const staging = env('staging', 'Staging')
 const prod = env('prod', 'Production')
 
+// One test stands in for it, to see what was scrolled to
+const realScrollIntoView = Element.prototype.scrollIntoView
+afterEach(() => {
+  Element.prototype.scrollIntoView = realScrollIntoView
+})
+
 it('offers set-up where the group is missing, but not in an env that is still loading', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
