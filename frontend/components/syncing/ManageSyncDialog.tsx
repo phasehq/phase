@@ -131,6 +131,10 @@ export const ManageSyncDialog = forwardRef<
   }
 >(function ManageSyncDialog({ sync, openAt }, ref) {
   const [tabIndex, setTabIndex] = useState(openAt === 'history' ? HISTORY_TAB : 0)
+  // Kept once shown while the dialog is open: a look at the history would discard unsaved settings
+  const settingsSelected = tabIndex !== HISTORY_TAB
+  const [settingsShown, setSettingsShown] = useState(settingsSelected)
+  if (settingsSelected && !settingsShown) setSettingsShown(true)
   const dialogRef = useRef<ManageSyncDialogHandle>(null)
 
   const closeModal = () => dialogRef.current?.closeModal()
@@ -149,6 +153,7 @@ export const ManageSyncDialog = forwardRef<
   const tabs = [
     {
       label: 'Settings',
+      keep: settingsShown,
       component: <SyncManagement sync={sync} closeModal={closeModal} />,
     },
     {
@@ -164,6 +169,7 @@ export const ManageSyncDialog = forwardRef<
       title="Manage sync"
       dialogTitle={<DialogTitle sync={sync} />}
       size="lg"
+      onClose={() => setSettingsShown(false)}
     >
       <div className="space-y-3 pt-4">
         <SyncStatusBar sync={sync} />
@@ -194,7 +200,7 @@ export const ManageSyncDialog = forwardRef<
           </TabList>
           <TabPanels className="pt-3">
             {tabs.map((tab) => (
-              <TabPanel key={tab.label} className="focus:outline-none">
+              <TabPanel key={tab.label} unmount={!tab.keep} className="focus:outline-none">
                 {tab.component}
               </TabPanel>
             ))}
