@@ -528,11 +528,15 @@ def resolve_gcp_secret_manager_secrets(root, info, credential_id, project_id, lo
         raise GraphQLError(e.user_message())
 
 
+# Without an order, a sync moves in its list each time a run rewrites its row
+SYNC_ORDER = ("created_at", "id")
+
+
 def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
     """
-    The syncs of an environment, an app or an organisation. Those of an app or an
-    organisation are only of environments the member holds a key for, as every
-    change to a sync needs.
+    The syncs of an environment, an app or an organisation, oldest first. Those of an
+    app or an organisation are only of environments the member holds a key for, as
+    every change to a sync needs.
     """
 
     # If both app_id and env_id are provided
@@ -550,7 +554,7 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
             raise GraphQLError("You don't have access to this environment")
         return EnvironmentSync.objects.filter(
             environment__app__id=app_id, environment_id=env_id, deleted_at=None
-        )
+        ).order_by(*SYNC_ORDER)
 
     # If only app_id is provided
     elif app_id:
@@ -569,7 +573,7 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
             environment__deleted_at=None,
             environment_id__in=member_environment_ids(info.context.user.userId, org),
             deleted_at=None,
-        )
+        ).order_by(*SYNC_ORDER)
 
     # If only env_id is provided
     elif env_id:
@@ -583,7 +587,9 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
 
         if not user_can_access_environment(info.context.user.userId, env_id):
             raise GraphQLError("You don't have access to this environment")
-        return EnvironmentSync.objects.filter(environment_id=env_id, deleted_at=None)
+        return EnvironmentSync.objects.filter(
+            environment_id=env_id, deleted_at=None
+        ).order_by(*SYNC_ORDER)
 
     # If only org_id is provided
     elif org_id:
@@ -608,7 +614,7 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
                     info.context.user.userId, org
                 ),
                 deleted_at=None,
-            )
+            ).order_by(*SYNC_ORDER)
         )
 
     # If neither app_id, env_id, nor org_id is provided

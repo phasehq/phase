@@ -111,6 +111,18 @@ describe('dynamic and rotating secrets tabs', () => {
     ])
   })
 
+  it("keeps an environment's in one order, wherever the server has them", () => {
+    const secrets = [
+      secret('b', 'web', 'Production', 2, { name: 'deployer' }),
+      secret('a', 'web', 'Production', 2, { name: 'deployer' }),
+      secret('c', 'web', 'Production', 2, { name: 'auditor' }),
+    ]
+    const ids = (some: typeof secrets) =>
+      groupByApp(some as never).flatMap((group) => group.secrets.map(({ id }) => id))
+    expect(ids(secrets)).toEqual(['c', 'a', 'b'])
+    expect(ids([...secrets].reverse())).toEqual(['c', 'a', 'b'])
+  })
+
   it('lists dynamic secrets, each opening its leases with a link to it in its app', async () => {
     const ttls = { defaultTtlSeconds: 3600, maxTtlSeconds: 86400 }
     mockData = {

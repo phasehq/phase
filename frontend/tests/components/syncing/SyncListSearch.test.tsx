@@ -19,7 +19,7 @@ jest.mock('@apollo/client', () => ({
   useMutation: () => [jest.fn(), { loading: false }],
 }))
 
-import { SyncList } from '@/components/syncing/SyncList'
+import { groupSyncs, SyncList } from '@/components/syncing/SyncList'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -47,6 +47,51 @@ const makeSync = (id: string, env: string, status: Status) =>
     environment: { id: env, name: env, index: 0, app: { id: 'app-1', name: 'web' } },
     history: [],
   }) as unknown as EnvironmentSyncType
+
+describe('groupSyncs', () => {
+  const inApp = (id: string, app: string, env: string, index: number) => {
+    const sync = makeSync(id, env, Status.Completed)
+    return {
+      ...sync,
+      environment: { ...sync.environment, id: `${app}-${env}`, index, app: { id: app, name: app } },
+    } as EnvironmentSyncType
+  }
+  const grouped = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app') =>
+    groupSyncs(syncs, groupBy).map((group) => [group.label, group.syncs.map(({ id }) => id)])
+
+  it("lists an organisation's by app name and environment, wherever the server has them", () => {
+    const syncs = [
+      inApp('web-prod', 'web', 'Production', 2),
+      inApp('api-prod', 'api', 'Production', 2),
+      inApp('web-dev-1', 'web', 'Development', 0),
+      inApp('api-staging', 'api', 'Staging', 1),
+      inApp('web-dev-2', 'web', 'Development', 0),
+    ]
+    const expected = [
+      ['api', ['api-staging', 'api-prod']],
+      ['web', ['web-dev-1', 'web-dev-2', 'web-prod']],
+    ]
+    expect(grouped(syncs, 'app')).toEqual(expected)
+    // As after a run has moved the first to the end
+    expect(grouped([...syncs.slice(1), syncs[0]], 'app')).toEqual(expected)
+  })
+
+  it("lists an app's by environment, in the order of its environments", () => {
+    expect(
+      grouped(
+        [
+          inApp('prod', 'web', 'Production', 2),
+          inApp('dev-1', 'web', 'Development', 0),
+          inApp('dev-2', 'web', 'Development', 0),
+        ],
+        'env'
+      )
+    ).toEqual([
+      ['Development', ['dev-1', 'dev-2']],
+      ['Production', ['prod']],
+    ])
+  })
+})
 
 describe('SyncList search', () => {
   let container: HTMLDivElement

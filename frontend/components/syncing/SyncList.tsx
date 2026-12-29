@@ -93,7 +93,11 @@ type SyncGroup = {
   syncs: EnvironmentSyncType[]
 }
 
-const groupSyncs = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app'): SyncGroup[] => {
+/**
+ * An app's by environment, in their order. An organisation's by app, by name, each app's in the
+ * order of its environments: never by where the server has them, which changes as they run
+ */
+export const groupSyncs = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app'): SyncGroup[] => {
   const groups = new Map<string, SyncGroup & { order: number }>()
   syncs.forEach((sync, position) => {
     const { environment: env } = sync
@@ -108,7 +112,11 @@ const groupSyncs = (syncs: EnvironmentSyncType[], groupBy: 'env' | 'app'): SyncG
     group.syncs.push(sync)
     groups.set(id, group)
   })
-  return Array.from(groups.values()).sort((a, b) => a.order - b.order)
+  const sorted = Array.from(groups.values())
+  if (groupBy === 'env') return sorted.sort((a, b) => a.order - b.order)
+  for (const group of sorted)
+    group.syncs.sort((a, b) => (a.environment.index ?? 0) - (b.environment.index ?? 0))
+  return sorted.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
 }
 
 /** An app's syncs by the environment they send from, or an org's by app, with search and filters */

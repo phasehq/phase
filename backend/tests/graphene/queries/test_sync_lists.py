@@ -1,10 +1,12 @@
 """An app's and an organisation's lists of syncs and dynamic secrets: only what is
-in environments the member holds a key for."""
+in environments the member holds a key for, and syncs in an order that keeps."""
 
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from django.utils import timezone
+
 from api.models import (
     App,
     CustomUser,
@@ -113,3 +115,24 @@ def test_lists_only_what_is_in_environments_the_member_holds_a_key_for(org, scop
         "syncs": [str(sync.id)],
         "dynamicSecrets": [str(dynamic.id)],
     }
+
+
+@pytest.mark.parametrize("scope", ["org", "app"])
+def test_lists_syncs_oldest_first_whatever_order_their_rows_are_in(org, scope):
+    """A run rewrites a sync's row, which moves it in a list that has no order."""
+    staging = org.environment("Staging", 0)
+    newest, oldest, middle = (_sync(staging, name) for name in ("a", "b", "c"))
+    now = timezone.now()
+    for sync, age in ((newest, 0), (oldest, 2), (middle, 1)):
+        EnvironmentSync.objects.filter(id=sync.id).update(
+            created_at=now - timedelta(hours=age)
+        )
+    variables = (
+        {"orgId": str(org.organisation.id)}
+        if scope == "org"
+        else {"appId": str(org.app.id)}
+    )
+
+    assert org.listed(**variables)["syncs"] == [
+        str(sync.id) for sync in (oldest, middle, newest)
+    ]

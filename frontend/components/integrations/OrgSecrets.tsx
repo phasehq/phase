@@ -23,6 +23,7 @@ import Spinner from '../common/Spinner'
 
 type OrgSecret = {
   id: string
+  name?: string | null
   path: string
   environment: EnvironmentType
   authentication?: Pick<ProviderCredentialsType, 'id' | 'name'> | null
@@ -30,7 +31,7 @@ type OrgSecret = {
 
 type AppGroup<T> = { app: { id: string; name: string }; secrets: T[] }
 
-/** By app, in alphabetical order, each app's in the order of its environments */
+/** By app, in alphabetical order, each app's in the order of its environments and then by name */
 export const groupByApp = <T extends OrgSecret>(secrets: T[]): AppGroup<T>[] => {
   const groups = new Map<string, AppGroup<T>>()
   for (const secret of secrets) {
@@ -40,8 +41,15 @@ export const groupByApp = <T extends OrgSecret>(secrets: T[]): AppGroup<T>[] => 
     groups.set(app.id, group)
   }
   for (const group of groups.values())
-    group.secrets.sort((a, b) => (a.environment.index ?? 0) - (b.environment.index ?? 0))
-  return Array.from(groups.values()).sort((a, b) => a.app.name.localeCompare(b.app.name))
+    group.secrets.sort(
+      (a, b) =>
+        (a.environment.index ?? 0) - (b.environment.index ?? 0) ||
+        (a.name ?? '').localeCompare(b.name ?? '') ||
+        a.id.localeCompare(b.id)
+    )
+  return Array.from(groups.values()).sort(
+    (a, b) => a.app.name.localeCompare(b.app.name) || a.app.id.localeCompare(b.app.id)
+  )
 }
 
 /** Where a secret is, and the credentials it uses, under its name */
