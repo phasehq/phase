@@ -63,7 +63,10 @@ def resolve_rotating_secrets(
             "You must provide an app ID, an environment ID, or an organisation ID"
         )
 
-    if not user_has_permission(user, "read", "RotatingSecrets", org, True, app=app):
+    # For an organisation's, per app further down: a team's role can stand in for the member's own
+    if app is not None and not user_has_permission(
+        user, "read", "RotatingSecrets", org, True, app=app
+    ):
         return []
 
     if app_id and env_id:
@@ -98,14 +101,20 @@ def resolve_rotating_secrets(
         rotating_secrets = RotatingSecret.objects.filter(**filters).select_related(
             "environment__app", "authentication"
         )
-        # Once per environment, not per secret: an org can hold many of them
-        accessible = {}
+        # Once per app and environment, not per secret: an org can hold many of them
+        readable, accessible = {}, {}
         for rs in rotating_secrets:
             env = rs.environment
-            if env.id not in accessible:
-                accessible[env.id] = user_can_access_app(
+            if env.app_id not in readable:
+                readable[env.app_id] = user_can_access_app(
                     user.userId, env.app_id
-                ) and user_can_access_environment(user.userId, env.id)
+                ) and user_has_permission(
+                    user, "read", "RotatingSecrets", org, True, app=env.app
+                )
+            if env.id not in accessible:
+                accessible[env.id] = readable[
+                    env.app_id
+                ] and user_can_access_environment(user.userId, env.id)
         return [rs for rs in rotating_secrets if accessible[rs.environment_id]]
 
 

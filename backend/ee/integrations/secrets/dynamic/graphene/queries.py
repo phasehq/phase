@@ -61,8 +61,11 @@ def resolve_dynamic_secrets(
             "You must provide an app ID, an environment ID, or an organisation ID"
         )
 
-    # Permission check (common to all cases)
-    if not user_has_permission(user, "read", "Secrets", org, True, app=app):
+    # Permission check. For an organisation's, per app further down: a team's role
+    # can stand in for the member's own
+    if app is not None and not user_has_permission(
+        user, "read", "Secrets", org, True, app=app
+    ):
         return []
 
     # Build filters + access checks
@@ -91,11 +94,16 @@ def resolve_dynamic_secrets(
 
     if org_id:
         filters.update({"environment__app__organisation_id": org_id})
-        return [
-            ds
-            for ds in DynamicSecret.objects.filter(**filters)
-            if user_can_access_app(user.userId, ds.environment.app.id)
-        ]
+        dynamic_secrets = list(DynamicSecret.objects.filter(**filters))
+        # Once per app, not per secret
+        readable = {}
+        for ds in dynamic_secrets:
+            app = ds.environment.app
+            if app.id not in readable:
+                readable[app.id] = user_can_access_app(
+                    user.userId, app.id
+                ) and user_has_permission(user, "read", "Secrets", org, True, app=app)
+        return [ds for ds in dynamic_secrets if readable[ds.environment.app_id]]
 
 
 def resolve_dynamic_secret_clone_spec(root, info, source_dynamic_secret_id: str):
