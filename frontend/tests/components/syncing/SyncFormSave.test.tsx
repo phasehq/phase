@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs'
+import { readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { act } from 'react'
 import { createRoot, Root } from 'react-dom/client'
@@ -368,6 +368,20 @@ describe('Save on an existing sync', () => {
     const services = Array.from(source.matchAll(/^ {2}(\w+): Create\w+,$/gm), (match) => match[1])
     expect(services.length).toBeGreaterThan(0)
     expect(new Set(CASES.map(([service]) => service))).toEqual(new Set(services))
+  })
+
+  it("asks each service afresh for what a form lists, not the cache's answer", () => {
+    const forms = join(__dirname, '../../../components/syncing')
+    const sources = readdirSync(forms, { recursive: true, encoding: 'utf8' })
+      .filter((file) => /Create\w+Sync\.tsx$/.test(file))
+      .map((file) => [file, readFileSync(join(forms, file), 'utf8')])
+    expect(sources.length).toBeGreaterThan(10)
+    expect(
+      sources
+        .filter(([, source]) => source.includes('useLazyQuery('))
+        .filter(([, source]) => !/FRESH_LOOKUP|fetchPolicy: 'network-only'/.test(source))
+        .map(([file]) => file)
+    ).toEqual([])
   })
 
   it.each(CASES)('is off for %s until something differs: %j', async (service, stored, changes) => {

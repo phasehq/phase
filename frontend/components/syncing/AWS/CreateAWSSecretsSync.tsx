@@ -19,6 +19,7 @@ import {
   SyncTextField,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -49,7 +50,7 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
     closeModal,
   })
 
-  const [getAwsSecrets, { loading }] = useLazyQuery(GetAwsSecrets)
+  const [getAwsSecrets, { loading }] = useLazyQuery(GetAwsSecrets, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

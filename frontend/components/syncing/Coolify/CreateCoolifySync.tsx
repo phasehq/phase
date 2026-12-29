@@ -23,6 +23,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   consentNeeded,
   isUnchanged,
   storedOptions,
@@ -44,7 +45,7 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     closeModal,
   })
 
-  const [getCoolifyApplications, { loading }] = useLazyQuery(GetCoolifyApplications)
+  const [getCoolifyApplications, { loading }] = useLazyQuery(GetCoolifyApplications, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

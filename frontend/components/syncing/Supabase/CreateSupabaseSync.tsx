@@ -17,6 +17,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -37,7 +38,7 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
     closeModal,
   })
 
-  const [getSupabaseProjects, { loading }] = useLazyQuery(GetSupabaseProjects)
+  const [getSupabaseProjects, { loading }] = useLazyQuery(GetSupabaseProjects, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

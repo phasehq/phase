@@ -17,6 +17,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -37,7 +38,7 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
     closeModal,
   })
 
-  const [getCloudflareWorkers, { loading }] = useLazyQuery(GetCfWorkers)
+  const [getCloudflareWorkers, { loading }] = useLazyQuery(GetCfWorkers, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

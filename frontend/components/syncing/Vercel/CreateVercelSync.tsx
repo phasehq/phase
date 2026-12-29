@@ -24,6 +24,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -59,7 +60,7 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
     closeModal,
   })
 
-  const [getVercelProjects, { loading }] = useLazyQuery(GetVercelProjects)
+  const [getVercelProjects, { loading }] = useLazyQuery(GetVercelProjects, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

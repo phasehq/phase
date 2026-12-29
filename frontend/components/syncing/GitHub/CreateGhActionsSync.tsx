@@ -20,6 +20,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -54,9 +55,12 @@ export const CreateGhActionsSync = ({ appId, closeModal, sync }: SyncFormProps) 
     closeModal,
   })
 
-  const [getGhRepos, { loading: loadingRepos }] = useLazyQuery(GetGithubRepos)
-  const [getGhOrgs, { loading: loadingOrgs }] = useLazyQuery(GetGithubOrgs)
-  const [getGhEnvironments, { loading: loadingEnvironments }] = useLazyQuery(GetGithubEnvironments)
+  const [getGhRepos, { loading: loadingRepos }] = useLazyQuery(GetGithubRepos, FRESH_LOOKUP)
+  const [getGhOrgs, { loading: loadingOrgs }] = useLazyQuery(GetGithubOrgs, FRESH_LOOKUP)
+  const [getGhEnvironments, { loading: loadingEnvironments }] = useLazyQuery(
+    GetGithubEnvironments,
+    FRESH_LOOKUP
+  )
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

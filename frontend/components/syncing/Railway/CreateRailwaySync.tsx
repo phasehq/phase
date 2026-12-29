@@ -22,6 +22,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -42,7 +43,7 @@ export const CreateRailwaySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     closeModal,
   })
 
-  const [getRailwayProjects, { loading }] = useLazyQuery(GetRailwayProjects)
+  const [getRailwayProjects, { loading }] = useLazyQuery(GetRailwayProjects, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

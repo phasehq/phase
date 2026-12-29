@@ -18,6 +18,7 @@ import {
   SyncSourceFields,
 } from '../SyncFormParts'
 import {
+  FRESH_LOOKUP,
   isUnchanged,
   storedOptions,
   SyncSettings,
@@ -43,7 +44,7 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
     closeModal,
   })
 
-  const [getCloudflarePages, { loading }] = useLazyQuery(GetCfPages)
+  const [getCloudflarePages, { loading }] = useLazyQuery(GetCfPages, FRESH_LOOKUP)
 
   const [credential, setCredential] = useState<ProviderCredentialsType | null>(
     sync?.authentication ?? null

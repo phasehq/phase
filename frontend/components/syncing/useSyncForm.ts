@@ -74,6 +74,9 @@ export const isUnchanged = (
   credential?.id === sync.authentication?.id &&
   !settingsChanged(settings)
 
+/** For what a form lists from a service: asked for each time, as what credentials can see changes */
+export const FRESH_LOOKUP = { fetchPolicy: 'network-only' } as const
+
 /**
  * When editing, runs the form's credentials step once with the sync's own credentials, so
  * the form opens on its settings. Returns true until that's done.
