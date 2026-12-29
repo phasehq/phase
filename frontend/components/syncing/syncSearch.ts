@@ -1,6 +1,5 @@
 import { ApiEnvironmentSyncStatusChoices, EnvironmentSyncType } from '@/apollo/graphql'
 import { ownValue } from '@/utils/agents/ownValue'
-import { stripQuotes } from '@/utils/secrets'
 import { isFailing, isRunning, syncFolderLabel } from './EnvSyncsMenu'
 import { syncDestination } from './ServiceInfo'
 
@@ -117,15 +116,18 @@ export type SyncSearch = { text: string[]; qualifiers: [Qualifier, string[]][] }
  * The words of a search, all of which must match, and its qualifiers, e.g. `is:failing` or
  * `env:"US prod"`. Repeating one matches either value, as choosing both in the menu does.
  */
+/** Without its quotes, closed or not: one still being typed runs to the end of what's there */
+const unquote = (value: string) => value.replace(/^(["'])([\s\S]*?)\1?$/, '$2')
+
 export const parseSyncSearch = (query: string): SyncSearch => {
   const text: string[] = []
   const qualifiers = new Map<Qualifier, string[]>()
 
-  for (const token of query.match(/(\w+:)?("[^"]*"|'[^']*'|\S+)|\w+:/g) ?? []) {
+  for (const token of query.match(/(\w+:)?("[^"]*("|$)|'[^']*('|$)|\S+)|\w+:/g) ?? []) {
     const [, key, rest] = token.match(/^([a-zA-Z]+):([\s\S]*)$/) ?? []
     // Its own names only: `constructor:` would find what every object inherits
     const qualifier = key ? ownValue(QUALIFIERS, key.toLowerCase()) : undefined
-    const value = stripQuotes(qualifier ? rest : token)
+    const value = unquote(qualifier ? rest : token)
       .trim()
       .toLowerCase()
     // Still being typed

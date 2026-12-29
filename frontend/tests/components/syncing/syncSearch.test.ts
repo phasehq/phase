@@ -90,6 +90,8 @@ describe('searching syncs', () => {
     // Every word has to match, in any field
     ['vercel billing', ['billing-us']],
     ['PRODUCTION vercel', ['storefront-prod']],
+    ['"us pr', ['billing-us']],
+    ["don't", []],
     ['nothing-like-this', []],
     // Not a field to narrow by, though every object has one of that name
     ['constructor:acme', []],
@@ -120,6 +122,10 @@ describe('searching syncs', () => {
     ['Env:Production jobs', ['billing-prod']],
     // Still being typed
     ['env:', ALL],
+    ['env:"', ALL],
+    ['env:"us pr', ['billing-us']],
+    ["env:'us pr", ['billing-us']],
+    ['vercel env:"us pr', ['billing-us']],
     ['is:pau', ['billing-prod']],
     ['is:unheard-of', []],
   ])('narrows to one field with %s', (query, expected) => {
