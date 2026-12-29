@@ -272,8 +272,8 @@ export const IntegrationCredentialsTable = ({
                 const detailsId = `integration-${group.id}-credentials`
                 return (
                   <Fragment key={group.id}>
-                    <tr className="group align-top hover:bg-neutral-500/[0.035]">
-                      <td className="px-4 py-4">
+                    <tr className="group align-middle hover:bg-neutral-500/[0.035]">
+                      <td className="px-4 py-2.5">
                         <div className="flex items-center gap-3">
                           <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-neutral-500/10 text-lg">
                             <ProviderIcon providerId={group.id} />
@@ -286,7 +286,7 @@ export const IntegrationCredentialsTable = ({
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-4 py-2.5">
                         <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
                           {group.credentialCount}
                         </span>
@@ -294,18 +294,18 @@ export const IntegrationCredentialsTable = ({
                           {group.credentials.map((credential) => credential.name).join(', ')}
                         </p>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-4 py-2.5">
                         <span className="whitespace-nowrap text-xs text-neutral-600 dark:text-neutral-400">
                           Used by {plural(group.usageCount, 'integration')}
                         </span>
                       </td>
-                      <td className="px-4 py-4 text-xs text-neutral-600 dark:text-neutral-400">
+                      <td className="px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
                         <RelativeDate value={group.createdAt} />
                       </td>
-                      <td className="px-4 py-4 text-xs text-neutral-600 dark:text-neutral-400">
+                      <td className="px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
                         <RelativeDate value={group.updatedAt} />
                       </td>
-                      <td className="px-4 py-4 text-right">
+                      <td className="px-4 py-2.5 text-right">
                         <Button
                           type="button"
                           variant="secondary"
@@ -337,7 +337,7 @@ export const IntegrationCredentialsTable = ({
                                     credential.id === highlightedCredentialId ? 'true' : undefined
                                   }
                                   className={clsx(
-                                    'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-3 transition-colors dark:bg-neutral-900',
+                                    'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-2 transition-colors dark:bg-neutral-900',
                                     credential.id === highlightedCredentialId
                                       ? 'border-emerald-500/60 bg-emerald-500/[0.055] ring-1 ring-emerald-500/30 dark:bg-emerald-500/[0.08]'
                                       : 'border-neutral-500/20'
