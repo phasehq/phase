@@ -364,9 +364,14 @@ describe('Save on an existing sync', () => {
 
       await pickEnvironment('Development')
       await act(async () => submitButton().click())
+      // Its settings stay as stored, so they aren't sent
       expect(
-        mockMutate.mock.calls.map(([{ variables }]) => [variables.syncId, variables.envId])
-      ).toEqual([['sync-1', 'env-1']])
+        mockMutate.mock.calls.map(([{ variables }]) => [
+          variables.syncId,
+          variables.envId,
+          variables.options,
+        ])
+      ).toEqual([['sync-1', 'env-1', undefined]])
     }
   )
 
