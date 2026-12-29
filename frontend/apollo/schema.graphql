@@ -180,6 +180,7 @@ type OrganisationPlanType {
   seatsUsed: SeatsUsed
   appCount: Int
   agentCount: Int
+  viewerHasCreatedAgent: Boolean
 }
 
 type SeatsUsed {
