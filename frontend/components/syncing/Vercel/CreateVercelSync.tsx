@@ -70,6 +70,8 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
   const [vercelTeam, setVercelTeam] = useState<VercelTeamProjectsType | null>(null)
   const [vercelProject, setVercelProject] = useState<VercelProjectType | null>(null)
   const [vercelEnvironment, setVercelEnvironment] = useState<VercelEnvironmentType | null>(null)
+  // The environment an existing sync sends to, when the project no longer lists it
+  const [missingEnvironment, setMissingEnvironment] = useState<string | null>(null)
   const [secretType, setSecretType] = useState<string>(stored.secret_type ?? 'encrypted')
 
   const checkCredentials = async () => {
@@ -92,13 +94,16 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
       null
     const project = team?.projects?.find((p) => p?.id === projectId) ?? null
     const envSlug = vercelEnvironment ? vercelEnvironment.slug : stored.environment
-    const environment =
-      project?.environments?.find((env) => env?.slug === envSlug) ?? productionOf(project)
+    // Production only when none was chosen: an environment that's gone isn't swapped for it
+    const environment = envSlug
+      ? project?.environments?.find((env) => env?.slug === envSlug) ?? null
+      : productionOf(project)
 
     setVercelTeams(teams)
     setVercelTeam(team)
     setVercelProject(project)
     setVercelEnvironment(environment)
+    setMissingEnvironment(project && envSlug && !environment ? envSlug : null)
     setCredentialsValid(true)
   }
 
@@ -108,17 +113,25 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
     setVercelTeam(team)
     setVercelProject(null)
     setVercelEnvironment(null)
+    setMissingEnvironment(null)
   }
 
   const handleProjectChange = (project: VercelProjectType | null) => {
     setVercelProject(project)
     // Production, as the sync mutation defaults to
     setVercelEnvironment(productionOf(project))
+    setMissingEnvironment(null)
+  }
+
+  const handleEnvironmentChange = (environment: VercelEnvironmentType | null) => {
+    setVercelEnvironment(environment)
+    setMissingEnvironment(null)
   }
 
   const settings: SyncSettings = [
     [vercelProject?.id, stored.project?.id],
-    [vercelEnvironment?.slug, stored.environment],
+    // Older syncs stored none, and send to production
+    [vercelEnvironment?.slug, stored.environment ?? 'production'],
     [secretType, stored.secret_type ?? 'encrypted'],
   ]
 
@@ -203,28 +216,36 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
                 itemDetail={(project) => project.id}
                 disabled={!vercelTeam}
               />
-              <SyncCombobox
-                label="Project environment"
-                items={environments}
-                value={vercelEnvironment}
-                onChange={setVercelEnvironment}
-                itemKey={(env) => env.id}
-                itemLabel={(env) => env.name}
-                itemDetail={(env) => env.id}
-                itemBadge={(env) =>
-                  env.type ? (
-                    <span
-                      className={clsx(
-                        'shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium capitalize',
-                        ENV_TYPE_BADGE[env.type]
-                      )}
-                    >
-                      {env.type}
-                    </span>
-                  ) : null
-                }
-                disabled={!vercelProject}
-              />
+              <div className="min-w-0 space-y-1.5">
+                <SyncCombobox
+                  label="Project environment"
+                  items={environments}
+                  value={vercelEnvironment}
+                  onChange={handleEnvironmentChange}
+                  itemKey={(env) => env.id}
+                  itemLabel={(env) => env.name}
+                  itemDetail={(env) => env.id}
+                  itemBadge={(env) =>
+                    env.type ? (
+                      <span
+                        className={clsx(
+                          'shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium capitalize',
+                          ENV_TYPE_BADGE[env.type]
+                        )}
+                      >
+                        {env.type}
+                      </span>
+                    ) : null
+                  }
+                  disabled={!vercelProject}
+                />
+                {missingEnvironment && (
+                  <p className="text-2xs text-amber-700 dark:text-amber-400">
+                    This project has no environment named{' '}
+                    <span className="font-medium">{missingEnvironment}</span> now. Choose another.
+                  </p>
+                )}
+              </div>
               <SyncPills
                 label="Secret type"
                 value={secretType}

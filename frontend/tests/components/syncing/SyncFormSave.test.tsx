@@ -375,6 +375,28 @@ describe('Save on an existing sync', () => {
     }
   )
 
+  it("doesn't take production for a Vercel environment the project no longer lists", async () => {
+    await render(
+      'vercel',
+      makeSync({
+        team: { id: 'team-1', name: 'Acme' },
+        project: { id: 'prj-1', name: 'web' },
+        environment: 'staging',
+        secret_type: 'encrypted',
+      })
+    )
+    expect(container.textContent).toContain('This project has no environment named staging now')
+    const environment = Array.from(container.querySelectorAll<HTMLInputElement>('input')).find(
+      (input) => input.closest('div')?.parentElement?.textContent?.startsWith('Project environment')
+    )
+    expect(environment?.value).toBe('')
+
+    // Another change can't be saved until an environment is chosen
+    await pickEnvironment('Development')
+    await act(async () => submitButton().click())
+    expect(mockMutate).not.toHaveBeenCalled()
+  })
+
   // [service, what its first step needs besides credentials]
   it.each([
     ['aws_parameter_store', ''],
