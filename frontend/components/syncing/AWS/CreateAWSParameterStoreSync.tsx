@@ -38,6 +38,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -149,6 +150,13 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
     setConsentGiven(false)
   }
 
+  const settings: SyncSettings = [
+    [region, stored.region],
+    [normalizeAwsParameterPath(parameterPath.trim()), stored.parameter_path],
+    [configAsString, stored.config_as_string ?? false],
+    [kmsKeyId.trim(), stored.kms_key_id ?? ''],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -163,26 +171,24 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
     } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        region,
-        parameterPath: normalizeAwsParameterPath(parameterPath.trim()),
-        kmsKeyId: kmsKeyId.trim() || null,
-        configAsString,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          region,
+          parameterPath: normalizeAwsParameterPath(parameterPath.trim()),
+          kmsKeyId: kmsKeyId.trim() || null,
+          configAsString,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [region, stored.region],
-    [normalizeAwsParameterPath(parameterPath.trim()), stored.parameter_path],
-    [configAsString, stored.config_as_string ?? false],
-    [kmsKeyId.trim(), stored.kms_key_id ?? ''],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

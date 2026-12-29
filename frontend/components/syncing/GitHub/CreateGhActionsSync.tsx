@@ -22,6 +22,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -136,6 +137,19 @@ export const CreateGhActionsSync = ({ appId, closeModal, sync }: SyncFormProps) 
     setMissingEnvironment(null)
   }
 
+  const orgSettings: SyncSettings = [
+    [selectedOrg?.name, stored.org],
+    [orgVisibility, stored.visibility ?? 'all'],
+  ]
+  const repoSettings: SyncSettings = [
+    [selectedRepo && repoFullName(selectedRepo), storedRepoFullName(stored)],
+    [selectedEnvironment, stored.environment_name],
+  ]
+  const settings: SyncSettings = [
+    [isOrgSync, Boolean(stored.org_sync)],
+    ...(isOrgSync ? orgSettings : repoSettings),
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -150,36 +164,28 @@ export const CreateGhActionsSync = ({ appId, closeModal, sync }: SyncFormProps) 
     } else if (!isOrgSync && missingEnvironment) {
       toast.error('Please select a GitHub environment, or none')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        ...(isOrgSync
-          ? { owner: selectedOrg!.name, orgSync: true, repoVisibility: orgVisibility }
-          : {
-              repoName: selectedRepo!.name,
-              owner: selectedRepo!.owner,
-              environmentName: selectedEnvironment,
-              orgSync: false,
-            }),
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          ...(isOrgSync
+            ? { owner: selectedOrg!.name, orgSync: true, repoVisibility: orgVisibility }
+            : {
+                repoName: selectedRepo!.name,
+                owner: selectedRepo!.owner,
+                environmentName: selectedEnvironment,
+                orgSync: false,
+              }),
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const orgSettings: [unknown, unknown][] = [
-    [selectedOrg?.name, stored.org],
-    [orgVisibility, stored.visibility ?? 'all'],
-  ]
-  const repoSettings: [unknown, unknown][] = [
-    [selectedRepo && repoFullName(selectedRepo), storedRepoFullName(stored)],
-    [selectedEnvironment, stored.environment_name],
-  ]
-  const unchanged = isUnchanged(sync, source, credential, [
-    [isOrgSync, Boolean(stored.org_sync)],
-    ...(isOrgSync ? orgSettings : repoSettings),
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const visibility = VISIBILITY_OPTIONS.find((option) => option.value === orgVisibility)
 

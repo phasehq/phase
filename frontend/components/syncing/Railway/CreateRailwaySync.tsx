@@ -24,6 +24,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -102,6 +103,12 @@ export const CreateRailwaySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     setMissingService(null)
   }
 
+  const settings: SyncSettings = [
+    [railwayProject?.id, stored.project?.id],
+    [railwayEnvironment?.id, stored.environment?.id],
+    [railwayService?.id, stored.service?.id],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -114,26 +121,25 @@ export const CreateRailwaySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     } else if (missingService) {
       toast.error('Please select a Railway service, or none')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        railwayProject: { id: railwayProject.id, name: railwayProject.name },
-        railwayEnvironment: { id: railwayEnvironment.id, name: railwayEnvironment.name },
-        railwayService: railwayService
-          ? { id: railwayService.id, name: railwayService.name }
-          : null,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          railwayProject: { id: railwayProject.id, name: railwayProject.name },
+          railwayEnvironment: { id: railwayEnvironment.id, name: railwayEnvironment.name },
+          railwayService: railwayService
+            ? { id: railwayService.id, name: railwayService.name }
+            : null,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [railwayProject?.id, stored.project?.id],
-    [railwayEnvironment?.id, stored.environment?.id],
-    [railwayService?.id, stored.service?.id],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

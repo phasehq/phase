@@ -19,6 +19,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -83,6 +84,11 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
     setPathIsCustom(true)
   }
 
+  const settings: SyncSettings = [
+    [nomadPath, stored.path],
+    [nomadNamespace, stored.namespace ?? DEFAULT_NAMESPACE],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -91,22 +97,22 @@ export const CreateNomadSync = ({ appId, closeModal, sync }: SyncFormProps) => {
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        nomadPath,
-        nomadNamespace,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          nomadPath,
+          nomadNamespace,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [nomadPath, stored.path],
-    [nomadNamespace, stored.namespace ?? DEFAULT_NAMESPACE],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

@@ -25,6 +25,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -147,6 +148,12 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
 
   const secretName = secretChoice === 'existing' ? kvSecret?.name ?? '' : newSecretName
 
+  const settings: SyncSettings = [
+    [vaultUri.trim().replace(/\/+$/, ''), stored.vault_uri],
+    [syncMode, stored.sync_mode ?? 'individual'],
+    [syncMode === 'blob' ? secretName : null, stored.secret_name],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -165,24 +172,23 @@ export const CreateAzureKeyVaultSync = ({ appId, closeModal, sync }: SyncFormPro
     } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        vaultUri: vaultUri.trim(),
-        syncMode,
-        secretName: syncMode === 'blob' ? secretName : null,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          vaultUri: vaultUri.trim(),
+          syncMode,
+          secretName: syncMode === 'blob' ? secretName : null,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [vaultUri.trim().replace(/\/+$/, ''), stored.vault_uri],
-    [syncMode, stored.sync_mode ?? 'individual'],
-    [syncMode === 'blob' ? secretName : null, stored.secret_name],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

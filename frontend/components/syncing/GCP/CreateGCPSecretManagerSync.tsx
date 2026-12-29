@@ -36,6 +36,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -187,6 +188,14 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
     setConsentGiven(false)
   }
 
+  const settings: SyncSettings = [
+    [projectId.trim(), stored.project_id],
+    [location, stored.location ?? GCP_GLOBAL_LOCATION],
+    [syncMode, stored.sync_mode ?? 'individual'],
+    syncMode === 'blob' ? [secretName, stored.secret_name] : [prefix.trim(), stored.prefix ?? ''],
+    [kmsKeyName.trim(), stored.kms_key_name ?? ''],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -203,29 +212,26 @@ export const CreateGCPSecretManagerSync = ({ appId, closeModal, sync }: SyncForm
     } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        projectId: projectId.trim(),
-        location,
-        syncMode,
-        secretName: syncMode === 'blob' ? secretName : null,
-        prefix: syncMode === 'individual' ? prefix.trim() : null,
-        kmsKeyName: kmsKeyName.trim() || null,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          projectId: projectId.trim(),
+          location,
+          syncMode,
+          secretName: syncMode === 'blob' ? secretName : null,
+          prefix: syncMode === 'individual' ? prefix.trim() : null,
+          kmsKeyName: kmsKeyName.trim() || null,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [projectId.trim(), stored.project_id],
-    [location, stored.location ?? GCP_GLOBAL_LOCATION],
-    [syncMode, stored.sync_mode ?? 'individual'],
-    syncMode === 'blob' ? [secretName, stored.secret_name] : [prefix.trim(), stored.prefix ?? ''],
-    [kmsKeyName.trim(), stored.kms_key_name ?? ''],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const consentPoints =
     syncMode === 'individual'

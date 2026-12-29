@@ -30,6 +30,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -205,6 +206,17 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
     ? selectedGroup && { id: selectedGroup.id, path: selectedGroup.fullPath }
     : selectedProject && { id: selectedProject.id, path: selectedProject.pathWithNamespace }
 
+  const settings: SyncSettings = [
+    [isGroup, storedIsGroup],
+    // Older syncs only stored the path
+    stored.resource_id
+      ? [resource?.id, stored.resource_id]
+      : [resource?.path, stored.resource_path],
+    [isMasked, Boolean(stored.masked)],
+    [isProtected, Boolean(stored.protected)],
+    [environmentScope.trim(), storedScope],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -217,32 +229,26 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
     } else if (!isValidGitLabEnvironmentScope(environmentScope)) {
       toast.error('Please enter a valid GitLab environment scope!')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        resourcePath: resource.path,
-        resourceId: resource.id,
-        isGroup,
-        masked: isMasked,
-        protected: isProtected,
-        environmentScope,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          resourcePath: resource.path,
+          resourceId: resource.id,
+          isGroup,
+          masked: isMasked,
+          protected: isProtected,
+          environmentScope,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [isGroup, storedIsGroup],
-    // Older syncs only stored the path
-    stored.resource_id
-      ? [resource?.id, stored.resource_id]
-      : [resource?.path, stored.resource_path],
-    [isMasked, Boolean(stored.masked)],
-    [isProtected, Boolean(stored.protected)],
-    [environmentScope.trim(), storedScope],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

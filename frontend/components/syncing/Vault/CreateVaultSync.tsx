@@ -19,6 +19,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -81,6 +82,11 @@ export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
     setPathIsCustom(true)
   }
 
+  const settings: SyncSettings = [
+    [engine, stored.engine ?? DEFAULT_ENGINE],
+    [vaultPath, stored.path],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -89,22 +95,22 @@ export const CreateVaultSync = ({ appId, closeModal, sync }: SyncFormProps) => {
     if (!credential || !source.env) {
       toast.error('Please select an environment to sync')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        engine,
-        vaultPath,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          engine,
+          vaultPath,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [engine, stored.engine ?? DEFAULT_ENGINE],
-    [vaultPath, stored.path],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

@@ -26,6 +26,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -115,6 +116,12 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
     setVercelEnvironment(productionOf(project))
   }
 
+  const settings: SyncSettings = [
+    [vercelProject?.id, stored.project?.id],
+    [vercelEnvironment?.slug, stored.environment],
+    [secretType, stored.secret_type ?? 'encrypted'],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -129,27 +136,26 @@ export const CreateVercelSync = ({ appId, closeModal, sync }: SyncFormProps) => 
     } else if (!vercelEnvironment) {
       toast.error('Please select a Vercel environment!')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        projectId: vercelProject.id,
-        projectName: vercelProject.name,
-        teamId: vercelTeam.id,
-        teamName: vercelTeam.teamName,
-        environment: vercelEnvironment.slug,
-        secretType,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          projectId: vercelProject.id,
+          projectName: vercelProject.name,
+          teamId: vercelTeam.id,
+          teamName: vercelTeam.teamName,
+          environment: vercelEnvironment.slug,
+          secretType,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [vercelProject?.id, stored.project?.id],
-    [vercelEnvironment?.slug, stored.environment],
-    [secretType, stored.secret_type ?? 'encrypted'],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const projects = (vercelTeam?.projects ?? []).filter(
     (project): project is VercelProjectType => project !== null

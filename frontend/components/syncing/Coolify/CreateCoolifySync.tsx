@@ -25,6 +25,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -83,6 +84,11 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     setConsentGiven(false)
   }
 
+  const settings: SyncSettings = [
+    [application?.id, stored.application_uuid],
+    [syncPreview, stored.sync_preview ?? false],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -95,23 +101,23 @@ export const CreateCoolifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync does')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        applicationUuid: application.id,
-        applicationName: application.name,
-        syncPreview,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          applicationUuid: application.id,
+          applicationName: application.name,
+          syncPreview,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [application?.id, stored.application_uuid],
-    [syncPreview, stored.sync_preview ?? false],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const consentPoints = [
     `Phase will delete ${syncPreview ? 'production and preview' : 'production'} variables in this Coolify application that aren't in this environment and path, including ones created in Coolify. Deleted variables can't be restored`,

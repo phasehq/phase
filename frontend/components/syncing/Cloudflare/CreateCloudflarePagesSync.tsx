@@ -20,6 +20,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -71,6 +72,11 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const settings: SyncSettings = [
+    [cfProject?.name, stored.project_name],
+    [cfEnv, stored.environment],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -81,23 +87,23 @@ export const CreateCloudflarePagesSync = ({ appId, closeModal, sync }: SyncFormP
     } else if (!cfProject) {
       toast.error('Please select a Cloudflare Pages project')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        projectName: cfProject.name,
-        deploymentId: cfProject.deploymentId,
-        projectEnv: cfEnv,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          projectName: cfProject.name,
+          deploymentId: cfProject.deploymentId,
+          projectEnv: cfEnv,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [cfProject?.name, stored.project_name],
-    [cfEnv, stored.environment],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

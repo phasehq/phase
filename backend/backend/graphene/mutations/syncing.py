@@ -1275,7 +1275,7 @@ class CreateGitHubDependabotSync(SyncMutation):
                     other_sync.options.get("org_sync")
                     and other_sync.options.get("org") == options["org"]
                     and other_sync.options.get("visibility", "all")
-                    == options["visibility"]
+                    == options.get("visibility", "all")
                 ):
                     return "A sync already exists for this GitHub organization!"
             elif other_sync.options == options:
@@ -1662,14 +1662,16 @@ class CreateGCPSecretManagerSync(SyncMutation):
     def find_conflict(cls, env, credential, options, exclude_sync_id=None):
         # Checked org-wide, not per app: two syncs writing the same secret
         # names would fail against each other's ownership labels.
-        target_key = "secret_name" if options["sync_mode"] == "blob" else "prefix"
+        # Options as stored, when only the credentials change: older ones have no mode
+        sync_mode = options.get("sync_mode", "individual")
+        target_key = "secret_name" if sync_mode == "blob" else "prefix"
         for other_sync in cls.other_syncs(env, exclude_sync_id, org_wide=True):
             if (
                 other_sync.options.get("project_id") == options["project_id"]
                 and other_sync.options.get("location") == options["location"]
-                and other_sync.options.get("sync_mode", "individual")
-                == options["sync_mode"]
-                and other_sync.options.get(target_key, "") == options[target_key]
+                and other_sync.options.get("sync_mode", "individual") == sync_mode
+                and other_sync.options.get(target_key, "")
+                == options.get(target_key, "")
             ):
                 return (
                     "Another sync already writes to these secrets in this project "

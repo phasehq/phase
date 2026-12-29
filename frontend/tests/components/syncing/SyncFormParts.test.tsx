@@ -54,6 +54,7 @@ import {
   SyncTextField,
 } from '@/components/syncing/SyncFormParts'
 import {
+  SyncSettings,
   SyncVariables,
   storedOptions,
   useSaveSync,
@@ -96,6 +97,16 @@ const variables: SyncVariables = {
   environment: 'preview',
 }
 
+// Each as [in the form, stored]
+const changedSettings: SyncSettings = [
+  ['prj_2', 'prj_1'],
+  ['preview', 'production'],
+]
+const sameSettings: SyncSettings = [
+  ['prj_1', 'prj_1'],
+  ['production', 'production'],
+]
+
 describe('sync form parts', () => {
   let container: HTMLDivElement
   let root: Root
@@ -113,7 +124,7 @@ describe('sync form parts', () => {
   })
 
   const renderSave = async (props: { sync?: EnvironmentSyncType; closeModal: () => void }) => {
-    let save: (vars: SyncVariables) => Promise<boolean> = async () => false
+    let save: (vars: SyncVariables, settings: SyncSettings) => Promise<boolean> = async () => false
     const Harness = () => {
       save = useSaveSync({
         appId: 'app-1',
@@ -123,7 +134,7 @@ describe('sync form parts', () => {
       return null
     }
     await act(async () => root.render(<Harness />))
-    return (vars: SyncVariables) => save(vars)
+    return (vars: SyncVariables, settings: SyncSettings = changedSettings) => save(vars, settings)
   }
 
   describe('useSaveSync', () => {
@@ -173,6 +184,20 @@ describe('sync form parts', () => {
         envId: 'env-2',
         path: '/',
         credentialId: 'cred-2',
+      })
+    })
+
+    it('leaves out the options when no setting changed, so they stay as stored', async () => {
+      const save = await renderSave({ sync, closeModal: jest.fn() })
+
+      await save({ ...variables, path: '/', credentialId: 'cred-2' }, sameSettings)
+
+      expect(mockUpdate.mock.calls[0][0].variables).toEqual({
+        syncId: 'sync-1',
+        envId: undefined,
+        path: '/',
+        credentialId: 'cred-2',
+        options: undefined,
       })
     })
 

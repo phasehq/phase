@@ -21,6 +21,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -93,6 +94,18 @@ export const CreateGhDependabotSync = ({ appId, closeModal, sync }: SyncFormProp
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const orgSettings: SyncSettings = [
+    [selectedOrg?.name, stored.org],
+    [orgVisibility, stored.visibility ?? 'all'],
+  ]
+  const repoSettings: SyncSettings = [
+    [selectedRepo && repoFullName(selectedRepo), storedRepoFullName(stored)],
+  ]
+  const settings: SyncSettings = [
+    [isOrgSync, Boolean(stored.org_sync)],
+    ...(isOrgSync ? orgSettings : repoSettings),
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -105,30 +118,23 @@ export const CreateGhDependabotSync = ({ appId, closeModal, sync }: SyncFormProp
     } else if (!isOrgSync && !selectedRepo) {
       toast.error('Please select a repo to sync with!')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        ...(isOrgSync
-          ? { owner: selectedOrg!.name, orgSync: true, repoVisibility: orgVisibility }
-          : { repoName: selectedRepo!.name, owner: selectedRepo!.owner, orgSync: false }),
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          ...(isOrgSync
+            ? { owner: selectedOrg!.name, orgSync: true, repoVisibility: orgVisibility }
+            : { repoName: selectedRepo!.name, owner: selectedRepo!.owner, orgSync: false }),
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const orgSettings: [unknown, unknown][] = [
-    [selectedOrg?.name, stored.org],
-    [orgVisibility, stored.visibility ?? 'all'],
-  ]
-  const repoSettings: [unknown, unknown][] = [
-    [selectedRepo && repoFullName(selectedRepo), storedRepoFullName(stored)],
-  ]
-  const unchanged = isUnchanged(sync, source, credential, [
-    [isOrgSync, Boolean(stored.org_sync)],
-    ...(isOrgSync ? orgSettings : repoSettings),
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const visibility = VISIBILITY_OPTIONS.find((option) => option.value === orgVisibility)
 

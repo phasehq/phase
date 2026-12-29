@@ -26,6 +26,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -112,6 +113,12 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
 
   const resource = resourceType === RenderResourceType.Service ? renderService : renderEnvgroup
 
+  const settings: SyncSettings = [
+    [resourceType, storedType],
+    [resource?.id, stored.resource_id],
+    [secretFileName, stored.secret_file_name ?? ''],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -122,25 +129,24 @@ export const CreateRenderSync = ({ appId, closeModal, sync }: SyncFormProps) => 
     } else if (!resource) {
       toast.error('Please select a Render Service or Environment Group')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        resourceId: resource.id,
-        resourceName: resource.name,
-        resourceType,
-        secretFileName: secretFileName || null,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          resourceId: resource.id,
+          resourceName: resource.name,
+          resourceType,
+          secretFileName: secretFileName || null,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [resourceType, storedType],
-    [resource?.id, stored.resource_id],
-    [secretFileName, stored.secret_file_name ?? ''],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

@@ -400,6 +400,49 @@ def test_a_new_token_for_the_same_gitlab_instance_is_not_held_up(mocks, monkeypa
     sync.save.assert_called_once_with(update_fields=["authentication", "updated_at"])
 
 
+def test_syncs_from_before_environment_scopes_keep_their_options(mocks, monkeypatch):
+    """Two of them to one project could always be combined, and still can: only an edit of a
+    sync's GitLab settings gives it a scope, and checks it against the other."""
+    stored = {
+        "resource_path": "acme/web",
+        "resource_id": "42",
+        "is_group": False,
+        "masked": False,
+        "protected": False,
+    }
+    sync = mocks.add_sync(service="gitlab_ci", options=dict(stored))
+    mocks.add_sync(sync_id="sync-2", service="gitlab_ci", options=dict(stored), env_id="env-2")
+    monkeypatch.setattr(mutations, "get_gitlab_host", lambda credentials: "gitlab.com")
+    monkeypatch.setattr(mutations, "get_sync_gitlab_host", lambda sync: "gitlab.com")
+    mutations.ProviderCredentials.integrations.get(id="cred-2").credentials = {}
+
+    _update(path="/backend", credential_id="cred-2")
+
+    assert sync.options == stored
+    sync.save.assert_called_once_with(update_fields=["path", "authentication", "updated_at"])
+
+
+@pytest.mark.parametrize(
+    ("service", "stored"),
+    [
+        ("gcp_secret_manager", {"project_id": "my-project", "location": "global"}),
+        ("github_dependabot", {"org": "acme", "org_sync": True}),
+    ],
+)
+def test_new_credentials_are_checked_with_options_stored_in_an_older_shape(
+    mocks, service, stored
+):
+    mocks.add_sync(service=service, options=dict(stored), credential_id="cred-gcp")
+    other = mocks.add_sync(
+        sync_id="sync-2", service=service, options=dict(stored), env_id="env-2"
+    )
+
+    with pytest.raises(GraphQLError, match="already"):
+        _update(sync_id="sync-2", credential_id="cred-gcp")
+
+    other.save.assert_not_called()
+
+
 # ---- Every service --------------------------------------------------------------------
 
 

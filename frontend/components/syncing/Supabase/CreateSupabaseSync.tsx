@@ -19,6 +19,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -63,6 +64,8 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const settings: SyncSettings = [[project?.id, stored.project_ref]]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -73,19 +76,22 @@ export const CreateSupabaseSync = ({ appId, closeModal, sync }: SyncFormProps) =
     } else if (!project) {
       toast.error('Please select a Supabase project')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        projectRef: project.id,
-        projectName: project.name,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          projectRef: project.id,
+          projectName: project.name,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [[project?.id, stored.project_ref]])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

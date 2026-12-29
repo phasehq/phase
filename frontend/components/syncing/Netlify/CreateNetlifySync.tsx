@@ -33,6 +33,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -134,6 +135,13 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     setConsentGiven(false)
   }
 
+  const settings: SyncSettings = [
+    [site?.id, stored.site?.id],
+    [context, stored.context],
+    [context === 'branch' ? branch.trim() : null, stored.branch],
+    [secretAllowed && secret, stored.secret ?? false],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -148,26 +156,24 @@ export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) =>
     } else if (!sync && !consentGiven) {
       toast.error('Please confirm that you understand what this sync will change')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        siteId: site.id,
-        context,
-        branch: context === 'branch' ? branch.trim() : null,
-        secret: secretAllowed && secret,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          siteId: site.id,
+          context,
+          branch: context === 'branch' ? branch.trim() : null,
+          secret: secretAllowed && secret,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [site?.id, stored.site?.id],
-    [context, stored.context],
-    [context === 'branch' ? branch.trim() : null, stored.branch],
-    [secretAllowed && secret, stored.secret ?? false],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   const sites = sitesOf(team)
   const contextOption = NETLIFY_CONTEXTS.find((option) => option.id === context) ?? null

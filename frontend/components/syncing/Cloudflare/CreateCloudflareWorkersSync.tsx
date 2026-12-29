@@ -19,6 +19,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -63,6 +64,8 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
 
   const opening = useOpenOnSettings(sync, checkCredentials)
 
+  const settings: SyncSettings = [[cfWorker?.name, stored.worker_name]]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -73,18 +76,21 @@ export const CreateCloudflareWorkersSync = ({ appId, closeModal, sync }: SyncFor
     } else if (!cfWorker) {
       toast.error('Please select a Cloudflare Worker')
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        workerName: cfWorker.name,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          workerName: cfWorker.name,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [[cfWorker?.name, stored.worker_name]])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">

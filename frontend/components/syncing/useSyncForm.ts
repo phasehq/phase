@@ -36,22 +36,25 @@ export const useSyncSource = (appId: string, sync?: EnvironmentSyncType) => {
 
 export type SyncSource = ReturnType<typeof useSyncSource>
 
-/**
- * Whether saving would leave the sync as it is: its source, its credentials, and each of its
- * settings, given as [in the form, stored]
- */
+/** A service's settings, each as [in the form, stored] */
+export type SyncSettings = [inForm: unknown, stored: unknown][]
+
+export const settingsChanged = (settings: SyncSettings) =>
+  settings.some(([inForm, stored]) => (inForm ?? null) !== (stored ?? null))
+
+/** Whether saving would leave the sync as it is: its source, its credentials and its settings */
 export const isUnchanged = (
   sync: EnvironmentSyncType | undefined,
   source: Pick<SyncSource, 'env' | 'path'>,
   credential: ProviderCredentialsType | null,
-  settings: [inForm: unknown, stored: unknown][]
+  settings: SyncSettings
 ) =>
   sync !== undefined &&
   // Null until the app's environments load
   (source.env === null || source.env.id === sync.environment.id) &&
   normalizeSecretPath(source.path) === normalizeSecretPath(sync.path) &&
   credential?.id === sync.authentication?.id &&
-  settings.every(([inForm, stored]) => (inForm ?? null) === (stored ?? null))
+  !settingsChanged(settings)
 
 /**
  * When editing, runs the form's credentials step once with the sync's own credentials, so
@@ -93,17 +96,20 @@ export const useSaveSync = ({
   const [create, { loading: creating }] = useMutation(createMutation, { context })
   const [update, { loading: updating }] = useMutation(UpdateSyncSettings, { context })
 
-  const save = async ({ envId, path, credentialId, ...options }: SyncVariables) => {
+  const save = async (
+    { envId, path, credentialId, ...options }: SyncVariables,
+    settings: SyncSettings
+  ) => {
     try {
       if (sync) {
         await update({
           variables: {
             syncId: sync.id,
-            // Only what changed, so an unchanged source or credential isn't checked again
+            // Only what changed, so an unchanged source, credential or setting isn't checked again
             envId: envId === sync.environment.id ? undefined : envId,
             path: path === sync.path ? undefined : path,
             credentialId: credentialId === sync.authentication?.id ? undefined : credentialId,
-            options,
+            options: settingsChanged(settings) ? options : undefined,
           },
           refetchQueries,
         })

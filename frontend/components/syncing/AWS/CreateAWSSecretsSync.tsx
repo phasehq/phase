@@ -21,6 +21,7 @@ import {
 import {
   isUnchanged,
   storedOptions,
+  SyncSettings,
   useOpenOnSettings,
   useSaveSync,
   useSyncSource,
@@ -93,6 +94,11 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
 
   const secretName = secretChoice === 'existing' ? awsSecret?.name : newSecretName.trim()
 
+  const settings: SyncSettings = [
+    [secretName, stored.secret_name],
+    [kmsKeyId.trim(), stored.kms_id ?? ''],
+  ]
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
 
@@ -107,22 +113,22 @@ export const CreateAWSSecretsSync = ({ appId, closeModal, sync }: SyncFormProps)
           : 'Please enter a name for the new AWS Secret'
       )
     } else {
-      await save({
-        envId: source.env.id,
-        path: source.path,
-        credentialId: credential.id,
-        secretName,
-        kmsId: kmsKeyId.trim() || null,
-      })
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
+          secretName,
+          kmsId: kmsKeyId.trim() || null,
+        },
+        settings
+      )
     }
   }
 
   if (opening) return <SyncFormLoading />
 
-  const unchanged = isUnchanged(sync, source, credential, [
-    [secretName, stored.secret_name],
-    [kmsKeyId.trim(), stored.kms_id ?? ''],
-  ])
+  const unchanged = isUnchanged(sync, source, credential, settings)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
