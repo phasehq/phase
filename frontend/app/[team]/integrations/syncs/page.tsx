@@ -62,10 +62,9 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
 
   const NewSyncMenu = () => {
     const [searchQuery, setSearchQuery] = useState('')
+    const query = searchQuery.trim().toLowerCase()
     const filteredApps =
-      searchQuery === ''
-        ? apps
-        : apps.filter((app: AppType) => app?.name?.toLowerCase().includes(searchQuery))
+      query === '' ? apps : apps.filter((app: AppType) => app?.name?.toLowerCase().includes(query))
     return (
       <Menu as="div" className="relative group">
         {({ open }) => (
