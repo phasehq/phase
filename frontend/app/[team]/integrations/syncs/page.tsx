@@ -35,7 +35,7 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
     : false
 
   const userCanCreateIntegrations = organisation
-    ? userHasPermission(organisation.role?.permissions, 'Integrations', 'read', true)
+    ? userHasPermission(organisation.role?.permissions, 'Integrations', 'create', true)
     : false
   const userCanReadApps = organisation
     ? userHasPermission(organisation.role?.permissions, 'Apps', 'read')
