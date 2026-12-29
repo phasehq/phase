@@ -10,7 +10,10 @@ from api.utils.syncing.aws.auth import (
     get_aws_assume_role_credentials,
 )
 from api.utils.syncing.aws.secrets_manager import sync_aws_secrets
-from api.utils.syncing.aws.parameter_store import sync_aws_parameter_store
+from api.utils.syncing.aws.parameter_store import (
+    same_destination,
+    sync_aws_parameter_store,
+)
 from api.utils.syncing.github.actions import (
     get_gh_actions_credentials,
     sync_github_secrets,
@@ -40,6 +43,7 @@ from api.utils.syncing.coolify.main import sync_coolify_secrets
 from api.utils.syncing.azure.auth import get_azure_credential
 from api.utils.syncing.gcp.auth import get_gcp_credentials
 from api.utils.syncing.gcp.secret_manager import (
+    may_write_the_same_secrets,
     sync_gcp_secrets_blob,
     sync_gcp_secrets_individual,
 )
@@ -421,7 +425,7 @@ def perform_aws_parameter_store_sync(environment_sync):
             options.get("kms_key_id"),
             options.get("config_as_string", False),
             organisation_id=environment_sync.environment.app.organisation_id,
-            owner_is_active=_environment_sync_exists,
+            owner_is_active=_still_writes_here(environment_sync, same_destination),
         )
 
     handle_sync_event(environment_sync, sync, include_type=True)
@@ -717,12 +721,20 @@ def perform_azure_kv_sync(environment_sync):
         )
 
 
-def _environment_sync_exists(sync_id):
-    """Whether the sync named by a GCP secret's phase_sync label still exists.
-    A new sync takes over the secrets a deleted one left behind, once their
-    phase_org label shows they're from the same organisation."""
+def _still_writes_here(environment_sync, writes_the_same):
+    """Tells whether the sync named as the owner of what environment_sync finds at
+    its destination still writes there. A sync takes over what a deleted one left
+    behind, or one edited to write elsewhere, once the organisation it's marked
+    with shows they're from the same one."""
     EnvironmentSync = apps.get_model("api", "EnvironmentSync")
-    return EnvironmentSync.objects.filter(id=sync_id, deleted_at=None).exists()
+
+    def owner_is_active(sync_id):
+        owner = EnvironmentSync.objects.filter(id=sync_id, deleted_at=None).first()
+        return owner is not None and writes_the_same(
+            owner.options, environment_sync.options
+        )
+
+    return owner_is_active
 
 
 @job("default", timeout=DEFAULT_TIMEOUT)
@@ -730,7 +742,9 @@ def perform_gcp_sm_sync(environment_sync):
     options = environment_sync.options
     ownership = {
         "organisation_id": environment_sync.environment.app.organisation_id,
-        "owner_is_active": _environment_sync_exists,
+        "owner_is_active": _still_writes_here(
+            environment_sync, may_write_the_same_secrets
+        ),
     }
 
     # Decrypted inside handle_sync_event's error handling, so a credential

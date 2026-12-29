@@ -486,6 +486,36 @@ def test_sync_job_reads_path_and_secrets_as_one_then_lets_go_before_pushing():
     ]
 
 
+
+
+@pytest.mark.parametrize(
+    ("owner_options", "owner_deleted", "still_writes_here"),
+    [
+        ({"region": "eu-west-1", "parameter_path": "/web/prod"}, False, True),
+        # Edited to write elsewhere, so what it wrote here can be taken over
+        ({"region": "eu-west-1", "parameter_path": "/web/staging"}, False, False),
+        ({"region": "eu-west-1", "parameter_path": "/web/prod"}, True, False),
+    ],
+    ids=["writes here", "edited away", "deleted"],
+)
+def test_a_sync_owns_what_it_wrote_only_while_it_still_writes_there(
+    owner_options, owner_deleted, still_writes_here
+):
+    from api.tasks.syncing import _still_writes_here, same_destination
+
+    running = MagicMock(options={"region": "eu-west-1", "parameter_path": "/web/prod"})
+    with patch("api.tasks.syncing.apps.get_model") as mock_get_model:
+        owners = mock_get_model.return_value.objects.filter.return_value
+        owners.first.return_value = None if owner_deleted else MagicMock(options=owner_options)
+
+        owner_is_active = _still_writes_here(running, same_destination)
+
+        assert owner_is_active("sync-owner") is still_writes_here
+    mock_get_model.return_value.objects.filter.assert_called_once_with(
+        id="sync-owner", deleted_at=None
+    )
+
+
 # --- several environments changed together (an app restore) ---
 
 

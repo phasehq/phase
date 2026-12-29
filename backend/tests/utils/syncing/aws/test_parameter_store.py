@@ -387,3 +387,21 @@ def test_the_job_reads_secret_types_and_refuses_a_role_saved_with_access_keys():
     assert handle.call_args.kwargs == {"include_type": True}
     assert not ok and meta["message"] == tasks.ROLE_ARN_OUTSIDE_ASSUME_ROLE_MESSAGE
     sync.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("other", "same"),
+    [
+        ({"region": "eu-west-1", "parameter_path": "/web/prod"}, True),
+        ({"region": "eu-west-1", "parameter_path": "web/prod/"}, True),
+        ({"region": "eu-west-1", "parameter_path": "/web/staging"}, False),
+        ({"region": "eu-west-1", "parameter_path": "/web"}, False),
+        ({"region": "us-east-1", "parameter_path": "/web/prod"}, False),
+    ],
+)
+def test_syncs_write_the_same_parameters_only_at_one_path_and_region(other, same):
+    from api.utils.syncing.aws.parameter_store import same_destination
+
+    options = {"region": "eu-west-1", "parameter_path": "/web/prod"}
+
+    assert same_destination(options, other) is same

@@ -407,6 +407,29 @@ def _format_names(names):
     return shown
 
 
+def may_write_the_same_secrets(options, other_options):
+    """Whether two syncs' options can name the same secret: one written whole, or
+    one per key under a prefix."""
+    if any(
+        options.get(key) != other_options.get(key) for key in ("project_id", "location")
+    ):
+        return False
+
+    def target(sync_options):
+        if sync_options.get("sync_mode") == "blob":
+            return True, sync_options.get("secret_name") or ""
+        return False, sync_options.get("prefix") or ""
+
+    (blob, name), (other_blob, other_name) = target(options), target(other_options)
+    if blob and other_blob:
+        return name == other_name
+    if blob:
+        return name.startswith(other_name)
+    if other_blob:
+        return other_name.startswith(name)
+    return name.startswith(other_name) or other_name.startswith(name)
+
+
 class _SyncRun:
     """Pushes secrets into one project/location and records what happened."""
 
@@ -423,7 +446,7 @@ class _SyncRun:
         }
         self.kms_key_name = kms_key_name
         # Called with another sync's label value; False means that sync was
-        # deleted, so its secrets can be taken over.
+        # deleted or no longer writes here, so its secrets can be taken over.
         self._owner_is_active = owner_is_active
         self._owner_cache = {}
         self.created = 0
@@ -446,9 +469,10 @@ class _SyncRun:
     def _owned_elsewhere(self, labels):
         """Whether a secret another sync wrote still belongs to someone else.
 
-        Only a deleted sync of this organisation gives its secrets up. Syncs
-        are deleted outright, so an unknown sync ID alone can't tell a deleted
-        sync from another instance's: the org label has to match too.
+        A sync of this organisation gives its secrets up once it's deleted, or
+        edited to write elsewhere. Syncs are deleted outright, so an unknown
+        sync ID alone can't tell a deleted sync from another instance's: the org
+        label has to match too.
         """
         if labels.get(ORG_LABEL) != self.org_label or self._owner_is_active is None:
             return True
