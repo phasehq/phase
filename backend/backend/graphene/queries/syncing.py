@@ -17,6 +17,7 @@ from api.models import (
 from backend.api.notifier import notify_slack
 from api.utils.syncing.cloudflare.pages import list_cloudflare_pages
 from api.utils.access.permissions import (
+    member_environment_ids,
     user_can_access_app,
     user_can_access_environment,
     user_has_credential_permission,
@@ -528,6 +529,11 @@ def resolve_gcp_secret_manager_secrets(root, info, credential_id, project_id, lo
 
 
 def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
+    """
+    The syncs of an environment, an app or an organisation. Those of an app or an
+    organisation are only of environments the member holds a key for, as every
+    change to a sync needs.
+    """
 
     # If both app_id and env_id are provided
     if app_id and env_id:
@@ -561,6 +567,7 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
         return EnvironmentSync.objects.filter(
             environment__app__id=app_id,
             environment__deleted_at=None,
+            environment_id__in=member_environment_ids(info.context.user.userId, org),
             deleted_at=None,
         )
 
@@ -597,6 +604,9 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
                 environment__app__organisation_id=org_id,
                 environment__app_id__in=accessible_app_ids,
                 environment__deleted_at=None,
+                environment_id__in=member_environment_ids(
+                    info.context.user.userId, org
+                ),
                 deleted_at=None,
             )
         )
