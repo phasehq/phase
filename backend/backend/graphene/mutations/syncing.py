@@ -95,6 +95,7 @@ from api.models import (
     Organisation,
     OrganisationMember,
     ProviderCredentials,
+    Secret,
     ServerEnvironmentKey,
 )
 from api.services import Providers, ServiceConfig
@@ -1878,6 +1879,18 @@ class UpdateSync(graphene.Mutation):
                 raise GraphQLError("A sync can only move to an environment of its App")
             if not user_can_access_environment(user.userId, env.id):
                 raise GraphQLError("You don't have access to this environment")
+
+        new_path = env_sync.path if path is None else normalize_path_string(path)
+        if (
+            str(env.id) != str(env_sync.environment_id) or new_path != env_sync.path
+        ) and not Secret.objects.filter(
+            environment=env, path=new_path, deleted_at=None
+        ).exists():
+            # Most services take a sync of no secrets as "delete everything"
+            raise GraphQLError(
+                "There are no secrets in this environment and folder. A sync from "
+                "here would remove the secrets it has already sent, so add some first."
+            )
 
         credential = env_sync.authentication
         if credential_id is not None and str(credential_id) != str(

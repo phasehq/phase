@@ -81,8 +81,10 @@ export const SyncPathInput = (props: {
   path: string
   setPath: (path: string) => void
   label?: string
+  /** An existing sync is being pointed here, which takes secrets to send */
+  moved?: boolean
 }) => {
-  const { appId, env, path, setPath, label = 'Path' } = props
+  const { appId, env, path, setPath, label = 'Path', moved } = props
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
   const [query, setQuery] = useState('')
@@ -137,6 +139,9 @@ export const SyncPathInput = (props: {
   }
 
   const envName = env?.name ?? 'this environment'
+  const emptyNote = moved
+    ? "A sync can't be moved here until there are secrets to send."
+    : 'Syncing from here sends no secrets, which on most services removes the ones already there.'
   const viewHref = hrefFor(selectedOption ? selectedPath : '/')
 
   const optionClassName =
@@ -389,15 +394,14 @@ export const SyncPathInput = (props: {
                 <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
                   There&apos;s no folder at <code className="font-mono">{selectedPath}</code> in{' '}
-                  {envName}. Nothing will be synced until it exists.
+                  {envName}. {emptyNote}
                 </span>
               </span>
             ) : (
               <span className="flex items-start gap-1.5 text-amber-600 dark:text-amber-500">
                 <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
-                  No secrets at <code className="font-mono">{selectedPath}</code> yet. Nothing will
-                  be synced until you add some.
+                  No secrets at <code className="font-mono">{selectedPath}</code> yet. {emptyNote}
                 </span>
               </span>
             )}

@@ -33,7 +33,13 @@ export const useSyncSource = (appId: string, sync?: EnvironmentSyncType) => {
       (sync?.environment.id === envId ? sync.environment : null)
     : environments[0] ?? null
 
-  return { environments, env, setEnvId, path, setPath }
+  // An existing sync, pointed at another environment or folder
+  const moved =
+    sync !== undefined &&
+    env !== null &&
+    (env.id !== sync.environment.id || normalizeSecretPath(path) !== normalizeSecretPath(sync.path))
+
+  return { environments, env, setEnvId, path, setPath, moved }
 }
 
 export type SyncSource = ReturnType<typeof useSyncSource>

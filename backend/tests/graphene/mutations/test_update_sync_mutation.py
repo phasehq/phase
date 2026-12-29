@@ -104,6 +104,13 @@ def mocks(monkeypatch):
     monkeypatch.setattr(mutations, "user_has_permission", permission)
     trigger = MagicMock()
     monkeypatch.setattr(mutations, "trigger_sync_tasks", trigger)
+    # (environment id, folder) of every source with secrets
+    sources = {("env-1", "/"), ("env-1", "/backend"), ("env-2", "/"), ("env-2", "/backend")}
+    secret_model = MagicMock()
+    secret_model.objects.filter.side_effect = lambda environment, path, deleted_at: MagicMock(
+        exists=lambda: (environment.id, path) in sources
+    )
+    monkeypatch.setattr(mutations, "Secret", secret_model)
     monkeypatch.setattr(
         mutations,
         "get_netlify_site",
@@ -146,6 +153,7 @@ def mocks(monkeypatch):
         accessible=accessible,
         permission=permission,
         trigger=trigger,
+        sources=sources,
         sync_model=sync_model,
         add_sync=add_sync,
     )
@@ -303,6 +311,31 @@ def test_a_paused_sync_is_saved_but_not_run(mocks):
 
     sync.save.assert_called_once_with(update_fields=["path", "updated_at"])
     mocks.trigger.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "source", [{"path": "/empty"}, {"env_id": "env-2", "path": "/empty"}], ids=["folder", "env"]
+)
+def test_a_sync_isnt_moved_to_a_source_without_secrets(mocks, source):
+    """Most services take a sync of no secrets as "delete everything"."""
+    sync = mocks.add_sync()
+
+    with pytest.raises(GraphQLError, match="no secrets in this environment and folder"):
+        _update(**source)
+
+    sync.save.assert_not_called()
+    mocks.trigger.assert_not_called()
+
+
+def test_a_sync_whose_own_source_is_empty_can_still_be_edited(mocks):
+    sync = mocks.add_sync()
+    mocks.sources.clear()
+
+    _update(credential_id="cred-2", options={**VERCEL_OPTIONS, "environment": "preview"})
+
+    sync.save.assert_called_once_with(
+        update_fields=["authentication", "options", "updated_at"]
+    )
 
 
 # ---- Options --------------------------------------------------------------------------

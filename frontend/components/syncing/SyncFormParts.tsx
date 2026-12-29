@@ -338,6 +338,7 @@ export const SyncSourceFields = ({ appId, source }: { appId: string; source: Syn
         path={source.path}
         setPath={source.setPath}
         label="Folder"
+        moved={source.moved}
       />
     </div>
   </SyncFormSection>
