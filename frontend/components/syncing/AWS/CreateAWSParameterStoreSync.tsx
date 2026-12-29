@@ -89,7 +89,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
     sync?.authentication ?? null
   )
   // The picker's list omits values, so fetch the selected credential's own
-  const { data: credentialData } = useQuery(GetSavedCredential, {
+  const { data: credentialData, loading: loadingCredential } = useQuery(GetSavedCredential, {
     variables: { credentialId: credential?.id },
     skip: !credential?.id,
   })
@@ -101,6 +101,8 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
   // The region picked here or the sync's own; until one is, the credential's
   const [pickedRegion, setPickedRegion] = useState<string | null>(stored.region ?? null)
   const region = pickedRegion ?? savedValues['region'] ?? DEFAULT_REGION
+  // Checked too soon, it would be the default, and then become the credential's unchecked
+  const regionPending = pickedRegion === null && loadingCredential
   const regions = awsRegionsWith(region)
   const [accessError, setAccessError] = useState<string | null>(null)
   const [credentialsValid, setCredentialsValid] = useState(false)
@@ -134,6 +136,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
       toast.error('Please select credentials to use for this sync')
       return
     }
+    if (regionPending) return
 
     setAccessError(null)
     const { error } = await checkAccess({ variables: { credentialId: credential.id, region } })
@@ -209,7 +212,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
             <SyncCombobox<AwsRegion>
               label="Region"
               items={regions}
-              value={regions.find((r) => r.region === region) ?? null}
+              value={regionPending ? null : regions.find((r) => r.region === region) ?? null}
               onChange={(next) => {
                 if (!next) return
                 setPickedRegion(next.region)
@@ -219,7 +222,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
               itemLabel={(r) => r.region}
               itemDetail={(r) => r.regionName}
               itemSearch={(r) => r.regionName}
-              disabled={loading}
+              disabled={loading || regionPending}
             />
           </div>
 
@@ -336,7 +339,7 @@ export const CreateAWSParameterStoreSync = ({ appId, closeModal, sync }: SyncFor
         onSettings={credentialsValid}
         editing={Boolean(sync)}
         unchanged={unchanged}
-        loading={loading || saving}
+        loading={loading || saving || regionPending}
       />
     </form>
   )

@@ -47,10 +47,10 @@ jest.mock('@/graphql/queries/syncing/vault/testAuth.gql', () => 'Document')
 jest.mock('@/graphql/queries/syncing/vercel/getProject.gql', () => 'Document')
 jest.mock('@apollo/client', () => ({
   useQuery: (_: unknown, options?: { skip?: boolean }) => ({
-    data: options?.skip ? undefined : mockRemote,
-    loading: false,
+    data: options?.skip || mockQueriesLoading ? undefined : mockRemote,
+    loading: mockQueriesLoading && !options?.skip,
   }),
-  useLazyQuery: () => [async () => ({ data: mockRemote }), { loading: false }],
+  useLazyQuery: () => [mockLazyQuery, { loading: false }],
   useMutation: () => [mockMutate, { loading: false }],
 }))
 jest.mock('@/contexts/organisationContext', () => ({
@@ -67,6 +67,8 @@ jest.mock('@/components/syncing/ProviderCredentialPicker', () => ({
   ),
 }))
 const mockMutate = jest.fn()
+let mockQueriesLoading = false
+const mockLazyQuery = jest.fn(async (_options?: object) => ({ data: mockRemote }))
 
 // What the services answer, by the queries' field names
 const mockApp = { id: 'app-1', name: 'web' }
@@ -329,6 +331,37 @@ describe('Save on an existing sync', () => {
         .click()
     )
   }
+
+  it("waits for a new Parameter Store sync's credentials to load, to check their own region", async () => {
+    const remote = mockRemote as Record<string, unknown>
+    mockLazyQuery.mockClear()
+    mockQueriesLoading = true
+    try {
+      await render('aws_parameter_store')
+      await act(async () =>
+        Array.from(container.querySelectorAll('button'))
+          .find((button) => button.textContent === 'Pick credential')!
+          .click()
+      )
+      expect(submitButton().disabled).toBe(true)
+
+      mockQueriesLoading = false
+      remote.providerCredential = {
+        id: 'cred-1',
+        credentials: JSON.stringify({ region: 'eu-west-1' }),
+      }
+      await render('aws_parameter_store')
+      expect(submitButton().disabled).toBe(false)
+      await act(async () => submitButton().click())
+
+      expect(mockLazyQuery.mock.calls.map(([options]) => options)).toEqual([
+        { variables: { credentialId: 'cred-1', region: 'eu-west-1' } },
+      ])
+    } finally {
+      mockQueriesLoading = false
+      delete remote.providerCredential
+    }
+  })
 
   it('covers every service with a form', () => {
     const source = readFileSync(join(__dirname, '../../../components/syncing/SyncForm.tsx'), 'utf8')
