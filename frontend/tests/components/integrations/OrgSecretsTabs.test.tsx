@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot, Root } from 'react-dom/client'
 
 let mockData: Record<string, unknown> | undefined
+let mockRevalidating = false
 let mockPermissions: string[] = []
 const mockLeases = jest.fn()
 const mockManage = jest.fn()
@@ -17,7 +18,7 @@ jest.mock('@apollo/client', () => ({
   useQuery: (document: string, options: { skip?: boolean }) => {
     if (options.skip) return { data: undefined, loading: false }
     if (document === 'GetApps') return { data: { apps: [] }, loading: false }
-    return { data: mockData, loading: mockData === undefined }
+    return { data: mockData, loading: mockData === undefined || mockRevalidating }
   },
 }))
 jest.mock('@/contexts/organisationContext', () => ({
@@ -109,6 +110,19 @@ describe('dynamic and rotating secrets tabs', () => {
       ['api', ['b']],
       ['web', ['c', 'a', 'd']],
     ])
+  })
+
+  it('keeps saying there are none while a list known to be empty is read again', async () => {
+    mockData = { dynamicSecrets: [] }
+    mockRevalidating = true
+    try {
+      await render(<DynamicSecrets />)
+    } finally {
+      mockRevalidating = false
+    }
+
+    expect(container.textContent).toContain('No dynamic secrets')
+    expect(container.textContent).not.toContain('0 dynamic secrets')
   })
 
   it("keeps an environment's in one order, wherever the server has them", () => {

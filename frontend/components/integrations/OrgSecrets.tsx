@@ -114,7 +114,8 @@ export const OrgSecrets = <T extends OrgSecret>(props: {
   const { title, description, noun, canRead, secrets, loading, detailOf, graphic, renderRow } =
     props
   const { activeOrganisation: organisation } = useContext(organisationContext)
-  const isEmpty = !loading && !secrets?.length
+  // Also while a list known to be empty is read again
+  const isEmpty = secrets ? secrets.length === 0 : !loading
 
   // Somewhere to go and make the first one
   const { data: appsData, loading: loadingApps } = useQuery(GetApps, {
