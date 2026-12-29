@@ -21,6 +21,108 @@ import { MENU_LIT, MENU_SURFACE } from '@/components/common/menuStyles'
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+/** Picks the app to sync from. Not within the page, or each poll would close it */
+const NewSyncMenu = ({ apps, team }: { apps: AppType[]; team: string }) => {
+  const [searchQuery, setSearchQuery] = useState('')
+  const query = searchQuery.trim().toLowerCase()
+  const filteredApps =
+    query === '' ? apps : apps.filter((app: AppType) => app?.name?.toLowerCase().includes(query))
+  return (
+    <Menu as="div" className="relative group">
+      {({ open }) => (
+        <>
+          <Menu.Button as={Fragment}>
+            <Button type="button" variant="primary" title="Create a new sync" icon={FaPlus}>
+              New sync
+            </Button>
+          </Menu.Button>
+          <Transition
+            enter="transition duration-100 ease-out"
+            enterFrom="transform scale-95 opacity-0"
+            enterTo="transform scale-100 opacity-100"
+            leave="transition duration-75 ease-out"
+            leaveFrom="transform scale-100 opacity-100"
+            leaveTo="transform scale-95 opacity-0"
+            as="div"
+            className="absolute z-10 right-0 origin-bottom-right mt-2"
+          >
+            <Menu.Items as={Fragment}>
+              <div
+                className={clsx(
+                  MENU_SURFACE,
+                  'flex flex-col w-72 max-w-[calc(100vw_-_2rem)] divide-y divide-neutral-500/20 overflow-hidden rounded-lg focus:outline-none'
+                )}
+              >
+                <div className="px-3 pt-2 pb-1 text-2xs font-medium text-neutral-500">
+                  Choose the app to sync from
+                </div>
+                <div>
+                  <div className="relative flex items-center px-2 w-full">
+                    <div className="">
+                      <FaSearch className="text-neutral-500" />
+                    </div>
+                    <input
+                      placeholder="Search apps"
+                      className="custom bg-transparent text-sm"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                    <FaTimesCircle
+                      className={clsx(
+                        'cursor-pointer text-neutral-500 transition-opacity ease absolute right-2',
+                        searchQuery ? 'opacity-100' : 'opacity-0'
+                      )}
+                      role="button"
+                      onClick={() => setSearchQuery('')}
+                    />
+                  </div>
+                </div>
+
+                <div className="max-h-96 overflow-y-auto py-1">
+                  {filteredApps.map((app: AppType) => (
+                    <Menu.Item key={app.id} as={Fragment}>
+                      {({ active }) => (
+                        <Link
+                          href={`/${team}/apps/${app.id}/syncing?newSync=true`}
+                          className={clsx(
+                            'px-3 py-1.5 flex items-center justify-between gap-4 transition-colors',
+                            active && MENU_LIT
+                          )}
+                        >
+                          <div className="text-sm min-w-0 break-words">{app.name}</div>
+                          <FaArrowRight
+                            className={clsx(
+                              'shrink-0 text-[10px]',
+                              active ? 'text-zinc-700 dark:text-zinc-300' : 'text-neutral-400'
+                            )}
+                          />
+                        </Link>
+                      )}
+                    </Menu.Item>
+                  ))}
+                  {filteredApps.length === 0 && searchQuery && (
+                    <EmptyState
+                      title={`No results for "${searchQuery}"`}
+                      subtitle="Try adjusting your search term"
+                      graphic={
+                        <div className="text-neutral-300 dark:text-neutral-700 text-7xl text-center">
+                          <MdSearchOff />
+                        </div>
+                      }
+                    >
+                      <></>
+                    </EmptyState>
+                  )}
+                </div>
+              </div>
+            </Menu.Items>
+          </Transition>
+        </>
+      )}
+    </Menu>
+  )
+}
+
 export default function Integrations(props: { params: Promise<{ team: string }> }) {
   const params = use(props.params)
   const { activeOrganisation: organisation } = useContext(organisationContext)
@@ -60,107 +162,6 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
 
   const noApps = data?.apps.length === 0
 
-  const NewSyncMenu = () => {
-    const [searchQuery, setSearchQuery] = useState('')
-    const query = searchQuery.trim().toLowerCase()
-    const filteredApps =
-      query === '' ? apps : apps.filter((app: AppType) => app?.name?.toLowerCase().includes(query))
-    return (
-      <Menu as="div" className="relative group">
-        {({ open }) => (
-          <>
-            <Menu.Button as={Fragment}>
-              <Button type="button" variant="primary" title="Create a new sync" icon={FaPlus}>
-                New sync
-              </Button>
-            </Menu.Button>
-            <Transition
-              enter="transition duration-100 ease-out"
-              enterFrom="transform scale-95 opacity-0"
-              enterTo="transform scale-100 opacity-100"
-              leave="transition duration-75 ease-out"
-              leaveFrom="transform scale-100 opacity-100"
-              leaveTo="transform scale-95 opacity-0"
-              as="div"
-              className="absolute z-10 right-0 origin-bottom-right mt-2"
-            >
-              <Menu.Items as={Fragment}>
-                <div
-                  className={clsx(
-                    MENU_SURFACE,
-                    'flex flex-col w-72 max-w-[calc(100vw_-_2rem)] divide-y divide-neutral-500/20 overflow-hidden rounded-lg focus:outline-none'
-                  )}
-                >
-                  <div className="px-3 pt-2 pb-1 text-2xs font-medium text-neutral-500">
-                    Choose the app to sync from
-                  </div>
-                  <div>
-                    <div className="relative flex items-center px-2 w-full">
-                      <div className="">
-                        <FaSearch className="text-neutral-500" />
-                      </div>
-                      <input
-                        placeholder="Search apps"
-                        className="custom bg-transparent text-sm"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                      />
-                      <FaTimesCircle
-                        className={clsx(
-                          'cursor-pointer text-neutral-500 transition-opacity ease absolute right-2',
-                          searchQuery ? 'opacity-100' : 'opacity-0'
-                        )}
-                        role="button"
-                        onClick={() => setSearchQuery('')}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="max-h-96 overflow-y-auto py-1">
-                    {filteredApps.map((app: AppType) => (
-                      <Menu.Item key={app.id} as={Fragment}>
-                        {({ active }) => (
-                          <Link
-                            href={`/${params.team}/apps/${app.id}/syncing?newSync=true`}
-                            className={clsx(
-                              'px-3 py-1.5 flex items-center justify-between gap-4 transition-colors',
-                              active && MENU_LIT
-                            )}
-                          >
-                            <div className="text-sm min-w-0 break-words">{app.name}</div>
-                            <FaArrowRight
-                              className={clsx(
-                                'shrink-0 text-[10px]',
-                                active ? 'text-zinc-700 dark:text-zinc-300' : 'text-neutral-400'
-                              )}
-                            />
-                          </Link>
-                        )}
-                      </Menu.Item>
-                    ))}
-                    {filteredApps.length === 0 && searchQuery && (
-                      <EmptyState
-                        title={`No results for "${searchQuery}"`}
-                        subtitle="Try adjusting your search term"
-                        graphic={
-                          <div className="text-neutral-300 dark:text-neutral-700 text-7xl text-center">
-                            <MdSearchOff />
-                          </div>
-                        }
-                      >
-                        <></>
-                      </EmptyState>
-                    )}
-                  </div>
-                </div>
-              </Menu.Items>
-            </Transition>
-          </>
-        )}
-      </Menu>
-    )
-  }
-
   if (loading)
     return (
       <div className="w-full flex items-center justify-center py-40">
@@ -181,7 +182,9 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
                   : 'View and manage secret syncs'}
               </p>
             </div>
-            {!noSyncs && userCanCreateIntegrations && <NewSyncMenu />}
+            {!noSyncs && userCanCreateIntegrations && (
+              <NewSyncMenu apps={apps} team={params.team} />
+            )}
           </div>
 
           {noApps && (
