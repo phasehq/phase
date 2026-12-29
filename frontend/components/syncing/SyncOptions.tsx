@@ -31,8 +31,12 @@ export const SyncOptions = forwardRef<
     openModal: (service?: string) => dialogRef.current?.openModal(service),
   }))
 
+  // Once: not again when the app's first sync takes the services off the page
+  const openedOnLoad = useRef(false)
   useEffect(() => {
-    if (openOnLoad && !showServices && !disabled) dialogRef.current?.openModal()
+    if (openedOnLoad.current || !openOnLoad || disabled) return
+    openedOnLoad.current = true
+    if (!showServices) dialogRef.current?.openModal()
   }, [openOnLoad, showServices, disabled])
 
   return (

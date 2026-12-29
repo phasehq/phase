@@ -2,6 +2,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
 const mockTeams: { current: unknown[] } = { current: [] }
+const mockOpenModal = jest.fn()
 
 jest.mock('@/graphql/queries/syncing/getServices.gql', () => 'GetServiceList', { virtual: true })
 jest.mock('@/graphql/queries/teams/getTeams.gql', () => ({ GetTeams: 'GetTeams' }), {
@@ -23,8 +24,9 @@ jest.mock('@/components/syncing/CreateSyncDialog', () => {
   return {
     CreateSyncDialog: React.forwardRef(function CreateSyncDialog(
       props: { userCanReadEnvs: boolean; userCanCreateIntegrations: boolean },
-      _ref: unknown
+      ref: unknown
     ) {
+      React.useImperativeHandle(ref, () => ({ openModal: mockOpenModal }))
       return (
         <div
           data-testid="create-sync-dialog"
@@ -115,5 +117,42 @@ describe('SyncOptions create-sync permissions', () => {
       userCanReadEnvs: 'true',
       userCanCreateIntegrations: 'false',
     })
+  })
+})
+
+describe('SyncOptions opened from a "New sync" link', () => {
+  let container: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+
+  beforeEach(() => {
+    mockOpenModal.mockClear()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+  })
+
+  const render = (showServices: boolean) =>
+    act(async () =>
+      root.render(<SyncOptions appId={APP_ID} showServices={showServices} openOnLoad />)
+    )
+
+  it('opens the dialog once for an app that has syncs', async () => {
+    await render(false)
+    await render(false)
+    expect(mockOpenModal).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves it closed once the app's first sync is created from the services on the page", async () => {
+    await render(true)
+    expect(mockOpenModal).not.toHaveBeenCalled()
+
+    // The first sync is listed, and the services leave the page
+    await render(false)
+    expect(mockOpenModal).not.toHaveBeenCalled()
   })
 })
