@@ -28,8 +28,14 @@ export const DeleteSyncDialog = forwardRef<DeleteSyncDialogHandle, { sync: Envir
               variables: { appId: sync.environment.app.id },
             },
           ],
+          // Out of every list at once: an organisation's is otherwise only read again on a timer
+          update: (cache) => {
+            cache.evict({ id: cache.identify(sync) })
+            cache.gc()
+          },
         })
-      } finally {
+      } catch {
+        // The error is shown where every request's is; the sync is still here to delete
         setDeleteLoading(false)
       }
     }
