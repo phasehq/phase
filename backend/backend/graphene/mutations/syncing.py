@@ -53,6 +53,7 @@ from api.utils.syncing.gcp.secret_manager import (
 
 from api.utils.syncing.coolify.main import COOLIFY_UUID_PATTERN
 from api.utils.syncing.gitlab.main import (
+    forget_gitlab_resource_id,
     get_gitlab_host,
     get_sync_gitlab_host,
     gitlab_sync_conflict,
@@ -780,15 +781,19 @@ class UpdateProviderCredentials(graphene.Mutation):
             )
 
             if credential.provider == Providers.GITLAB["id"]:
-                check_gitlab_host_change(
-                    EnvironmentSync.objects.filter(
-                        authentication=credential,
-                        service=ServiceConfig.GITLAB_CI["id"],
-                        deleted_at=None,
-                    ).select_related("authentication", "environment__app"),
-                    get_gitlab_host(credentials),
-                    info.context.user,
-                )
+                gitlab_syncs = EnvironmentSync.objects.filter(
+                    authentication=credential,
+                    service=ServiceConfig.GITLAB_CI["id"],
+                    deleted_at=None,
+                ).select_related("authentication", "environment__app")
+                gitlab_host = get_gitlab_host(credentials)
+                check_gitlab_host_change(gitlab_syncs, gitlab_host, info.context.user)
+                for gitlab_sync in gitlab_syncs:
+                    if get_sync_gitlab_host(gitlab_sync) != gitlab_host:
+                        gitlab_sync.options = forget_gitlab_resource_id(
+                            gitlab_sync.options
+                        )
+                        gitlab_sync.save(update_fields=["options"])
 
             bound_connections = list(
                 credential.agent_connections.select_for_update(of=("self",)).filter(
@@ -1818,16 +1823,17 @@ class UpdateSyncAuthentication(graphene.Mutation):
                 "The credential provided does not belong to this organization."
             )
 
+        # As with the switch above: not the path a rename may have moved
+        update_fields = ["authentication", "updated_at"]
         if env_sync.service == ServiceConfig.GITLAB_CI["id"]:
-            check_gitlab_host_change(
-                [env_sync],
-                get_gitlab_host(authentication.credentials),
-                info.context.user,
-            )
+            gitlab_host = get_gitlab_host(authentication.credentials)
+            check_gitlab_host_change([env_sync], gitlab_host, info.context.user)
+            if get_sync_gitlab_host(env_sync) != gitlab_host:
+                env_sync.options = forget_gitlab_resource_id(env_sync.options)
+                update_fields.append("options")
 
         env_sync.authentication_id = credential_id
-        # As with the switch above: not the path a rename may have moved
-        env_sync.save(update_fields=["authentication", "updated_at"])
+        env_sync.save(update_fields=update_fields)
 
         return UpdateSyncAuthentication(sync=env_sync)
 
@@ -1920,15 +1926,16 @@ class UpdateSync(graphene.Mutation):
 
         options_changed = new_options != env_sync.options
         credential_changed = str(credential.id) != str(env_sync.authentication_id)
+        moves_gitlab_host = False
         if (
             env_sync.service == ServiceConfig.GITLAB_CI["id"]
             and credential_changed
             and not options_changed
         ):
             # As in UpdateSyncAuthentication: a new token for the same instance is fine
-            check_gitlab_host_change(
-                [env_sync], get_gitlab_host(credential.credentials), user
-            )
+            gitlab_host = get_gitlab_host(credential.credentials)
+            check_gitlab_host_change([env_sync], gitlab_host, user)
+            moves_gitlab_host = get_sync_gitlab_host(env_sync) != gitlab_host
         elif options_changed or credential_changed:
             conflict = sync_mutation.find_conflict(
                 env, credential, new_options, exclude_sync_id=env_sync.id
@@ -1954,6 +1961,10 @@ class UpdateSync(graphene.Mutation):
                 changed.append("authentication")
             if options is not None and new_options != env_sync.options:
                 env_sync.options = new_options
+                changed.append("options")
+            elif moves_gitlab_host and "resource_id" in env_sync.options:
+                # The ID is the old instance's: there the path finds the project again
+                env_sync.options = forget_gitlab_resource_id(env_sync.options)
                 changed.append("options")
             if changed:
                 env_sync.save(update_fields=[*changed, "updated_at"])

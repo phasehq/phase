@@ -429,6 +429,7 @@ def test_a_new_token_for_the_same_gitlab_instance_is_not_held_up(mocks, monkeypa
     host_change = MagicMock()
     monkeypatch.setattr(mutations, "check_gitlab_host_change", host_change)
     monkeypatch.setattr(mutations, "get_gitlab_host", lambda credentials: "gitlab.com")
+    monkeypatch.setattr(mutations, "get_sync_gitlab_host", lambda sync: "gitlab.com")
     mutations.ProviderCredentials.integrations.get(id="cred-2").credentials = {}
 
     _update(credential_id="cred-2")
@@ -436,6 +437,33 @@ def test_a_new_token_for_the_same_gitlab_instance_is_not_held_up(mocks, monkeypa
     host_change.assert_called_once()
     assert host_change.call_args.args[:2] == ([sync], "gitlab.com")
     sync.save.assert_called_once_with(update_fields=["authentication", "updated_at"])
+    assert sync.options["resource_id"] == "42"
+
+
+def test_credentials_for_another_gitlab_instance_leave_the_project_to_be_found_by_its_path(
+    mocks, monkeypatch
+):
+    """An ID is one instance's own: on another it is some other project's."""
+    stored = {
+        "resource_path": "acme/web",
+        "resource_id": "42",
+        "is_group": False,
+        "masked": False,
+        "protected": False,
+        "environment_scope": "*",
+    }
+    sync = mocks.add_sync(service="gitlab_ci", options=dict(stored))
+    monkeypatch.setattr(mutations, "check_gitlab_host_change", MagicMock())
+    monkeypatch.setattr(mutations, "get_gitlab_host", lambda credentials: "gitlab.example.com")
+    monkeypatch.setattr(mutations, "get_sync_gitlab_host", lambda sync: "gitlab.com")
+    mutations.ProviderCredentials.integrations.get(id="cred-2").credentials = {}
+
+    _update(credential_id="cred-2")
+
+    sync.save.assert_called_once_with(
+        update_fields=["authentication", "options", "updated_at"]
+    )
+    assert sync.options == {key: stored[key] for key in stored if key != "resource_id"}
 
 
 def test_syncs_from_before_environment_scopes_keep_their_options(mocks, monkeypatch):

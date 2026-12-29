@@ -11,6 +11,7 @@ import { toast } from 'react-toastify'
 import { organisationContext } from '@/contexts/organisationContext'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
 import {
+  findStoredGitLabResource,
   GITLAB_ALL_ENVIRONMENTS_SCOPE,
   isValidGitLabEnvironmentScope,
 } from '@/utils/syncing/gitlab'
@@ -139,9 +140,12 @@ export const CreateGitLabCISync = ({ appId, closeModal, sync }: SyncFormProps) =
     items: T[],
     pathOf: (item: T) => string | null | undefined
   ) =>
-    items.find((item) => item.id === stored.resource_id) ??
-    // Older syncs only stored the path
-    items.find((item) => pathOf(item) === stored.resource_path)
+    findStoredGitLabResource(
+      items,
+      stored,
+      pathOf,
+      Boolean(sync) && credential?.id === sync?.authentication?.id
+    )
 
   const checkCredentials = async () => {
     if (!credential) {
