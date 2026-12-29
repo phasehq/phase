@@ -2,7 +2,7 @@
 
 import { EnvironmentSyncType } from '@/apollo/graphql'
 import { envColor } from '@/utils/environment'
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { MutableRefObject, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { FaTimes } from 'react-icons/fa'
 import { Button } from '../common/Button'
 import {
@@ -36,18 +36,23 @@ const SyncListRow = ({
   sync,
   showEnv,
   linked,
+  shownLink,
   onOpen,
 }: {
   sync: EnvironmentSyncType
   showEnv: boolean
   linked: boolean
+  /** The linked sync that has been brought into view: once, not each time a search shows its row */
+  shownLink: MutableRefObject<string | null>
   onOpen: () => void
 }) => {
   const rowRef = useRef<HTMLLIElement>(null)
 
   useEffect(() => {
-    if (linked) rowRef.current?.scrollIntoView({ block: 'center' })
-  }, [linked])
+    if (!linked || shownLink.current === sync.id) return
+    shownLink.current = sync.id
+    rowRef.current?.scrollIntoView({ block: 'center' })
+  }, [linked, shownLink, sync.id])
 
   return (
     <ListRow
@@ -136,6 +141,7 @@ export const SyncList = ({
   appHref?: (appId: string) => string
 }) => {
   const dialogs = useRef(new Map<string, ManageSyncDialogHandle>())
+  const shownLink = useRef<string | null>(null)
 
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState(EMPTY_SYNC_FILTER)
@@ -202,6 +208,7 @@ export const SyncList = ({
                   sync={sync}
                   showEnv={groupBy === 'app'}
                   linked={sync.id === linkedSyncId}
+                  shownLink={shownLink}
                   onOpen={() => dialogs.current.get(sync.id)?.openModal()}
                 />
               ))}

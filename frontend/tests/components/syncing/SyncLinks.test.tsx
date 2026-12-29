@@ -189,6 +189,31 @@ describe('links to a sync', () => {
     expect(scrolledIntoView).toEqual([row('sync-1')])
   })
 
+  it('brings a linked sync into view once, not each time a search shows its row again', async () => {
+    await render(
+      <SyncList
+        syncs={[makeSync('sync-1', { history: failedHistory }), makeSync('sync-2')]}
+        linkedSyncId="sync-1"
+      />
+    )
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search syncs"]')!
+    const search = (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          value
+        )
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+
+    await search('nothing-like-this')
+    expect(row('sync-1')).toBeNull()
+    await search('')
+
+    expect(row('sync-1')).not.toBeNull()
+    expect(scrolledIntoView).toHaveLength(1)
+  })
+
   it('leaves a sync that was not linked to closed', async () => {
     await render(<SyncList syncs={[makeSync('sync-1', { history: failedHistory })]} />)
 
