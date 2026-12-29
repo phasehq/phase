@@ -42,7 +42,7 @@ query ($orgId: ID!, $purpose: String) {
 @pytest.fixture
 def org(db, monkeypatch):
     # Saving an environment runs its syncs
-    monkeypatch.setattr("api.tasks.syncing.trigger_sync_tasks", lambda sync: None)
+    monkeypatch.setattr("api.models.trigger_sync_tasks", lambda sync: None)
 
     organisation = Organisation.objects.create(name="Usage", identity_key="00" * 32)
     role = Role.objects.create(
