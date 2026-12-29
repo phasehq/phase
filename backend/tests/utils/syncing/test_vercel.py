@@ -208,3 +208,76 @@ def test_refused_variable_fails_the_sync(api):
         "Vercel refused REFUSED (invalid_value)"
     )
     assert api.ids() == {}
+
+
+def _listing(pages):
+    """requests.get over Vercel lists, each a list of (items, next page's `until`)."""
+    calls = []
+
+    def get(url, headers=None, params=None):
+        calls.append((url, params))
+        key = "teams" if url.endswith("/v2/teams") else "projects"
+        listed = pages[key]
+        index = [until for _, until in listed].index(params["until"]) + 1 if "until" in params else 0
+        if index >= len(listed):
+            return _response(500, {})
+        items, until = listed[index]
+        return _response(200, {key: items, "pagination": {"next": until}})
+
+    return get, calls
+
+
+def _list_projects(pages):
+    get, calls = _listing(pages)
+    with (
+        patch.object(vercel.requests, "get", side_effect=get),
+        patch.object(vercel, "get_vercel_credentials", return_value="token"),
+        patch.object(vercel, "get_project_custom_environments", return_value=[]),
+    ):
+        return vercel.list_vercel_projects("cred-1"), calls
+
+
+def test_every_page_of_teams_and_projects_is_listed():
+    """A sync's project beyond the first page couldn't be chosen, or kept when editing it."""
+    teams, calls = _list_projects(
+        {
+            "teams": [
+                ([{"id": "team_1", "name": "Acme"}], 1700000002),
+                ([{"id": "team_2", "name": "Labs"}], None),
+            ],
+            "projects": [
+                ([{"id": "prj_1", "name": "web"}], 1700000001),
+                ([{"id": "prj_2", "name": "docs"}], None),
+            ],
+        }
+    )
+
+    assert [team["team_name"] for team in teams] == ["Acme", "Labs"]
+    assert [project["id"] for project in teams[0]["projects"]] == ["prj_1", "prj_2"]
+    assert calls[:2] == [
+        ("https://api.vercel.com/v2/teams", {"limit": 100}),
+        ("https://api.vercel.com/v2/teams", {"limit": 100, "until": 1700000002}),
+    ]
+
+
+def test_a_page_that_comes_back_again_ends_the_listing():
+    page = ([{"id": "prj_1", "name": "web"}], 1700000001)
+
+    teams, calls = _list_projects(
+        {"teams": [([{"id": "team_1", "name": "Acme"}], None)], "projects": [page, page]}
+    )
+
+    assert [project["id"] for project in teams[0]["projects"]] == ["prj_1"]
+    assert len(calls) == 3
+
+
+def test_projects_listed_before_a_page_fails_are_kept():
+    teams, _ = _list_projects(
+        {
+            "teams": [([{"id": "team_1", "name": "Acme"}], None)],
+            # The second page is refused
+            "projects": [([{"id": "prj_1", "name": "web"}], 1700000001)],
+        }
+    )
+
+    assert [project["id"] for project in teams[0]["projects"]] == ["prj_1"]

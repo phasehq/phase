@@ -1,4 +1,10 @@
-import { ApiSecretTypeChoices, EnvironmentType, SecretTagType, SecretType } from '@/apollo/graphql'
+import {
+  ApiSecretTypeChoices,
+  EnvironmentType,
+  RotatingSecretType,
+  SecretTagType,
+  SecretType,
+} from '@/apollo/graphql'
 import { AppSecret } from '@/app/[team]/apps/[app]/types'
 import {
   KeyAt,
@@ -1099,4 +1105,32 @@ export const groupDynamicSecrets = <
       }
     })
   })
+}
+
+/**
+ * The row and env that a linked secret is in. A dynamic or rotating secret has no row of its own,
+ * so it goes by its id there.
+ */
+export const findLinkedSecret = (
+  id: string,
+  rows: AppSecret[],
+  dynamicSecrets: { envs: { env: { id: string }; dynamicSecret: { id: string } | null }[] }[],
+  rotatingSecretsById: ReadonlyMap<string, Pick<RotatingSecretType, 'environment'>>
+): { rowId: string; envId: string } | null => {
+  for (const row of rows) {
+    const entry = row.envs.find((e) => e.secret?.id === id)
+    if (entry) return { rowId: row.id, envId: entry.env.id! }
+  }
+  const dynamicEntry = dynamicSecrets
+    .flatMap((group) => group.envs)
+    .find((e) => e.dynamicSecret?.id === id)
+  if (dynamicEntry) return { rowId: id, envId: dynamicEntry.env.id }
+
+  // Not before its rows have loaded: the list of rotating secrets comes ahead of them, and a
+  // link is followed only once
+  const envId = rotatingSecretsById.get(id)?.environment?.id
+  const loaded = rows.some((row) =>
+    row.envs.some((e) => e.env.id === envId && e.secret?.rotatingSecretId === id)
+  )
+  return envId && loaded ? { rowId: id, envId } : null
 }

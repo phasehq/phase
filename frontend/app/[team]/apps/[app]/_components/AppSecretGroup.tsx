@@ -3,7 +3,7 @@
 import { EnvironmentType } from '@/apollo/graphql'
 import { ProviderIcon } from '@/components/syncing/ProviderIcon'
 import clsx from 'clsx'
-import { ReactNode, useCallback, useMemo } from 'react'
+import { ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import { IconType } from 'react-icons'
 import { GroupSetUp, GroupSetUpContext, SetUpCell } from './GroupSetUp'
 import {
@@ -14,6 +14,7 @@ import {
   GridColumn,
   NEW_ENV_CELL,
 } from './gridColumns'
+import { STATUS_FLASH_STYLES, tintFade } from './cellStatus'
 import { DeletedEnvCell } from './DeletedEnvCell'
 import { LoadingEnvCell } from './LoadingEnvCell'
 
@@ -48,6 +49,8 @@ interface AppSecretGroupProps {
   sourceByEnvId: ReadonlyMap<string, string>
   /** Envs holding another of its name and folder, which set-up there would clash with */
   takenEnvIds?: readonly string[]
+  /** The env a link points at, scrolled to and flashed */
+  highlightedEnvId?: string | null
   depth: number
   canSetUp: boolean
   /** Stable across renders: the set-up context reaches every row in the group */
@@ -68,6 +71,7 @@ export const AppSecretGroup = ({
   environments,
   sourceByEnvId,
   takenEnvIds,
+  highlightedEnvId,
   depth,
   canSetUp,
   onSetUp,
@@ -101,6 +105,16 @@ export const AppSecretGroup = ({
     [groupId, kind, missingKey, setUpIn]
   )
 
+  const highlightedRef = useRef<HTMLTableCellElement>(null)
+  useEffect(() => {
+    if (highlightedEnvId)
+      highlightedRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+        inline: 'nearest',
+      })
+  }, [highlightedEnvId])
+
   return (
     <>
       <tr className={GROUP_HEADER_BG}>
@@ -127,8 +141,18 @@ export const AppSecretGroup = ({
           if (column.deleted) return <DeletedEnvCell key={env.id} column={column} />
           // A shown env still decrypting
           if (!column.checked) return <LoadingEnvCell key={env.id} envName={env.name} />
+          const highlighted = env.id === highlightedEnvId
           return (
-            <td key={env.id} className={clsx(GRID_CELL_BASE, 'align-middle')}>
+            <td
+              key={env.id}
+              ref={highlighted ? highlightedRef : undefined}
+              className={clsx(
+                GRID_CELL_BASE,
+                'align-middle transition-colors ease',
+                tintFade(highlighted),
+                highlighted && STATUS_FLASH_STYLES.present
+              )}
+            >
               {sourceByEnvId.has(env.id) ? (
                 renderPresent?.(env.id)
               ) : setUp.envIds.has(env.id) ? (

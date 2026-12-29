@@ -17,3 +17,7 @@ test('credential secret material is requested only by the single-record detail q
   expect(detail).toContain('providerCredential(credentialId: $credentialId)')
   expect(detail).toMatch(/^\s+credentials\s*$/m)
 })
+
+test('the usage query never requests secret material', () => {
+  expect(query('getCredentialUsage.gql')).not.toMatch(/^\s+(credentials|sealedCredentials)\s*$/m)
+})

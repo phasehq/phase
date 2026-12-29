@@ -74,3 +74,19 @@ export const gitLabEnvironmentScopeOptions = (
     hiddenCount: Math.max(matchingScopes.length - limit, 0),
   }
 }
+
+/**
+ * The project or group a sync was stored with, among those some credentials can see. Its ID only
+ * says which under the sync's own credentials: others may be for another instance, with its own IDs
+ */
+export const findStoredGitLabResource = <T extends { id?: string | null }>(
+  items: T[],
+  stored: { resource_id?: string | null; resource_path?: string | null },
+  pathOf: (item: T) => string | null | undefined,
+  ownCredentials: boolean
+): T | undefined =>
+  (ownCredentials && stored.resource_id
+    ? items.find((item) => item.id === stored.resource_id)
+    : undefined) ??
+  // Older syncs only stored the path
+  items.find((item) => Boolean(stored.resource_path) && pathOf(item) === stored.resource_path)

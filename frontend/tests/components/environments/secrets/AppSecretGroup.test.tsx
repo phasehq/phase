@@ -14,6 +14,12 @@ const dev = env('dev', 'Development')
 const staging = env('staging', 'Staging')
 const prod = env('prod', 'Production')
 
+// One test stands in for it, to see what was scrolled to
+const realScrollIntoView = Element.prototype.scrollIntoView
+afterEach(() => {
+  Element.prototype.scrollIntoView = realScrollIntoView
+})
+
 it('offers set-up where the group is missing, but not in an env that is still loading', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -165,6 +171,62 @@ it('strikes out the lane of an env that is scheduled for deletion, and offers no
   expect(cells[2].children).toHaveLength(0)
   expect(container.querySelector('[title="Set up rotation in Staging"]')).toBeNull()
   expect(container.querySelector('[title="Set up rotation in Production"]')).not.toBeNull()
+
+  await act(async () => root.unmount())
+  container.remove()
+})
+
+it('brings the env a link points at into view and flashes it', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const scrolledTo: Element[] = []
+  Element.prototype.scrollIntoView = function () {
+    scrolledTo.push(this)
+  }
+  const render = (highlightedEnvId: string | null) =>
+    act(async () =>
+      root.render(
+        <table>
+          <tbody>
+            <AppSecretGroup
+              kind="dynamic"
+              groupId="dynamic:g1"
+              icon={FaBolt}
+              displayName="AWS IAM credentials"
+              path="/"
+              columns={[dev, prod].map((env) => ({ env, checked: true, pending: false }))}
+              environments={[dev, prod]}
+              sourceByEnvId={
+                new Map([
+                  ['dev', 'ds-dev'],
+                  ['prod', 'ds-prod'],
+                ])
+              }
+              highlightedEnvId={highlightedEnvId}
+              depth={0}
+              canSetUp
+              onSetUp={() => {}}
+            >
+              {null}
+            </AppSecretGroup>
+          </tbody>
+        </table>
+      )
+    )
+  const cells = () => Array.from(container.querySelectorAll('td'))
+  const flashing = () => cells().filter((cell) => cell.className.includes('bg-emerald-400/40'))
+
+  await render(null)
+  expect(flashing()).toEqual([])
+  expect(scrolledTo).toEqual([])
+
+  await render('prod')
+  expect(flashing()).toEqual([cells()[2]])
+  expect(scrolledTo).toEqual([cells()[2]])
+
+  await render(null)
+  expect(flashing()).toEqual([])
 
   await act(async () => root.unmount())
   container.remove()

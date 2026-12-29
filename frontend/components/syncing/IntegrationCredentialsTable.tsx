@@ -16,6 +16,7 @@ import {
 } from '@/utils/integrationCredentials'
 import { AgentBadge } from '@/components/agents/AgentUI'
 import { agentPath } from '@/utils/agents/routes'
+import { CredentialUsage, credentialUsageSummary } from './CredentialUsage'
 import { ProviderIcon } from './ProviderIcon'
 import { DeleteProviderCredentialDialog } from './DeleteProviderCredentialDialog'
 import { ProviderCredentialManagerDialog } from './ProviderCredentialManager'
@@ -240,7 +241,8 @@ export const IntegrationCredentialsTable = ({
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-neutral-500/20">
+        // Relative, or its sr-only text widens the whole page on phones
+        <div className="relative overflow-x-auto rounded-xl border border-neutral-500/20">
           <table className="min-w-[860px] w-full divide-y divide-neutral-500/20 text-sm">
             <caption className="sr-only">Connected third-party integrations</caption>
             <thead className="bg-neutral-500/5 text-left text-2xs uppercase tracking-wider text-neutral-500">
@@ -271,8 +273,8 @@ export const IntegrationCredentialsTable = ({
                 const detailsId = `integration-${group.id}-credentials`
                 return (
                   <Fragment key={group.id}>
-                    <tr className="group align-top hover:bg-neutral-500/[0.035]">
-                      <td className="px-4 py-4">
+                    <tr className="group align-middle hover:bg-neutral-500/[0.035]">
+                      <td className="px-4 py-2.5">
                         <div className="flex items-center gap-3">
                           <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-neutral-500/10 text-lg">
                             <ProviderIcon providerId={group.id} />
@@ -285,7 +287,7 @@ export const IntegrationCredentialsTable = ({
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-4 py-2.5">
                         <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
                           {group.credentialCount}
                         </span>
@@ -293,18 +295,18 @@ export const IntegrationCredentialsTable = ({
                           {group.credentials.map((credential) => credential.name).join(', ')}
                         </p>
                       </td>
-                      <td className="px-4 py-4">
+                      <td className="px-4 py-2.5">
                         <span className="whitespace-nowrap text-xs text-neutral-600 dark:text-neutral-400">
                           Used by {plural(group.usageCount, 'integration')}
                         </span>
                       </td>
-                      <td className="px-4 py-4 text-xs text-neutral-600 dark:text-neutral-400">
+                      <td className="px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
                         <RelativeDate value={group.createdAt} />
                       </td>
-                      <td className="px-4 py-4 text-xs text-neutral-600 dark:text-neutral-400">
+                      <td className="px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
                         <RelativeDate value={group.updatedAt} />
                       </td>
-                      <td className="px-4 py-4 text-right">
+                      <td className="px-4 py-2.5 text-right">
                         <Button
                           type="button"
                           variant="secondary"
@@ -336,7 +338,7 @@ export const IntegrationCredentialsTable = ({
                                     credential.id === highlightedCredentialId ? 'true' : undefined
                                   }
                                   className={clsx(
-                                    'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-3 transition-colors dark:bg-neutral-900',
+                                    'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg border bg-neutral-100 px-3 py-2 transition-colors dark:bg-neutral-900',
                                     credential.id === highlightedCredentialId
                                       ? 'border-emerald-500/60 bg-emerald-500/[0.055] ring-1 ring-emerald-500/30 dark:bg-emerald-500/[0.08]'
                                       : 'border-neutral-500/20'
@@ -354,6 +356,12 @@ export const IntegrationCredentialsTable = ({
                                     <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-neutral-500">
                                       <span>{credential.provider?.name || group.name}</span>
                                       <CredentialAgents credential={credential} team={team} />
+                                      {credential.usage && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{credentialUsageSummary(credential.usage)}</span>
+                                        </>
+                                      )}
                                     </p>
                                   </div>
                                   <p className="text-xs text-neutral-500">
@@ -374,6 +382,11 @@ export const IntegrationCredentialsTable = ({
                                       onDeleted={onChanged}
                                     />
                                   ) : null}
+                                  {team && credential.usage && (
+                                    <div className="col-span-full empty:hidden">
+                                      <CredentialUsage usage={credential.usage} team={team} />
+                                    </div>
+                                  )}
                                 </li>
                               )
                             })}

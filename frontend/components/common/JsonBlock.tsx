@@ -6,7 +6,14 @@ import { vscDarkPlus, coldarkCold } from 'react-syntax-highlighter/dist/cjs/styl
 import { ThemeContext } from '@/contexts/themeContext'
 import CopyButton from '@/components/common/CopyButton'
 
-export function JsonBlock({ data }: { data: unknown }) {
+export function JsonBlock({
+  data,
+  wrap,
+}: {
+  data: unknown
+  /** Wraps long lines rather than scrolling to them */
+  wrap?: boolean
+}) {
   const { resolvedTheme } = useContext(ThemeContext)
 
   if (!data) return null
@@ -20,6 +27,7 @@ export function JsonBlock({ data }: { data: unknown }) {
       </div>
       <SyntaxHighlighter
         language="json"
+        wrapLongLines={wrap}
         style={resolvedTheme === 'dark' ? vscDarkPlus : coldarkCold}
         customStyle={{
           fontSize: '0.75rem',
@@ -36,6 +44,7 @@ export function JsonBlock({ data }: { data: unknown }) {
           style: {
             fontSize: '0.75rem',
             fontFamily: 'var(--font-jetbrains-mono)',
+            ...(wrap && { overflowWrap: 'anywhere' }),
           },
         }}
       >

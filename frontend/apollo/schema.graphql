@@ -597,6 +597,7 @@ type ProviderCredentialsType {
   syncCount: Int
   agentConnectionCount: Int
   agentUse: CredentialAgentUseType
+  usage: CredentialUsageType
   sealedCredentials: [String!]
 }
 
@@ -624,6 +625,25 @@ type CredentialAgentUseType {
 type CredentialAgentType {
   id: ID!
   name: String!
+}
+
+type CredentialUsageType {
+  items: [CredentialUseType!]!
+  hiddenCount: Int!
+}
+
+type CredentialUseType {
+  id: ID!
+
+  """sync, dynamic_secret, rotating_secret or log_stream"""
+  kind: String!
+  name: String!
+  service: String!
+
+  """Where a sync sends to"""
+  options: JSONString
+  environment: EnvironmentType
+  path: String
 }
 
 """An enumeration."""
@@ -2413,6 +2433,14 @@ type Mutation {
   triggerSync(syncId: ID): TriggerSync
   toggleSyncActive(syncId: ID): ToggleSyncActive
   updateSyncAuthentication(credentialId: ID, syncId: ID): UpdateSyncAuthentication
+
+  """
+  Edits a sync. An environment, folder or credentials left out stay as they are.
+  The options, when given, are all of the service's: the arguments of its create
+  mutation, by GraphQL name. An optional one left out takes its default, as it
+  would for a new sync, and not what the sync has.
+  """
+  updateSync(credentialId: ID, envId: ID, options: GenericScalar, path: String, syncId: ID!): UpdateSync
   createProviderCredentials(credentials: JSONString, name: String, orgId: ID, provider: String, purpose: String): CreateProviderCredentials
   updateProviderCredentials(credentialId: ID!, credentials: JSONString!, expectedRevision: String!, name: String!): UpdateProviderCredentials
   deleteProviderCredentials(credentialId: ID): DeleteProviderCredentials
@@ -3159,6 +3187,16 @@ type ToggleSyncActive {
 }
 
 type UpdateSyncAuthentication {
+  sync: EnvironmentSyncType
+}
+
+"""
+Edits a sync. An environment, folder or credentials left out stay as they are.
+The options, when given, are all of the service's: the arguments of its create
+mutation, by GraphQL name. An optional one left out takes its default, as it
+would for a new sync, and not what the sync has.
+"""
+type UpdateSync {
   sync: EnvironmentSyncType
 }
 

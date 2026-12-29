@@ -26,6 +26,7 @@ import { useApolloClient, useMutation, useQuery } from '@apollo/client'
 import clsx from 'clsx'
 import {
   forwardRef,
+  ReactNode,
   Fragment,
   useContext,
   useEffect,
@@ -361,12 +362,19 @@ const LifetimeBar = ({
 
 interface ManageRotatingSecretDialogProps {
   rotatingSecret: RotatingSecretType
+  /** The queries behind what it was opened from, by name, to refetch after a change */
+  refetchQueries?: string[]
+  /** Where the secret is, when it opens from somewhere that isn't there */
+  location?: ReactNode
 }
+
+// By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
+const GRID_QUERIES = ['GetAppSecrets', 'GetRotatingSecrets']
 
 export const ManageRotatingSecretDialog = forwardRef<
   ManageRotatingSecretDialogRef,
   ManageRotatingSecretDialogProps
->(({ rotatingSecret: initialRotatingSecret }, ref) => {
+>(({ rotatingSecret: initialRotatingSecret, refetchQueries = GRID_QUERIES, location }, ref) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   const editRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
@@ -387,9 +395,6 @@ export const ManageRotatingSecretDialog = forwardRef<
   })
   const rotatingSecret: RotatingSecretType =
     (liveData?.rotatingSecrets?.[0] as RotatingSecretType | undefined) ?? initialRotatingSecret
-
-  // By name: whichever of the grid's rows and group headers, and this dialog's own copy, are mounted
-  const refetchQueries = ['GetAppSecrets', 'GetRotatingSecrets']
 
   const [rotateNow, { loading: rotating }] = useMutation(RotateRotatingSecretOP, { refetchQueries })
   const [pause, { loading: pausing }] = useMutation(PauseRotatingSecretOP, { refetchQueries })
@@ -569,7 +574,8 @@ export const ManageRotatingSecretDialog = forwardRef<
         setConfirmDelete(false)
       }}
     >
-      <div className="pt-2">
+      <div className="pt-2 space-y-2">
+        {location}
         <Tab.Group selectedIndex={tab} onChange={setTab}>
           <Tab.List className="flex gap-2 w-full border-b border-neutral-500/20">
             {['Status', 'Credentials', 'Events'].map((label) => (

@@ -1,6 +1,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useQuery } from '@apollo/client'
+import { EnvironmentSyncType } from '@/apollo/graphql'
 import { CreateGCPSecretManagerSync } from '@/components/syncing/GCP/CreateGCPSecretManagerSync'
 import GetSavedCredential from '@/graphql/queries/syncing/getSavedCredential.gql'
 
@@ -28,10 +29,15 @@ jest.mock('@/graphql/mutations/syncing/gcp/createGcpSecretManagerSync.gql', () =
   __esModule: true,
   default: Symbol('CreateGcpSecretManagerSync'),
 }))
+jest.mock('@/graphql/mutations/syncing/updateSync.gql', () => ({
+  __esModule: true,
+  default: Symbol('UpdateSyncSettings'),
+}))
 jest.mock('@apollo/client', () => ({
   ...jest.requireActual('@apollo/client'),
   useQuery: jest.fn(),
-  useLazyQuery: () => [jest.fn(), { loading: false }],
+  // Refused, so an existing sync's form stays on its connection fields
+  useLazyQuery: () => [async () => ({ error: { message: 'Denied' } }), { loading: false }],
   useMutation: () => [jest.fn(), { loading: false }],
 }))
 jest.mock('@/contexts/organisationContext', () => ({
@@ -48,11 +54,6 @@ jest.mock('@/components/syncing/ProviderCredentialPicker', () => ({
 }))
 jest.mock('@/components/syncing/GCP/GCPLocationPicker', () => ({ GCPLocationPicker: () => null }))
 jest.mock('@/components/syncing/GCP/GCPScriptTabs', () => ({ GCPScriptBlock: () => null }))
-jest.mock('@/components/common/Input', () => ({
-  Input: ({ label, value, setValue }: any) => (
-    <input aria-label={label} value={value} onChange={(event) => setValue(event.target.value)} />
-  ),
-}))
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -88,22 +89,50 @@ describe('CreateGCPSecretManagerSync', () => {
     jest.clearAllMocks()
   })
 
+  const project = () => {
+    const label = Array.from(container.querySelectorAll('label')).find((element) =>
+      element.textContent?.startsWith('Project')
+    )!
+    return document.getElementById(label.htmlFor) as HTMLInputElement
+  }
+
+  const pickCredential = () =>
+    act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Pick credential')!
+        .click()
+    )
+
   test('defaults the project to the one holding the credential identity pool', async () => {
     await act(async () =>
       root.render(<CreateGCPSecretManagerSync appId="app-1" closeModal={() => {}} />)
     )
-    const project = () => container.querySelector<HTMLInputElement>('[aria-label="Project"]')!
     expect(project().value).toBe('')
 
-    const pick = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Pick credential'
-    )!
-    await act(async () => pick.click())
+    await pickCredential()
 
     expect(useQuery).toHaveBeenCalledWith(GetSavedCredential, {
       variables: { credentialId: 'gcp-credential' },
       skip: false,
     })
     expect(project().value).toBe('123456789012')
+  })
+
+  test('keeps the project of an existing sync when its credential changes', async () => {
+    const sync = {
+      id: 'sync-1',
+      environment: { id: 'env-1', name: 'Production', app: { id: 'app-1', name: 'web' } },
+      path: '/',
+      authentication: { id: 'old-credential', name: 'Old' },
+      options: JSON.stringify({ project_id: 'my-project', location: 'global' }),
+    } as unknown as EnvironmentSyncType
+    await act(async () =>
+      root.render(<CreateGCPSecretManagerSync appId="app-1" closeModal={() => {}} sync={sync} />)
+    )
+    expect(project().value).toBe('my-project')
+
+    await pickCredential()
+
+    expect(project().value).toBe('my-project')
   })
 })
