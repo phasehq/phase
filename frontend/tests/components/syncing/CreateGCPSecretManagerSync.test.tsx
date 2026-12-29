@@ -121,7 +121,7 @@ describe('CreateGCPSecretManagerSync', () => {
   test('keeps the project of an existing sync when its credential changes', async () => {
     const sync = {
       id: 'sync-1',
-      environment: { id: 'env-1', name: 'Production' },
+      environment: { id: 'env-1', name: 'Production', app: { id: 'app-1', name: 'web' } },
       path: '/',
       authentication: { id: 'old-credential', name: 'Old' },
       options: JSON.stringify({ project_id: 'my-project', location: 'global' }),

@@ -238,6 +238,14 @@ describe('sync form parts', () => {
       expect(source.env?.id).toBe('env-2')
       expect(source.path).toBe('/backend')
     })
+
+    it("keeps the sync's environment when the app's list leaves it out", async () => {
+      const source = await renderSource({
+        ...sync,
+        environment: { id: 'env-9', name: 'Restricted' },
+      } as unknown as EnvironmentSyncType)
+      expect(source.env).toEqual({ id: 'env-9', name: 'Restricted' })
+    })
   })
 
   it('reads the options a sync was set up with', () => {

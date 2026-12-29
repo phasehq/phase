@@ -28,7 +28,9 @@ export const useSyncSource = (appId: string, sync?: EnvironmentSyncType) => {
   const [path, setPath] = useState(sync?.path ?? '/')
 
   const env = envId
-    ? environments.find((environment) => environment.id === envId) ?? null
+    ? environments.find((environment) => environment.id === envId) ??
+      // The sync's own, which the list leaves out for those who can't read environments
+      (sync?.environment.id === envId ? sync.environment : null)
     : environments[0] ?? null
 
   return { environments, env, setEnvId, path, setPath }
