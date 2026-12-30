@@ -1833,11 +1833,11 @@ class UserTokenType(DjangoObjectType):
 
     class Meta:
         model = UserToken
+        # Not `token`: a list says which tokens exist, not what their values are
         fields = (
             "id",
             "name",
             "identity_key",
-            "token",
             "wrapped_key_share",
             "created_at",
             "updated_at",
@@ -1845,6 +1845,12 @@ class UserTokenType(DjangoObjectType):
             "created_by",
             "device",
         )
+
+    def resolve_wrapped_key_share(self, info):
+        # Encrypted for whoever holds the token, so of no use to others
+        if self.user.user_id != info.context.user.userId:
+            return ""
+        return self.wrapped_key_share
 
     def resolve_created_by(self, info):
         # Check using the new permission name
