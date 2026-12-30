@@ -327,7 +327,7 @@ class TestSyncsPauseWhileLocked:
         with patch.object(
             syncing.apps, "get_model", side_effect=lambda app, name: models[name]
         ), patch.object(syncing, "environment_is_locked", return_value=False):
-            yield SimpleNamespace(module=syncing, event=event)
+            yield SimpleNamespace(module=syncing, event=event, sync_model=sync_model)
 
     def test_locked_org_skips_the_sync_job(self, syncing):
         env_sync, sync_function = MagicMock(), MagicMock()
@@ -340,6 +340,13 @@ class TestSyncsPauseWhileLocked:
 
     def test_unlocked_org_runs_the_sync_job(self, syncing):
         env_sync, sync_function = MagicMock(), MagicMock(return_value=(True, {}))
+        # It runs when the row is as it was queued
+        rows = syncing.sync_model.objects.select_for_update.return_value.values
+        rows.return_value.get.return_value = {
+            "path": "/",
+            "environment_id": env_sync.environment_id,
+            "options": env_sync.options,
+        }
         with patch.object(
             syncing.module, "organisation_is_locked", return_value=False
         ), patch.object(syncing.module, "transaction"), patch.object(

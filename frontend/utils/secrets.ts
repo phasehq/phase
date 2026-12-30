@@ -276,7 +276,7 @@ const SECRET_TYPE_BY_NAME: Record<string, ApiSecretTypeChoices> = {
   config: ApiSecretTypeChoices.Config,
 }
 
-const stripQuotes = (s: string): string =>
+export const stripQuotes = (s: string): string =>
   s.length >= 2 &&
   ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
     ? s.slice(1, -1)

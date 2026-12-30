@@ -152,7 +152,12 @@ const GenericDialog = forwardRef(
                           {title}
                         </h3>
                       )}
-                      <Button variant="text" onClick={closeModal} aria-label={`Close ${title}`}>
+                      <Button
+                        variant="text"
+                        onClick={closeModal}
+                        title="Close"
+                        aria-label={`Close ${title}`}
+                      >
                         <FaTimes className="text-zinc-900 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300" />
                       </Button>
                     </Dialog.Title>

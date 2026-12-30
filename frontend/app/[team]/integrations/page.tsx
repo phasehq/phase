@@ -4,9 +4,10 @@ import { organisationContext } from '@/contexts/organisationContext'
 import { useContext, useState, useEffect, useMemo, use } from 'react'
 import GetSavedCredentials from '@/graphql/queries/syncing/getSavedCredentials.gql'
 import GetConnectionCredentials from '@/graphql/queries/syncing/getConnectionCredentials.gql'
+import GetCredentialUsage from '@/graphql/queries/syncing/getCredentialUsage.gql'
 import GetProviderList from '@/graphql/queries/syncing/getProviders.gql'
 import { useQuery } from '@apollo/client'
-import { ProviderType } from '@/apollo/graphql'
+import { CredentialUsageType, ProviderType } from '@/apollo/graphql'
 import { CreateProviderCredentialsDialog } from '@/components/syncing/CreateProviderCredentialsDialog'
 import {
   IntegrationCredentialsTable,
@@ -83,6 +84,25 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
     nextFetchPolicy: 'cache-and-network',
   })
 
+  // Apart from the list, which other pages share and this one polls
+  const usage = useQuery(GetCredentialUsage, {
+    variables: { orgId: organisation?.id },
+    skip: !organisation || !userCanReadIntegrationCredentials,
+    fetchPolicy: 'cache-and-network',
+  })
+  const usageById = useMemo(
+    () =>
+      new Map<string, CredentialUsageType | null>(
+        (usage.data?.savedCredentials ?? []).map(
+          (credential: { id: string; usage: CredentialUsageType | null }) => [
+            credential.id,
+            credential.usage,
+          ]
+        )
+      ),
+    [usage.data]
+  )
+
   // Credentials saved for Agent Connections, for those who may also read Connections.
   const connections = useQuery(GetConnectionCredentials, {
     variables: { orgId: organisation?.id },
@@ -93,10 +113,14 @@ export default function Integrations(props: { params: Promise<{ team: string }> 
   })
   const loadingConnections = connections.loading && !connections.data
   const failed = error || connections.error
-  const reload = () => Promise.all([refetch(), userCanReadConnections && connections.refetch()])
+  const reload = () =>
+    Promise.all([refetch(), usage.refetch(), userCanReadConnections && connections.refetch()])
 
   const credentials = [
-    ...(data?.savedCredentials || []),
+    ...(data?.savedCredentials || []).map((credential: IntegrationCredentialSummary) => ({
+      ...credential,
+      usage: usageById.get(credential.id),
+    })),
     ...(connections.data?.savedCredentials || []),
   ].filter(Boolean) as IntegrationCredentialSummary[]
   const noCredentials = credentials.length === 0

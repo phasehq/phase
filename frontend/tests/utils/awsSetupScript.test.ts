@@ -10,6 +10,8 @@ import {
   awsCloudShellUrl,
   awsParameterPathError,
   awsPartition,
+  awsRegions,
+  awsRegionsWith,
   awsRoleArn,
   awsRoleNameForExternalId,
   awsSetupScript,
@@ -183,5 +185,18 @@ describe('AWS role ARNs and links', () => {
     expect(awsCloudShellUrl('aws-us-gov')).toBe(
       'https://console.amazonaws-us-gov.com/cloudshell/home'
     )
+  })
+})
+
+describe('awsRegionsWith', () => {
+  test('is the list as it is for a region in it, or for none', () => {
+    expect(awsRegionsWith('eu-west-1')).toBe(awsRegions)
+    expect(awsRegionsWith(null)).toBe(awsRegions)
+  })
+
+  test('adds a region in use that the list does not have yet, so it can be kept', () => {
+    const regions = awsRegionsWith('xx-new-9')
+    expect(regions).toHaveLength(awsRegions.length + 1)
+    expect(regions.at(-1)?.region).toBe('xx-new-9')
   })
 })

@@ -169,8 +169,12 @@ def _patch_manage_mutations(monkeypatch, *, env_access=True, permission=True):
         mutations, "user_has_permission", MagicMock(return_value=permission)
     )
     monkeypatch.setattr(mutations, "trigger_sync_tasks", MagicMock())
+    cancel = MagicMock()
+    monkeypatch.setattr(mutations, "cancel_sync_tasks", cancel)
 
-    return SimpleNamespace(env_sync=env_sync, credential=credential, org=org)
+    return SimpleNamespace(
+        env_sync=env_sync, credential=credential, org=org, cancel=cancel
+    )
 
 
 @pytest.mark.parametrize(
@@ -270,6 +274,8 @@ def test_toggling_a_sync_saves_only_the_switch(monkeypatch):
     mocks.env_sync.save.assert_called_once_with(
         update_fields=["is_active", "updated_at"]
     )
+    # A run queued before the pause doesn't go ahead
+    mocks.cancel.assert_called_once_with(mocks.env_sync)
 
 
 def test_changing_a_syncs_credentials_saves_only_the_credentials(monkeypatch):

@@ -12,8 +12,9 @@ const locations: GcpLocation[] = [
 export const GCPLocationPicker = (props: {
   value: string
   onChange: (location: string) => void
+  disabled?: boolean
 }) => {
-  const { value, onChange } = props
+  const { value, onChange, disabled } = props
   const [query, setQuery] = useState('')
 
   const selected = locations.find((location) => location.id === value) ?? locations[0]
@@ -33,6 +34,7 @@ export const GCPLocationPicker = (props: {
         as="div"
         value={selected}
         onChange={(location: GcpLocation | null) => location && onChange(location.id)}
+        disabled={disabled}
       >
         {({ open }) => (
           <>

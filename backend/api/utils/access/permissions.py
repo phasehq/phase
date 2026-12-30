@@ -104,6 +104,17 @@ def user_can_access_environment(user_id, env_id, include_deleted=False):
     ).exists()
 
 
+def member_environment_ids(user_id, organisation):
+    """The environments a member holds a key for, to filter a list by in one query."""
+    EnvironmentKey = apps.get_model("api", "EnvironmentKey")
+    return EnvironmentKey.objects.filter(
+        user__user_id=user_id,
+        user__organisation=organisation,
+        user__deleted_at=None,
+        deleted_at=None,
+    ).values("environment_id")
+
+
 def service_account_can_access_environment(account_id, env_id):
     Environment = apps.get_model("api", "Environment")
     EnvironmentKey = apps.get_model("api", "EnvironmentKey")

@@ -7,6 +7,9 @@ from api.utils.syncing.auth import get_credentials
 logger = logging.getLogger(__name__)
 
 VERCEL_API_BASE_URL = "https://api.vercel.com"
+# Vercel lists teams and projects a page at a time
+LIST_PAGE_SIZE = 100
+LIST_MAX_PAGES = 50
 
 VERCEL_RESERVED_KEYS = {
     "AWS_SECRET_KEY",
@@ -230,6 +233,31 @@ def get_project_custom_environments(token, project_id, team_id=None):
         return []
 
 
+def _list_pages(url, token, key):
+    """
+    Every item of a Vercel list, which comes a page at a time. Returns the items and
+    the response that stopped the listing short, if one did.
+    """
+    items, seen, until = [], set(), None
+    for _ in range(LIST_MAX_PAGES):
+        params = {"limit": LIST_PAGE_SIZE}
+        if until is not None:
+            params["until"] = until
+        response = requests.get(url, headers=get_vercel_headers(token), params=params)
+        if response.status_code != 200:
+            return items, response
+
+        body = response.json()
+        page = [item for item in body.get(key, []) if item["id"] not in seen]
+        items.extend(page)
+        seen.update(item["id"] for item in page)
+        until = (body.get("pagination") or {}).get("next")
+        # Nothing new means the same page came back
+        if until is None or not page:
+            break
+    return items, None
+
+
 def list_vercel_projects(credential_id):
     """
     List all Vercel projects accessible with the provided credentials.
@@ -240,12 +268,9 @@ def list_vercel_projects(credential_id):
         token = get_vercel_credentials(credential_id)
 
         # Fetch teams
-        teams_url = f"{VERCEL_API_BASE_URL}/v2/teams"
-        teams_response = requests.get(teams_url, headers=get_vercel_headers(token))
-        if teams_response.status_code != 200:
-            raise Exception(f"Failed to list Vercel teams: {teams_response.text}")
-
-        teams = teams_response.json().get("teams", [])
+        teams, failed = _list_pages(f"{VERCEL_API_BASE_URL}/v2/teams", token, "teams")
+        if failed is not None and not teams:
+            raise Exception(f"Failed to list Vercel teams: {failed.text}")
 
         result = []
 
@@ -260,16 +285,13 @@ def list_vercel_projects(credential_id):
                 if team_id is None
                 else f"{VERCEL_API_BASE_URL}/v9/projects?teamId={team_id}"
             )
-            team_projects_response = requests.get(
-                team_projects_url, headers=get_vercel_headers(token)
-            )
-            if team_projects_response.status_code != 200:
+            team_projects, failed = _list_pages(team_projects_url, token, "projects")
+            if failed is not None:
                 logger.error(
-                    f"Failed to list projects for team {team_name}: {team_projects_response.text}"
+                    f"Failed to list projects for team {team_name}: {failed.text}"
                 )
-                continue
-
-            team_projects = team_projects_response.json().get("projects", [])
+                if not team_projects:
+                    continue
 
             # Get available environments for each project (including custom environments)
             projects_with_envs = []

@@ -137,6 +137,7 @@ import {
   referenceKeysOf,
   dirtyEnvIds,
   duplicateKeyRowIds,
+  findLinkedSecret,
   flattenAppSecrets,
   folderFullPath,
   groupRotatingRows,
@@ -1719,7 +1720,7 @@ export const AppSecrets = ({
     return byPath
   }, [syncsByEnvId])
 
-  // ---- Deep links: ?secret=<id> scrolls to and flashes that value ----
+  // ---- Deep links: ?secret=<id> scrolls to and flashes that value, or that group's env ----
 
   const secretToHighlight = searchParams?.get('secret') ?? null
   const [highlight, setHighlight] = useState<{ rowId: string; envId: string } | null>(null)
@@ -1728,16 +1729,18 @@ export const AppSecrets = ({
   useEffect(() => {
     // Polls re-run this effect, so the target is remembered to flash only once
     if (!secretToHighlight || lastHighlightedRef.current === secretToHighlight) return
-    for (const row of alignedServerRows) {
-      const entry = row.envs.find((e) => e.secret?.id === secretToHighlight)
-      if (!entry) continue
-      lastHighlightedRef.current = secretToHighlight
-      setHighlight({ rowId: row.id, envId: entry.env.id! })
-      clearTimeout(highlightTimerRef.current)
-      highlightTimerRef.current = setTimeout(() => setHighlight(null), 2000)
-      return
-    }
-  }, [secretToHighlight, alignedServerRows])
+    const target = findLinkedSecret(
+      secretToHighlight,
+      alignedServerRows,
+      appDynamicSecrets,
+      rotatingSecretsById
+    )
+    if (!target) return
+    lastHighlightedRef.current = secretToHighlight
+    setHighlight(target)
+    clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = setTimeout(() => setHighlight(null), 2000)
+  }, [secretToHighlight, alignedServerRows, appDynamicSecrets, rotatingSecretsById])
   useEffect(() => () => clearTimeout(highlightTimerRef.current), [])
 
   // ---- Env columns: selection, order, export ----
@@ -2608,6 +2611,9 @@ export const AppSecrets = ({
       return element
     }
 
+    const linkedEnvOf = (sourceByEnvId: ReadonlyMap<string, string>) =>
+      highlight && sourceByEnvId.get(highlight.envId) === highlight.rowId ? highlight.envId : null
+
     return treeItems.map((item) => {
       if (item.kind === 'folder')
         return (
@@ -2647,6 +2653,7 @@ export const AppSecrets = ({
             environments={orderedEnvironments}
             sourceByEnvId={sourceByEnvId}
             takenEnvIds={appDynamicSecret.otherKeysEnvIds}
+            highlightedEnvId={linkedEnvOf(sourceByEnvId)}
             depth={item.depth}
             canSetUp={userCanCreateSecrets}
             onSetUp={handleGroupSetUp}
@@ -2701,6 +2708,7 @@ export const AppSecrets = ({
           columns={columns}
           environments={orderedEnvironments}
           sourceByEnvId={sourceByEnvId}
+          highlightedEnvId={linkedEnvOf(sourceByEnvId)}
           depth={item.depth}
           canSetUp={userCanCreateRotation}
           onSetUp={handleGroupSetUp}

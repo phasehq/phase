@@ -5,6 +5,10 @@ from api.utils.syncing.auth import (
 )
 from api.utils.organisation_deletion import deletion_scheduled_for
 from api.utils import resource_deletion
+from api.utils.credential_usage import (
+    organisation_credential_usage,
+    organisation_credential_use_counts,
+)
 from api.utils.device_proof import device_fingerprint
 from api.utils.access.permissions import (
     user_can_access_app,
@@ -85,6 +89,8 @@ class OrganisationPlanType(ObjectType):
     seats_used = graphene.Field(SeatsUsed)
     app_count = graphene.Int()
     agent_count = graphene.Int()
+    # Whether the viewer ever created an Agent here, deleted ones included.
+    viewer_has_created_agent = graphene.Boolean()
 
 
 class RoleType(DjangoObjectType):
@@ -1673,11 +1679,30 @@ class CredentialAgentUseType(graphene.ObjectType):
     hidden_count = graphene.Int(required=True)
 
 
+class CredentialUseType(graphene.ObjectType):
+    id = graphene.ID(required=True)
+    kind = graphene.String(
+        required=True,
+        description="sync, dynamic_secret, rotating_secret or log_stream",
+    )
+    name = graphene.String(required=True)
+    service = graphene.String(required=True)
+    options = graphene.JSONString(description="Where a sync sends to")
+    environment = graphene.Field(EnvironmentType)
+    path = graphene.String()
+
+
+class CredentialUsageType(graphene.ObjectType):
+    items = graphene.List(graphene.NonNull(CredentialUseType), required=True)
+    hidden_count = graphene.Int(required=True)
+
+
 class ProviderCredentialsType(DjangoObjectType):
     sync_count = graphene.Int()
     agent_connection_count = graphene.Int()
     purpose = graphene.String(required=True)
     agent_use = graphene.Field(CredentialAgentUseType)
+    usage = graphene.Field(CredentialUsageType)
     provider = graphene.Field(ProviderType)
     # Nullable: both resolvers withhold the value for users who may not read
     # the credential — non-null would turn that into a hard error that nulls
@@ -1702,17 +1727,43 @@ class ProviderCredentialsType(DjangoObjectType):
         )
 
     def resolve_sync_count(self, info):
-        """Count the sync jobs and the Logstreams that will be disrupted if a third-party credential is deleted."""
-        from api.models import LogStream
+        """Count the syncs, dynamic and rotating secrets and log streams that will be
+        disrupted if a third-party credential is deleted."""
+        # Memoized per request: list queries resolve this for every credential
+        by_organisation = getattr(info.context, "_credential_use_counts", None)
+        if by_organisation is None:
+            by_organisation = {}
+            setattr(info.context, "_credential_use_counts", by_organisation)
+        if self.organisation_id not in by_organisation:
+            by_organisation[self.organisation_id] = organisation_credential_use_counts(
+                self.organisation_id
+            )
+        return by_organisation[self.organisation_id][self.id]
 
-        return (
-            EnvironmentSync.objects.filter(
-                authentication_id=self.id, deleted_at=None
-            ).count()
-            + LogStream.objects.filter(
-                authentication_id=self.id, deleted_at=None
-            ).count()
-        )
+    def resolve_usage(self, info):
+        """What uses an integration credential: those the viewer may open, and how
+        many more there are."""
+        if self.purpose != ProviderCredentials.INTEGRATION:
+            return None
+
+        # Memoized per request: the credentials page resolves this for each one
+        by_organisation = getattr(info.context, "_credential_usage", None)
+        if by_organisation is None:
+            by_organisation = {}
+            setattr(info.context, "_credential_usage", by_organisation)
+        if self.organisation_id not in by_organisation:
+            user = info.context.user
+            by_organisation[self.organisation_id] = (
+                organisation_credential_usage(self.organisation, user)
+                if user_has_permission(
+                    user, "read", "IntegrationCredentials", self.organisation
+                )
+                else None
+            )
+        usage = by_organisation[self.organisation_id]
+        if usage is None:
+            return None
+        return usage.get(self.id, {"items": [], "hidden_count": 0})
 
     def resolve_provider(self, info):
         try:
