@@ -7,6 +7,7 @@ from ee.integrations.secrets.dynamic.providers import DynamicSecretProviders
 from graphql import GraphQLError
 from api.models import DynamicSecret, App, Environment, Organisation
 from api.utils.access.permissions import (
+    member_environment_ids,
     user_has_permission,
     user_can_access_app,
     user_can_access_environment,
@@ -61,8 +62,11 @@ def resolve_dynamic_secrets(
             "You must provide an app ID, an environment ID, or an organisation ID"
         )
 
-    # Permission check (common to all cases)
-    if not user_has_permission(user, "read", "Secrets", org, True, app=app):
+    # Permission check. For an organisation's, per app further down: a team's role
+    # can stand in for the member's own
+    if app is not None and not user_has_permission(
+        user, "read", "Secrets", org, True, app=app
+    ):
         return []
 
     # Build filters + access checks
@@ -79,7 +83,13 @@ def resolve_dynamic_secrets(
         if not user_can_access_app(user.userId, app_id):
             raise GraphQLError("You don't have access to this app")
 
-        filters.update({"environment__app__id": app_id})
+        # App access alone would show what is in environments the member can't open
+        filters.update(
+            {
+                "environment__app__id": app_id,
+                "environment_id__in": member_environment_ids(user.userId, org),
+            }
+        )
         return DynamicSecret.objects.filter(**filters)
 
     if env_id:
@@ -90,12 +100,22 @@ def resolve_dynamic_secrets(
         return DynamicSecret.objects.filter(**filters)
 
     if org_id:
-        filters.update({"environment__app__organisation_id": org_id})
-        return [
-            ds
-            for ds in DynamicSecret.objects.filter(**filters)
-            if user_can_access_app(user.userId, ds.environment.app.id)
-        ]
+        filters.update(
+            {
+                "environment__app__organisation_id": org_id,
+                "environment_id__in": member_environment_ids(user.userId, org),
+            }
+        )
+        dynamic_secrets = list(DynamicSecret.objects.filter(**filters))
+        # Once per app, not per secret
+        readable = {}
+        for ds in dynamic_secrets:
+            app = ds.environment.app
+            if app.id not in readable:
+                readable[app.id] = user_can_access_app(
+                    user.userId, app.id
+                ) and user_has_permission(user, "read", "Secrets", org, True, app=app)
+        return [ds for ds in dynamic_secrets if readable[ds.environment.app_id]]
 
 
 def resolve_dynamic_secret_clone_spec(root, info, source_dynamic_secret_id: str):

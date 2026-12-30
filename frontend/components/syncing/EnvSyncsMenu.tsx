@@ -18,9 +18,9 @@ import { SyncStatusIndicator } from './SyncStatusIndicator'
 
 const Status = ApiEnvironmentSyncStatusChoices
 
-const isFailing = (sync: EnvironmentSyncType) =>
+export const isFailing = (sync: EnvironmentSyncType) =>
   sync.isActive && (sync.status === Status.Failed || sync.status === Status.TimedOut)
-const isRunning = (sync: EnvironmentSyncType) =>
+export const isRunning = (sync: EnvironmentSyncType) =>
   sync.isActive && (sync.status === Status.InProgress || sync.status === Status.Queued)
 
 export type SyncsHealth = 'failing' | 'running' | 'synced' | 'paused'
@@ -51,6 +51,20 @@ export const HealthDot = ({ syncs }: { syncs: EnvironmentSyncType[] }) => {
 export const syncFolderLabel = (path?: string | null) => (!path || path === '/' ? '/' : path)
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** What needs saying about a set of syncs, e.g. "1 failing · 2 paused"; empty when all is well */
+export const syncsDetail = (syncs: EnvironmentSyncType[]) => {
+  const failing = syncs.filter(isFailing).length
+  const running = syncs.filter(isRunning).length
+  const paused = syncs.filter((sync) => !sync.isActive).length
+  return [
+    failing > 0 && `${failing} failing`,
+    running > 0 && `${running} syncing`,
+    paused > 0 && `${paused} paused`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
 
 /** Up to `max` provider icons, overlapping, then one dot if any sync needs a look */
 export const SyncProviderIcons = ({
@@ -90,16 +104,18 @@ const SyncCount = ({ syncs }: { syncs: EnvironmentSyncType[] }) => (
   </span>
 )
 
-const lastRun = (sync: EnvironmentSyncType) =>
+export const lastRun = (sync: EnvironmentSyncType) =>
   isRunning(sync)
     ? 'now'
     : sync.lastSync
       ? relativeTimeFromDates(new Date(sync.lastSync))
       : 'never'
 
-/** A sync's place on the app's syncing tab, which opens at its runs */
-export const syncHref = (syncsHref: string, syncId: string) =>
-  `${syncsHref}?sync=${encodeURIComponent(syncId)}`
+export type SyncTab = 'settings' | 'history'
+
+/** A sync's place on the app's syncing tab, which opens at its runs unless told otherwise */
+export const syncHref = (syncsHref: string, syncId: string, tab: SyncTab = 'history') =>
+  `${syncsHref}?sync=${encodeURIComponent(syncId)}${tab === 'history' ? '' : `&tab=${tab}`}`
 
 const ROW = 'flex items-center gap-3 px-3 py-2'
 
@@ -181,16 +197,7 @@ export const EnvSyncsMenu = ({
   syncs: EnvironmentSyncType[]
   manageHref: string
 }) => {
-  const failing = syncs.filter(isFailing).length
-  const running = syncs.filter(isRunning).length
-  const paused = syncs.filter((sync) => !sync.isActive).length
-  const details = [
-    failing > 0 && `${failing} failing`,
-    running > 0 && `${running} syncing`,
-    paused > 0 && `${paused} paused`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const details = syncsDetail(syncs)
   const label = `${plural(syncs.length, 'sync')} from ${envName}${details ? ` · ${details}` : ''}`
 
   return (

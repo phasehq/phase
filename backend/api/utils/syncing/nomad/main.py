@@ -37,7 +37,12 @@ def test_nomad_creds(credential_id):
         get_nomad_token_info(credential_id)
         return True
     except requests.HTTPError as e:
-        return False
+        # A cluster without ACLs has no tokens to look up, and takes any
+        return (
+            e.response is not None
+            and e.response.status_code == 400
+            and "ACL support disabled" in e.response.text
+        )
 
 
 def sync_nomad_secrets(secrets, credential_id, path, namespace="default"):

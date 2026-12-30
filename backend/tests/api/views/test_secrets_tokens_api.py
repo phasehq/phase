@@ -75,7 +75,7 @@ class TestSecretsTokensViewCompatibility:
         ip_patch, throttle_patch = _policy_patches()
 
         with patch("api.auth.get_token_type", return_value="User"), patch(
-            "api.auth.token_is_expired_or_deleted", return_value=False
+            "api.auth.get_live_token", return_value=Mock(device_id=None)
         ), patch("api.auth._resolve_caller_org", return_value=org), patch(
             "api.auth.get_org_member_from_user_token", return_value=member
         ), patch(
@@ -114,7 +114,7 @@ class TestSecretsTokensViewCompatibility:
         ip_patch, throttle_patch = _policy_patches()
 
         with patch("api.auth.get_token_type", return_value="ServiceAccount"), patch(
-            "api.auth.token_is_expired_or_deleted", return_value=False
+            "api.auth.get_live_token", return_value=Mock(device_id=None)
         ), patch("api.auth._resolve_caller_org", return_value=org), patch(
             "api.auth.get_service_account_token", return_value=token
         ), patch(
@@ -149,7 +149,7 @@ class TestSecretsTokensViewEnforcement:
 
     def test_expired_token_returns_shared_auth_401(self):
         with patch("api.auth.get_token_type", return_value="User"), patch(
-            "api.auth.token_is_expired_or_deleted", return_value=True
+            "api.auth.get_live_token", return_value=None
         ):
             response = self.view(_request("User"))
 

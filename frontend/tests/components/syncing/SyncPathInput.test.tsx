@@ -109,9 +109,19 @@ describe('SyncPathInput', () => {
     expect(link?.getAttribute('target')).toBe('_blank')
   })
 
-  it('warns when the path has no folder', async () => {
+  it('warns when the path has no folder, as syncing nothing clears most destinations', async () => {
     await render('/missing')
     expect(container.textContent).toContain("There's no folder at /missing in production")
+    expect(container.textContent).toContain('removes the ones already there')
+  })
+
+  it("says an existing sync can't be moved to a path without secrets", async () => {
+    await act(async () => {
+      root.render(
+        <SyncPathInput appId="app-1" env={env} path="/missing" setPath={() => {}} moved />
+      )
+    })
+    expect(container.textContent).toContain("A sync can't be moved here")
   })
 
   it('counts secrets at a path that has no folder', async () => {

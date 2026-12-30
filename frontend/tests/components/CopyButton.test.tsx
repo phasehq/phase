@@ -34,15 +34,18 @@ describe('CopyButton', () => {
   })
 
   const click = () => act(async () => container.querySelector('button')!.click())
+  // The word as shown: an invisible copy of it holds the button's width
   const copiedLabel = () =>
-    [...container.querySelectorAll('span')].find((span) => span.textContent === 'Copied!')
+    [...container.querySelectorAll('span')].find(
+      (span) => span.textContent === 'Copied!' && !span.closest('.invisible')
+    )
 
   it('says "Copied!" in place of its content', async () => {
     await act(async () => root.render(<CopyButton value="s3cr3t" />))
-    expect(copiedLabel()!.getAttribute('aria-hidden')).toBe('true')
+    expect(copiedLabel()).toBeUndefined()
     await click()
     expect(writeText).toHaveBeenCalledWith('s3cr3t')
-    expect(copiedLabel()!.getAttribute('aria-hidden')).toBe('false')
+    expect(copiedLabel()).toBeDefined()
   })
 
   it('turns an icon green for a moment instead, as it has no room for the word', async () => {
@@ -62,7 +65,7 @@ describe('CopyButton', () => {
     expect(onCopy).toHaveBeenCalledTimes(1)
     expect(copiedLabel()).toBeUndefined()
     expect(content().className).toContain('text-emerald')
-    expect(content().getAttribute('aria-hidden')).toBe('false')
+    expect(content().getAttribute('aria-hidden')).not.toBe('true')
 
     await act(async () => jest.advanceTimersByTime(1000))
     expect(content().className).not.toContain('text-emerald')

@@ -4,7 +4,15 @@ import GenericDialog from '@/components/common/GenericDialog'
 import { organisationContext } from '@/contexts/organisationContext'
 import { GetDynamicSecretLeases } from '@/graphql/queries/secrets/dynamic/getSecretLeases.gql'
 import { useLazyQuery } from '@apollo/client'
-import { useContext, useEffect, useRef, useState } from 'react'
+import {
+  forwardRef,
+  ReactNode,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
 import { FaAngleDoubleDown, FaAngleDoubleUp, FaCog } from 'react-icons/fa'
 import { LeaseCard } from './LeaseCard'
 import { FiRefreshCw } from 'react-icons/fi'
@@ -13,10 +21,22 @@ import { CreateLeaseDialog } from './CreateLeaseDialog'
 import { EmptyState } from '@/components/common/EmptyState'
 import Spinner from '@/components/common/Spinner'
 
-export const ManageLeasesDialog = ({ secret }: { secret: DynamicSecretType }) => {
+export type ManageLeasesDialogHandle = { openModal: () => void }
+
+export const ManageLeasesDialog = forwardRef<
+  ManageLeasesDialogHandle,
+  {
+    secret: DynamicSecretType
+    /** Without its own button, when something else opens it */
+    hideButton?: boolean
+    /** Where the secret is, when it opens from somewhere that isn't there */
+    location?: ReactNode
+  }
+>(function ManageLeasesDialog({ secret, hideButton, location }, ref) {
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
-  const dialogRef = useRef<{ closeModal: () => void; isOpen: boolean }>(null)
+  const dialogRef = useRef<{ openModal: () => void; closeModal: () => void; isOpen: boolean }>(null)
+  useImperativeHandle(ref, () => ({ openModal: () => dialogRef.current?.openModal() }))
 
   const [isOpen, setIsOpen] = useState(false)
 
@@ -46,7 +66,7 @@ export const ManageLeasesDialog = ({ secret }: { secret: DynamicSecretType }) =>
   const resetViewLimit = () => setViewLimit(10)
   const removeViewLimit = () => setViewLimit(0)
 
-  const leases: DynamicSecretLeaseType[] = data?.dynamicSecrets[0].leases ?? []
+  const leases: DynamicSecretLeaseType[] = data?.dynamicSecrets?.[0]?.leases ?? []
 
   return (
     <GenericDialog
@@ -54,16 +74,22 @@ export const ManageLeasesDialog = ({ secret }: { secret: DynamicSecretType }) =>
       size="lg"
       buttonVariant="secondary"
       buttonContent={
-        <>
-          <FaListCheck /> Leases
-        </>
+        !hideButton && (
+          <>
+            <FaListCheck /> Leases
+          </>
+        )
       }
       title="View and manage leases"
       onOpen={handleOpen}
       onClose={handleClose}
     >
       <div className="space-y-2">
-        <div className="text-neutral-500 text-xs">Manage leases for this dynamic secret</div>
+        <div className="text-neutral-500 text-xs">
+          Manage leases for{' '}
+          <span className="font-medium text-zinc-900 dark:text-zinc-100">{secret.name}</span>
+        </div>
+        {location}
         <div className="flex items-center justify-end border-b border-neutral-500/40 pb-1">
           <Button variant="ghost" onClick={handleRefetch} icon={FiRefreshCw} isLoading={loading}>
             Refresh
@@ -110,4 +136,4 @@ export const ManageLeasesDialog = ({ secret }: { secret: DynamicSecretType }) =>
       </div>
     </GenericDialog>
   )
-}
+})

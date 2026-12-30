@@ -168,7 +168,8 @@ export const SidebarResizeHandle = ({
       onLostPointerCapture={endDrag}
       onDoubleClick={() => !collapsed && commit(DEFAULT_WIDTH)}
       onKeyDown={handleKeyDown}
-      className="group/resize absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none outline-none"
+      // No higher than z-10, so dialogs (also z-10, portaled later in <body>) cover it
+      className="group/resize absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize touch-none outline-none"
     >
       <div
         className={clsx(

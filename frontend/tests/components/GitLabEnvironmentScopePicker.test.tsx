@@ -65,7 +65,17 @@ describe('GitLabEnvironmentScopePicker', () => {
   ])('keeps %s when the list is opened and Enter or Tab is pressed', async (_, scope, envs) => {
     for (const key of ['Enter', 'Tab']) {
       const { onChange, input } = await render(scope, envs)
-      await act(async () => input.focus())
+      // The list opens on focus, from elsewhere
+      await act(async () => {
+        input.blur()
+        input.focus()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+
+      expect(activeOption()).toBe(scope)
+
+      // And again with the arrow key, once closed
+      await press(input, 'Escape')
       await press(input, 'ArrowDown')
 
       expect(activeOption()).toBe(scope)

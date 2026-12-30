@@ -51,14 +51,18 @@ export default function AccessLayout(props: {
       </div>
 
       <Tab.Group selectedIndex={tabIndex} onChange={(index) => setTabIndex(index)}>
-        <Tab.List className="flex gap-2 w-full border-b border-neutral-500/20">
+        <Tab.List className="flex gap-2 w-full border-b border-neutral-500/20 max-md:overflow-x-auto max-md:[scrollbar-width:none]">
           {tabs.map((tab) => (
             <Tab as={Fragment} key={tab.name}>
               {({ selected }) => (
                 <Link
-                  href={`/${params.team}/integrations/${tab.link}`}
+                  href={
+                    tab.link
+                      ? `/${params.team}/integrations/${tab.link}`
+                      : `/${params.team}/integrations`
+                  }
                   className={clsx(
-                    'p-2 text-xs font-medium border-b -mb-px focus:outline-none transition ease',
+                    'p-2 text-xs font-medium border-b md:-mb-px whitespace-nowrap focus:outline-none transition ease',
                     selected
                       ? 'border-emerald-500 font-semibold text-zinc-900 dark:text-zinc-100'
                       : 'border-transparent text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'

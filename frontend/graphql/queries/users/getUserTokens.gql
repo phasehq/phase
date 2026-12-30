@@ -5,5 +5,16 @@ query GetUserTokens($organisationId: ID!) {
     wrappedKeyShare
     createdAt
     expiresAt
+    device {
+      id
+      name
+      kind
+      model
+      chip
+      os
+      osVersion
+      keyKind
+      fingerprint
+    }
   }
 }

@@ -43,13 +43,13 @@ const pathFromRowValue = (value: string) =>
 
 const pluralize = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
-const Kbd = ({ children }: { children: React.ReactNode }) => (
+export const Kbd = ({ children }: { children: React.ReactNode }) => (
   <kbd className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded border border-neutral-500/40 bg-zinc-100 dark:bg-zinc-900 font-sans text-[10px] text-neutral-500">
     {children}
   </kbd>
 )
 
-const EnterHint = () => (
+export const EnterHint = () => (
   <span className="hidden sm:group-data-[focus]:inline-flex">
     <Kbd>
       <FaLevelDownAlt className="rotate-90" />
@@ -73,7 +73,7 @@ const PathCounts = ({ option }: { option: SyncPathOption }) => (
 /**
  * Picks the path a sync reads secrets from. Lists the folders in the chosen
  * environment with their folder and secret counts, filters them as you type,
- * and still accepts any path typed by hand.
+ * and still accepts any path typed by hand. In a grid, its note spans the whole row.
  */
 export const SyncPathInput = (props: {
   appId: string
@@ -81,8 +81,10 @@ export const SyncPathInput = (props: {
   path: string
   setPath: (path: string) => void
   label?: string
+  /** An existing sync is being pointed here, which takes secrets to send */
+  moved?: boolean
 }) => {
-  const { appId, env, path, setPath, label = 'Path' } = props
+  const { appId, env, path, setPath, label = 'Path', moved } = props
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
   const [query, setQuery] = useState('')
@@ -137,13 +139,16 @@ export const SyncPathInput = (props: {
   }
 
   const envName = env?.name ?? 'this environment'
+  const emptyNote = moved
+    ? "A sync can't be moved here until there are secrets to send."
+    : 'Syncing from here sends no secrets, which on most services removes the ones already there.'
   const viewHref = hrefFor(selectedOption ? selectedPath : '/')
 
   const optionClassName =
     'group flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer data-[focus]:bg-zinc-300 dark:data-[focus]:bg-zinc-700'
 
   return (
-    <div className="space-y-2 w-full">
+    <div className="contents">
       <Combobox
         value={selectedPath}
         onChange={(value: string | null) => {
@@ -159,7 +164,7 @@ export const SyncPathInput = (props: {
         immediate
       >
         {({ open }) => (
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label className="block text-neutral-500 text-xs">{label}</Label>
             <div className="relative flex items-center w-full">
               <div className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center">
@@ -221,9 +226,7 @@ export const SyncPathInput = (props: {
             >
               <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-500/20">
                 <div className="min-w-0">
-                  <div className="text-xs font-medium truncate">
-                    Folders in <span className="capitalize">{envName}</span>
-                  </div>
+                  <div className="text-xs font-medium truncate">Folders in {envName}</div>
                   <div className="text-2xs text-neutral-500">
                     {loading && !hasLoaded
                       ? 'Loading…'
@@ -250,7 +253,7 @@ export const SyncPathInput = (props: {
                         Use <span className="font-mono">{customPath}</span>
                       </div>
                       <div className="text-2xs text-neutral-500">
-                        No folder at this path in <span className="capitalize">{envName}</span> yet
+                        No folder at this path in {envName} yet
                       </div>
                     </div>
                     <EnterHint />
@@ -363,7 +366,7 @@ export const SyncPathInput = (props: {
       </Combobox>
 
       {env && (
-        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-2xs">
+        <div className="col-span-full -mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-2xs">
           <div className="min-w-0 flex-1 text-neutral-500">
             {!hasLoaded ? (
               loading ? (
@@ -377,8 +380,7 @@ export const SyncPathInput = (props: {
                   <span className="font-medium text-zinc-900 dark:text-zinc-100">
                     {pluralize(selectedSecretCount, 'secret')}
                   </span>{' '}
-                  from <code className="font-mono">{selectedPath}</code> in{' '}
-                  <span className="capitalize">{envName}</span>
+                  from <code className="font-mono">{selectedPath}</code> in {envName}
                   <span>
                     {selectedOption && selectedOption.folderCount > 0
                       ? `. Secrets in its ${pluralize(selectedOption.folderCount, 'subfolder')} aren't included`
@@ -392,16 +394,14 @@ export const SyncPathInput = (props: {
                 <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
                   There&apos;s no folder at <code className="font-mono">{selectedPath}</code> in{' '}
-                  <span className="capitalize">{envName}</span>. Nothing will be synced until it
-                  exists.
+                  {envName}. {emptyNote}
                 </span>
               </span>
             ) : (
               <span className="flex items-start gap-1.5 text-amber-600 dark:text-amber-500">
                 <FaExclamationTriangle className="shrink-0 mt-1" />
                 <span>
-                  No secrets at <code className="font-mono">{selectedPath}</code> yet. Nothing will
-                  be synced until you add some.
+                  No secrets at <code className="font-mono">{selectedPath}</code> yet. {emptyNote}
                 </span>
               </span>
             )}

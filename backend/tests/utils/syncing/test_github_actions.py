@@ -228,7 +228,7 @@ def test_list_repos_handles_pagination_for_1000_repos(
 
     mock_provider_credential = Mock()
     mock_provider_credential.credentials = {"access_token": "encrypted_access_token"}
-    mock_apps_get_model.return_value.objects.get.return_value = mock_provider_credential
+    mock_apps_get_model.return_value.integrations.get.return_value = mock_provider_credential
 
     def mock_fetch_repos_side_effect(url, headers):
         response_mock = Mock()
@@ -288,7 +288,7 @@ def test_list_repos_handles_pagination_for_1000_repos(
     assert mock_requests_get.call_count == 11
     mock_decrypt_asymmetric.assert_called_once()
     mock_get_server_keypair.assert_called_once()
-    mock_apps_get_model.return_value.objects.get.assert_called_once_with(id="dummy_cred_id")
+    mock_apps_get_model.return_value.integrations.get.assert_called_once_with(id="dummy_cred_id")
 
 
 GHE_HOST_URL = "https://github.example.com"
@@ -354,7 +354,7 @@ def test_listing_calls_the_api_host_of_the_credential(
     ), patch(
         "api.utils.syncing.github.actions.safe_requests.get", side_effect=respond
     ) as mock_get:
-        mock_get_model.return_value.objects.get.return_value = credential
+        mock_get_model.return_value.integrations.get.return_value = credential
         list_fn("credential-id", *args)
 
     assert mock_get.call_count == 1

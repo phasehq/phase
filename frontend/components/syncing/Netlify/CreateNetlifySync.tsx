@@ -1,22 +1,10 @@
 import GetNetlifySites from '@/graphql/queries/syncing/netlify/getSites.gql'
-import GetAppSyncStatus from '@/graphql/queries/syncing/getAppSyncStatus.gql'
-import GetAppEnvironments from '@/graphql/queries/secrets/getAppEnvironments.gql'
 import CreateNewNetlifySync from '@/graphql/mutations/syncing/netlify/createNetlifySync.gql'
-import { useLazyQuery, useMutation, useQuery } from '@apollo/client'
-import { Fragment, useContext, useEffect, useState } from 'react'
-import { Combobox, Listbox, RadioGroup, Transition } from '@headlessui/react'
-import clsx from 'clsx'
-import { FaAngleDoubleDown, FaChevronDown, FaCircle, FaDotCircle } from 'react-icons/fa'
-import { SiNetlify } from 'react-icons/si'
+import { useLazyQuery } from '@apollo/client'
+import { FormEvent, useContext, useState } from 'react'
+import { Description, Field, Label } from '@headlessui/react'
 import { toast } from 'react-toastify'
-import {
-  EnvironmentType,
-  NetlifySiteType,
-  NetlifyTeamType,
-  ProviderCredentialsType,
-} from '@/apollo/graphql'
-import { Button } from '@/components/common/Button'
-import { Input } from '@/components/common/Input'
+import { NetlifySiteType, NetlifyTeamType, ProviderCredentialsType } from '@/apollo/graphql'
 import { Alert } from '@/components/common/Alert'
 import { Checkbox } from '@/components/common/Checkbox'
 import { ToggleSwitch } from '@/components/common/ToggleSwitch'
@@ -24,111 +12,68 @@ import { organisationContext } from '@/contexts/organisationContext'
 import {
   NETLIFY_BRANCH_REGEX,
   NETLIFY_CONTEXTS,
+  NetlifyContext,
   netlifyContextPhrase,
   netlifySecretAllowed,
 } from '@/utils/syncing/netlify'
 import { ProviderCredentialPicker } from '../ProviderCredentialPicker'
-import { SyncPathInput } from '@/components/syncing/SyncPathInput'
+import type { SyncFormProps } from '../SyncForm'
+import {
+  Required,
+  SYNC_LABEL,
+  SyncCombobox,
+  SyncCredentialBar,
+  SyncFlowDivider,
+  SyncFormFooter,
+  SyncFormLoading,
+  SyncFormSection,
+  SyncSourceFields,
+  SyncTextField,
+} from '../SyncFormParts'
+import {
+  consentNeeded,
+  isUnchanged,
+  storedOptions,
+  SyncSettings,
+  useOpenOnSettings,
+  useSaveSync,
+  useSyncSource,
+} from '../useSyncForm'
 
-type SelectOption = { id: string; name: string; description?: string }
+const sitesOf = (team: NetlifyTeamType | null) =>
+  (team?.sites ?? []).filter((site): site is NetlifySiteType => site !== null)
 
-const Select = (props: {
-  label: string
-  value: string
-  options: SelectOption[]
-  onChange: (id: string) => void
-}) => {
-  const selected = props.options.find((option) => option.id === props.value)
-
-  return (
-    <Listbox value={props.value} onChange={props.onChange}>
-      {({ open }) => (
-        <div className="relative">
-          <Listbox.Label as={Fragment}>
-            <label className="block text-neutral-500 text-sm mb-2">{props.label}</label>
-          </Listbox.Label>
-          <Listbox.Button as={Fragment}>
-            <div
-              className={clsx(
-                'px-2 py-1.5 flex items-center justify-between cursor-pointer bg-zinc-100 dark:bg-zinc-800/60 text-zinc-800 dark:text-white text-sm border border-neutral-500/20 focus:outline outline-emerald-500',
-                open ? 'rounded-t-md' : 'rounded-md'
-              )}
-            >
-              {selected?.name}
-              <FaChevronDown
-                className={clsx(
-                  'transition-transform ease duration-300 text-neutral-500 text-xs',
-                  open ? 'rotate-180' : 'rotate-0'
-                )}
-              />
-            </div>
-          </Listbox.Button>
-          <Listbox.Options>
-            <div className="bg-zinc-100 w-full dark:bg-zinc-800 p-1.5 rounded-b-md shadow-2xl absolute z-20 space-y-1 border border-t-0 border-neutral-500/20 max-h-72 overflow-y-auto">
-              {props.options.map((option) => (
-                <Listbox.Option key={option.id} value={option.id} as={Fragment}>
-                  {({ active }) => (
-                    <div
-                      className={clsx(
-                        'flex items-baseline justify-between gap-4 px-2 py-1.5 cursor-pointer rounded-md',
-                        active && 'bg-zinc-200 dark:bg-zinc-700'
-                      )}
-                    >
-                      <span className="text-sm font-medium text-black dark:text-white">
-                        {option.name}
-                      </span>
-                      {option.description && (
-                        <span className="text-2xs text-neutral-500 text-right">
-                          {option.description}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </Listbox.Option>
-              ))}
-            </div>
-          </Listbox.Options>
-        </div>
-      )}
-    </Listbox>
-  )
-}
-
-export const CreateNetlifySync = (props: { appId: string; closeModal: () => void }) => {
+export const CreateNetlifySync = ({ appId, closeModal, sync }: SyncFormProps) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
-  const { appId, closeModal } = props
+  const stored = storedOptions(sync)
 
-  const { data: appEnvsData } = useQuery(GetAppEnvironments, { variables: { appId } })
-  const [getNetlifySites, { loading }] = useLazyQuery(GetNetlifySites, {
-    fetchPolicy: 'network-only',
+  const source = useSyncSource(appId, sync)
+  const { save, saving } = useSaveSync({
+    appId,
+    sync,
+    createMutation: CreateNewNetlifySync,
+    closeModal,
   })
-  const [createSync, { loading: creating }] = useMutation(CreateNewNetlifySync)
 
-  const [credential, setCredential] = useState<ProviderCredentialsType | null>(null)
+  const [getNetlifySites, { loading }] = useLazyQuery(GetNetlifySites, {
+    // Each check reaches Netlify again, and shows its error inline
+    fetchPolicy: 'network-only',
+    context: { suppressGlobalErrorToast: true },
+  })
+
+  const [credential, setCredential] = useState<ProviderCredentialsType | null>(
+    sync?.authentication ?? null
+  )
   const [accessError, setAccessError] = useState<string | null>(null)
-  const [teams, setTeams] = useState<NetlifyTeamType[]>([])
   const [credentialsValid, setCredentialsValid] = useState(false)
 
+  const [teams, setTeams] = useState<NetlifyTeamType[]>([])
   const [team, setTeam] = useState<NetlifyTeamType | null>(null)
   const [site, setSite] = useState<NetlifySiteType | null>(null)
-  const [siteQuery, setSiteQuery] = useState('')
-  const [context, setContext] = useState('production')
-  const [branch, setBranch] = useState('')
-  const [secret, setSecret] = useState(false)
-
-  const [phaseEnv, setPhaseEnv] = useState<EnvironmentType | null>(null)
-  const [path, setPath] = useState('/')
+  const [context, setContext] = useState<string>(stored.context ?? 'production')
+  const [branch, setBranch] = useState<string>(stored.branch ?? '')
+  const [secret, setSecret] = useState<boolean>(stored.secret ?? false)
   const [consentGiven, setConsentGiven] = useState(false)
-
-  useEffect(() => {
-    if (appEnvsData?.appEnvironments.length > 0) setPhaseEnv(appEnvsData.appEnvironments[0])
-  }, [appEnvsData])
-
-  const sites = (team?.sites ?? []).filter(Boolean) as NetlifySiteType[]
-  const filteredSites =
-    siteQuery === ''
-      ? sites
-      : sites.filter((s) => s.name.toLowerCase().includes(siteQuery.toLowerCase()))
 
   const secretAllowed = netlifySecretAllowed(context)
   const branchError =
@@ -137,71 +82,103 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
       : null
   const phrase = netlifyContextPhrase(context, branch.trim())
 
-  const selectTeam = (next: NetlifyTeamType | null) => {
+  const checkCredentials = async () => {
+    if (!credential) {
+      toast.error('Please select credentials to use for this sync')
+      return
+    }
+
+    setAccessError(null)
+    const { data, error } = await getNetlifySites({ variables: { credentialId: credential.id } })
+    if (error || !data) {
+      setAccessError(error?.message ?? 'Could not reach Netlify.')
+      return
+    }
+    const found = (data.netlifySites ?? []).filter(Boolean) as NetlifyTeamType[]
+
+    // Keep what's chosen, or the sync's site, wherever these credentials can still see it
+    const siteId = site ? site.id : stored.site?.id
+    const nextTeam =
+      (team && found.find((option) => option.id === team.id)) ??
+      found.find((option) => sitesOf(option).some((s) => s.id === siteId)) ??
+      found.find((option) => sitesOf(option).length) ??
+      found[0] ??
+      null
+
+    setTeams(found)
+    setTeam(nextTeam)
+    setSite(sitesOf(nextTeam).find((s) => s.id === siteId) ?? null)
+    setCredentialsValid(true)
+  }
+
+  const opening = useOpenOnSettings(sync, checkCredentials)
+
+  const changeConnection = () => {
+    setCredentialsValid(false)
+    setConsentGiven(false)
+  }
+
+  const handleTeamChange = (next: NetlifyTeamType | null) => {
     setTeam(next)
     setSite(null)
-    setSiteQuery('')
     setConsentGiven(false)
   }
 
-  const selectContext = (next: string) => {
-    setContext(next)
-    if (!netlifySecretAllowed(next)) setSecret(false)
+  const handleSiteChange = (next: NetlifySiteType | null) => {
+    setSite(next)
     setConsentGiven(false)
   }
 
-  const handleSubmit = async (e: { preventDefault: () => void }) => {
+  const handleContextChange = (next: NetlifyContext | null) => {
+    if (!next) return
+    setContext(next.id)
+    if (!netlifySecretAllowed(next.id)) setSecret(false)
+    setConsentGiven(false)
+  }
+
+  const settings: SyncSettings = [
+    [site?.id, stored.site?.id],
+    [context, stored.context],
+    [context === 'branch' ? branch.trim() : null, stored.branch],
+    [secretAllowed && secret, stored.secret ?? false],
+  ]
+  const asksConsent = consentNeeded(sync, credential, settings)
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (loading || creating) return
 
-    if (!credentialsValid) {
-      if (!credential) {
-        toast.error('Please select credentials to use for this sync')
-        return
-      }
-      setAccessError(null)
-      const { data, error } = await getNetlifySites({
-        variables: { credentialId: credential.id },
-      })
-      if (error || !data) {
-        setAccessError(error?.message ?? 'Could not reach Netlify.')
-        return
-      }
-      const found = (data.netlifySites ?? []).filter(Boolean) as NetlifyTeamType[]
-      setTeams(found)
-      selectTeam(found.find((option) => option.sites?.length) ?? found[0] ?? null)
-      setCredentialsValid(true)
-      return
-    }
+    if (!credentialsValid) return checkCredentials()
 
-    if (!site) {
+    if (!credential || !source.env) {
+      toast.error('Please select an environment to sync')
+    } else if (!site) {
       toast.error('Choose a Netlify site')
-      return
-    }
-    if (branchError) {
+    } else if (branchError) {
       toast.error(branchError)
-      return
-    }
-
-    try {
-      await createSync({
-        variables: {
-          envId: phaseEnv?.id,
-          path,
-          credentialId: credential!.id,
+    } else if (asksConsent && !consentGiven) {
+      toast.error('Please confirm that you understand what this sync will change')
+    } else {
+      await save(
+        {
+          envId: source.env.id,
+          path: source.path,
+          credentialId: credential.id,
           siteId: site.id,
           context,
           branch: context === 'branch' ? branch.trim() : null,
           secret: secretAllowed && secret,
         },
-        refetchQueries: [{ query: GetAppSyncStatus, variables: { appId } }],
-      })
-      toast.success('Created new Sync!')
-      closeModal()
-    } catch (error: any) {
-      toast.error(error.message ?? 'Failed to create sync')
+        settings
+      )
     }
   }
+
+  if (opening) return <SyncFormLoading />
+
+  const unchanged = isUnchanged(sync, source, credential, settings)
+
+  const sites = sitesOf(team)
+  const contextOption = NETLIFY_CONTEXTS.find((option) => option.id === context) ?? null
 
   const consentPoints = [
     `Phase will overwrite the site's ${phrase} for the keys it syncs`,
@@ -220,89 +197,47 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
   ]
 
   return (
-    <div className="space-y-6">
-      <div>
-        <div className="text-sm font-semibold text-black dark:text-white flex items-center gap-2">
-          <SiNetlify className="text-[#05BDBA]" />
-          Netlify
-        </div>
-        <div className="text-neutral-500 text-2xs">
-          Sync an environment with a Netlify site&apos;s environment variables.
-        </div>
-      </div>
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {!credentialsValid ? (
+        <>
+          <ProviderCredentialPicker
+            credential={credential}
+            setCredential={(next) => {
+              setCredential(next)
+              setAccessError(null)
+            }}
+            orgId={organisation!.id}
+            providerFilter="netlify"
+            setDefault={!sync}
+            disabled={loading}
+          />
+          {accessError && (
+            <Alert variant="danger" icon size="sm">
+              <div className="text-xs">{accessError}</div>
+            </Alert>
+          )}
+        </>
+      ) : (
+        <>
+          <SyncCredentialBar credential={credential} onChange={changeConnection} />
 
-      <form onSubmit={handleSubmit}>
-        {!credentialsValid && (
-          <div className="space-y-4">
-            <div className="font-medium text-black dark:text-white">
-              Step 1: Choose authentication credentials
-            </div>
-            <ProviderCredentialPicker
-              credential={credential}
-              setCredential={(cred) => {
-                setCredential(cred)
-                setAccessError(null)
-              }}
-              orgId={organisation!.id}
-              providerFilter="netlify"
-              setDefault={true}
-            />
-            {accessError && (
-              <Alert variant="danger" icon size="sm">
-                <div className="text-xs">{accessError}</div>
-              </Alert>
-            )}
-          </div>
-        )}
+          <SyncSourceFields appId={appId} source={source} />
 
-        {credentialsValid && (
-          <div className="space-y-6">
-            <div className="space-y-4">
-              <RadioGroup value={phaseEnv} onChange={setPhaseEnv}>
-                <RadioGroup.Label as={Fragment}>
-                  <label className="block text-neutral-500 text-sm mb-2">Phase Environment</label>
-                </RadioGroup.Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {appEnvsData.appEnvironments.map((env: EnvironmentType) => (
-                    <RadioGroup.Option key={env.id} value={env} as={Fragment}>
-                      {({ active, checked }) => (
-                        <div
-                          className={clsx(
-                            'flex items-center gap-2 py-1 px-2 cursor-pointer bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-full capitalize text-zinc-900 dark:text-zinc-100',
-                            active && 'border-zinc-300 dark:border-zinc-700',
-                            checked && 'bg-zinc-200 dark:bg-zinc-700'
-                          )}
-                        >
-                          {checked ? <FaDotCircle className="text-emerald-500" /> : <FaCircle />}
-                          <span>{env.name}</span>
-                        </div>
-                      )}
-                    </RadioGroup.Option>
-                  ))}
-                </div>
-              </RadioGroup>
+          <SyncFlowDivider />
 
-              <SyncPathInput appId={appId} env={phaseEnv} path={path} setPath={setPath} />
-            </div>
-
-            <div className="flex justify-between items-center gap-4 py-4">
-              <div className="border-b border-neutral-500/40 w-full"></div>
-              <FaAngleDoubleDown className="shrink-0 text-neutral-500 text-xl" />
-              <div className="border-b border-neutral-500/40 w-full"></div>
-            </div>
-
-            <div className="space-y-4">
+          <SyncFormSection title="Destination">
+            <div className="grid gap-4 sm:grid-cols-2">
               {teams.length > 1 && (
-                <Select
-                  label="Netlify team"
-                  value={team?.id ?? ''}
-                  options={teams}
-                  onChange={(id) =>
-                    id !== team?.id && selectTeam(teams.find((option) => option.id === id) ?? null)
-                  }
+                <SyncCombobox
+                  label="Team"
+                  items={teams}
+                  value={team}
+                  onChange={handleTeamChange}
+                  itemKey={(option) => option.id}
+                  itemLabel={(option) => option.name}
+                  itemDetail={(option) => option.slug}
                 />
               )}
-
               {sites.length === 0 ? (
                 <Alert variant="info" size="sm">
                   <div className="text-xs">
@@ -311,192 +246,99 @@ export const CreateNetlifySync = (props: { appId: string; closeModal: () => void
                   </div>
                 </Alert>
               ) : (
-                <div className="relative">
-                  <Combobox
-                    as="div"
-                    value={site}
-                    onChange={(next: NetlifySiteType | null) => {
-                      setSite(next)
-                      setSiteQuery('')
-                      setConsentGiven(false)
-                    }}
-                  >
-                    {({ open }) => (
-                      <>
-                        <div className="space-y-2">
-                          <Combobox.Label as={Fragment}>
-                            <label className="block text-neutral-500 text-sm">
-                              Netlify site<span className="text-red-500 ml-1">*</span>
-                            </label>
-                          </Combobox.Label>
-                          <div className="w-full relative flex items-center">
-                            <Combobox.Input
-                              className="w-full"
-                              onChange={(event) => setSiteQuery(event.target.value)}
-                              required
-                              displayValue={(option: NetlifySiteType) => option?.name ?? ''}
-                              placeholder="Search sites..."
-                            />
-                            <div className="absolute inset-y-0 right-2 flex items-center">
-                              <Combobox.Button>
-                                <FaChevronDown
-                                  className={clsx(
-                                    'text-neutral-500 transform transition ease cursor-pointer',
-                                    open ? 'rotate-180' : 'rotate-0'
-                                  )}
-                                />
-                              </Combobox.Button>
-                            </div>
-                          </div>
-                        </div>
-                        <Transition
-                          enter="transition duration-100 ease-out"
-                          enterFrom="transform scale-95 opacity-0"
-                          enterTo="transform scale-100 opacity-100"
-                          leave="transition duration-75 ease-out"
-                          leaveFrom="transform scale-100 opacity-100"
-                          leaveTo="transform scale-95 opacity-0"
-                        >
-                          <Combobox.Options as={Fragment}>
-                            <div className="bg-zinc-300 dark:bg-zinc-800 p-2 rounded-b-md shadow-2xl z-20 absolute max-h-60 overflow-y-auto w-full border border-t-none border-neutral-500/20 divide-y divide-neutral-500/20">
-                              {filteredSites.length === 0 ? (
-                                <div className="p-2 text-sm text-neutral-500">No sites found.</div>
-                              ) : (
-                                filteredSites.map((option) => (
-                                  <Combobox.Option as="div" key={option.id} value={option}>
-                                    {({ active }) => (
-                                      <div
-                                        className={clsx(
-                                          'flex flex-col p-2 cursor-pointer rounded-md w-full',
-                                          active && 'bg-zinc-400 dark:bg-zinc-700'
-                                        )}
-                                      >
-                                        <div className="font-semibold text-black dark:text-white">
-                                          {option.name}
-                                        </div>
-                                        {option.url && (
-                                          <div className="text-neutral-500 text-xs">
-                                            {option.url}
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </Combobox.Option>
-                                ))
-                              )}
-                            </div>
-                          </Combobox.Options>
-                        </Transition>
-                      </>
-                    )}
-                  </Combobox>
-                </div>
+                <SyncCombobox
+                  label="Site"
+                  items={sites}
+                  value={site}
+                  onChange={handleSiteChange}
+                  itemKey={(option) => option.id}
+                  itemLabel={(option) => option.name}
+                  itemDetail={(option) => option.url}
+                />
               )}
 
-              <div className="space-y-2">
-                <Select
+              <div className="space-y-1.5">
+                <SyncCombobox
                   label="Deploy context"
-                  value={context}
-                  options={NETLIFY_CONTEXTS}
-                  onChange={selectContext}
+                  items={NETLIFY_CONTEXTS}
+                  value={contextOption}
+                  onChange={handleContextChange}
+                  itemKey={(option) => option.id}
+                  itemLabel={(option) => option.name}
+                  itemDetail={(option) => option.description}
                 />
-                <p className="text-neutral-500 text-2xs">
-                  {NETLIFY_CONTEXTS.find((option) => option.id === context)?.description} Phase
-                  manages this context&apos;s values only; other contexts keep theirs.
+                <p className="text-2xs text-neutral-500">
+                  {contextOption?.description} Phase manages this context&apos;s values only; other
+                  contexts keep theirs.
                 </p>
               </div>
-
               {context === 'branch' && (
-                <div className="space-y-2">
-                  <Input
-                    value={branch}
-                    setValue={(value) => {
-                      setBranch(value)
-                      setConsentGiven(false)
-                    }}
-                    label="Branch"
-                    placeholder="staging"
-                    required
-                    maxLength={255}
-                  />
-                  {branch && branchError && <p className="text-red-500 text-xs">{branchError}</p>}
-                </div>
+                <SyncTextField
+                  label="Branch"
+                  value={branch}
+                  onChange={(value) => {
+                    setBranch(value)
+                    setConsentGiven(false)
+                  }}
+                  placeholder="staging"
+                  required
+                  maxLength={255}
+                  error={branch && branchError}
+                />
               )}
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="font-medium text-sm text-black dark:text-white">
-                    Store Phase secrets as Netlify secrets
-                  </div>
-                  <div className="text-neutral-500 text-2xs">
-                    {secretAllowed
-                      ? 'Secrets of the Secret and Sealed types become write-only secret values in Netlify, which fails a build if one appears in its output. Config secrets, and keys such as NEXT_PUBLIC_* and VITE_* that frameworks make public, stay plain. Netlify keeps a variable secret once it is.'
-                      : "Netlify doesn't allow secret values for local development or for all deploy contexts."}
-                  </div>
-                </div>
-                <div className="shrink-0">
-                  <ToggleSwitch
-                    value={secretAllowed && secret}
-                    disabled={!secretAllowed}
-                    onToggle={() => {
-                      setSecret(!secret)
-                      setConsentGiven(false)
-                    }}
-                  />
-                </div>
-              </div>
             </div>
-          </div>
-        )}
 
-        {credentialsValid && (
-          <div className="pt-8">
-            <Alert variant="info" size="sm">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <span className="flex h-6 items-center shrink-0">
-                  <Checkbox size="sm" checked={consentGiven} onChange={setConsentGiven} />
+            <Field className="space-y-1.5" disabled={!secretAllowed}>
+              <Label className={SYNC_LABEL}>Store Phase secrets as Netlify secrets</Label>
+              <div className="flex items-start gap-3">
+                <ToggleSwitch
+                  value={secretAllowed && secret}
+                  disabled={!secretAllowed}
+                  onToggle={() => {
+                    setSecret(!secret)
+                    setConsentGiven(false)
+                  }}
+                />
+                <Description className="text-2xs text-neutral-500">
+                  {secretAllowed
+                    ? 'Secrets of the Secret and Sealed types become write-only secret values in Netlify, which fails a build if one appears in its output. Config secrets, and keys such as NEXT_PUBLIC_* and VITE_* that frameworks make public, stay plain. Netlify keeps a variable secret once it is.'
+                    : "Netlify doesn't allow secret values for local development or for all deploy contexts."}
+                </Description>
+              </div>
+            </Field>
+          </SyncFormSection>
+
+          {asksConsent && (
+            <Alert variant="warning" size="sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                {/* As tall as a line of text, to center the box on the first */}
+                <span className="flex h-6 shrink-0 items-center">
+                  <Checkbox checked={consentGiven} onChange={setConsentGiven} size="sm" />
                 </span>
                 <span className="block space-y-1">
                   <span className="block">
-                    I understand that:<span className="text-red-500 ml-0.5">*</span>
+                    I understand that:
+                    <Required />
                   </span>
                   {consentPoints.map((point) => (
                     <span key={point} className="flex gap-2 pl-1">
-                      <span aria-hidden="true">•</span>
+                      <span aria-hidden>•</span>
                       {point}
                     </span>
                   ))}
                 </span>
               </label>
             </Alert>
-          </div>
-        )}
+          )}
+        </>
+      )}
 
-        <div className="flex items-center justify-between pt-8">
-          <div>
-            {credentialsValid && (
-              <Button
-                variant="secondary"
-                type="button"
-                onClick={() => {
-                  setCredentialsValid(false)
-                  setConsentGiven(false)
-                }}
-              >
-                Back
-              </Button>
-            )}
-          </div>
-          <Button
-            isLoading={loading || creating}
-            variant="primary"
-            type="submit"
-            disabled={credentialsValid ? !consentGiven || !site || !!branchError : !credential}
-          >
-            {credentialsValid ? 'Create' : 'Next'}
-          </Button>
-        </div>
-      </form>
-    </div>
+      <SyncFormFooter
+        onSettings={credentialsValid}
+        editing={Boolean(sync)}
+        unchanged={unchanged}
+        loading={loading || saving}
+      />
+    </form>
   )
 }

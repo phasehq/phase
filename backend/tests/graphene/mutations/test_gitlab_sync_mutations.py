@@ -36,6 +36,8 @@ def _credential(credential_id, host, organisation):
         organisation=organisation,
         organisation_id=organisation.id,
         credentials={"gitlab_host": host},
+        revision="rev-1",
+        agent_connections=MagicMock(),
     )
 
 
@@ -58,8 +60,18 @@ def sync_mocks(monkeypatch):
         "cred-3": _credential("cred-3", GITLAB_HOST, organisation=org),
     }
     mock_creds_model = MagicMock()
-    mock_creds_model.objects.get.side_effect = lambda id: credentials[id]
+    mock_creds_model.integrations.get.side_effect = lambda id: credentials[id]
+    # A credential update locks the row inside a transaction; there is no
+    # database here, and these tests store their values in the clear.
+    mock_creds_model.objects.select_for_update.return_value.get.side_effect = (
+        lambda id, **_: credentials[id]
+    )
     monkeypatch.setattr(mutations, "ProviderCredentials", mock_creds_model)
+    monkeypatch.setattr(mutations, "transaction", MagicMock())
+    monkeypatch.setattr(mutations, "get_sealed_credential_keys", lambda credential: [])
+    monkeypatch.setattr(
+        mutations, "validate_credential_values", MagicMock(return_value=None)
+    )
 
     # Stored credentials are encrypted; the tests store the host in the clear
     def get_gitlab_host(stored_credentials):
@@ -104,6 +116,8 @@ def sync_mocks(monkeypatch):
         "user_can_access_app",
         "user_can_access_environment",
         "user_has_permission",
+        "user_has_credential_permission",
+        "require_credential_network_access",
     ):
         monkeypatch.setattr(mutations, check, MagicMock(return_value=True))
     monkeypatch.setattr(mutations, "validate_credential_values", MagicMock())
@@ -419,8 +433,29 @@ def test_update_sync_authentication_allows_new_token_for_same_gitlab_instance(
 
     _update_authentication("moved", "cred-3")
 
-    moved.save.assert_called_once()
+    moved.save.assert_called_once_with(update_fields=["authentication", "updated_at"])
     assert moved.authentication_id == "cred-3"
+    assert moved.options["resource_id"] == "1"
+
+
+def test_update_sync_authentication_leaves_the_project_to_be_found_on_another_instance(
+    sync_mocks,
+):
+    """Its ID there is some other project's, so only the path goes along."""
+
+    moved = sync_mocks.add_sync("moved", credential_id="cred-2")
+
+    _update_authentication("moved", "cred-1")
+
+    moved.save.assert_called_once_with(
+        update_fields=["authentication", "updated_at", "options"]
+    )
+    assert moved.options == {
+        "resource_path": "phase/backend",
+        "is_group": False,
+        "masked": False,
+        "protected": False,
+    }
 
 
 # ---- UpdateProviderCredentials -----------------------------------------------------
@@ -431,6 +466,7 @@ def _update_credential(credential_id, host):
         None,
         _make_info(),
         credential_id=credential_id,
+        expected_revision="rev-1",
         name="GitLab",
         credentials={"gitlab_host": host, "gitlab_token": "glpat-new"},
     )
@@ -448,7 +484,9 @@ def test_update_credentials_rejects_host_change_that_causes_conflict(sync_mocks)
 
 
 def test_update_credentials_allows_host_change_without_conflict(sync_mocks):
-    sync_mocks.add_sync("moved", credential_id="cred-2", environment_scope="production")
+    moved = sync_mocks.add_sync(
+        "moved", credential_id="cred-2", environment_scope="production"
+    )
     sync_mocks.add_sync("other", credential_id="cred-1", environment_scope="staging")
     credential = sync_mocks.credentials["cred-2"]
     credential.save = MagicMock()
@@ -457,10 +495,16 @@ def test_update_credentials_allows_host_change_without_conflict(sync_mocks):
 
     credential.save.assert_called_once()
     assert credential.credentials["gitlab_host"] == GITLAB_HOST
+    # Its ID on the old instance is some other project's on the new one
+    assert "resource_id" not in moved.options
+    assert moved.options["resource_path"] == "phase/backend"
+    moved.save.assert_called_once_with(update_fields=["options"])
 
 
 def test_update_credentials_allows_new_token_for_same_host(sync_mocks):
-    sync_mocks.add_sync("a", credential_id="cred-1", environment_scope="production")
+    kept = sync_mocks.add_sync(
+        "a", credential_id="cred-1", environment_scope="production"
+    )
     sync_mocks.add_sync("b", credential_id="cred-3", environment_scope="production")
     credential = sync_mocks.credentials["cred-1"]
     credential.save = MagicMock()
@@ -468,6 +512,8 @@ def test_update_credentials_allows_new_token_for_same_host(sync_mocks):
     _update_credential("cred-1", GITLAB_HOST)
 
     credential.save.assert_called_once()
+    assert kept.options["resource_id"] == "1"
+    kept.save.assert_not_called()
 
 
 def test_update_sync_authentication_rejects_scoped_sync_next_to_older_sync_in_another_app(

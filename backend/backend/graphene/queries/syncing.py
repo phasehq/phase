@@ -17,8 +17,10 @@ from api.models import (
 from backend.api.notifier import notify_slack
 from api.utils.syncing.cloudflare.pages import list_cloudflare_pages
 from api.utils.access.permissions import (
+    member_environment_ids,
     user_can_access_app,
     user_can_access_environment,
+    user_has_credential_permission,
     user_has_permission,
     user_is_org_member,
 )
@@ -48,6 +50,7 @@ from api.utils.syncing.supabase.main import list_supabase_projects
 from api.utils.syncing.coolify.main import list_coolify_applications
 from api.utils.syncing.gcp.auth import GCPAuthError, get_gcp_credentials
 from api.utils.syncing.gcp.secret_manager import SecretManagerError, list_gcp_secrets
+from backend.graphene.agents.common import require_network_access
 from backend.graphene.types import ProviderType, ServiceType
 from graphql import GraphQLError
 
@@ -82,22 +85,61 @@ def resolve_services(self, info):
     ]
 
 
-def resolve_saved_credentials(root, info, org_id):
+def resolve_saved_credentials(root, info, org_id, purpose=None):
 
     org = Organisation.objects.get(id=org_id)
+    purpose = purpose or ProviderCredentials.INTEGRATION
 
     if not user_has_permission(
         info.context.user, "read", "IntegrationCredentials", org
     ):
         return []
+    if purpose == ProviderCredentials.CONNECTION and not user_has_permission(
+        info.context.user, "read", "AgentConnections", org
+    ):
+        return []
 
-    return ProviderCredentials.objects.filter(organisation_id=org_id, deleted_at=None)
+    return ProviderCredentials.objects.filter(
+        organisation_id=org_id, deleted_at=None, purpose=purpose
+    )
+
+
+def require_credential_network_access(info, credential):
+    # The network policy middleware sees only fields that name an organisation.
+    member = (
+        OrganisationMember.objects.select_related("organisation")
+        .filter(
+            organisation_id=credential.organisation_id,
+            user=info.context.user,
+            deleted_at__isnull=True,
+        )
+        .first()
+    )
+    if member is None:
+        raise GraphQLError("You don't have access to this organisation")
+    require_network_access(info, member)
+
+
+def resolve_provider_credential(root, info, credential_id):
+    credential = ProviderCredentials.objects.filter(
+        id=credential_id, deleted_at=None
+    ).first()
+    # Same error for missing and forbidden so credential ids can't be probed.
+    if credential is None or not user_has_credential_permission(
+        info.context.user, "read", credential
+    ):
+        raise GraphQLError("You don't have permission to access these credentials")
+    require_credential_network_access(info, credential)
+    return credential
 
 
 def get_readable_credential(info, credential_id, providers, service_name):
-    """Fetch a credential the caller may read; call before decrypting or using it."""
+    """Fetch a credential the caller may read; call before decrypting or using it.
+
+    Never a Connection credential: these lookups serve syncs and rotations.
+    """
     credential = (
-        ProviderCredentials.objects.filter(id=credential_id, deleted_at=None)
+        ProviderCredentials.integrations.filter(id=credential_id, deleted_at=None)
         .select_related("organisation")
         .first()
     )
@@ -486,7 +528,16 @@ def resolve_gcp_secret_manager_secrets(root, info, credential_id, project_id, lo
         raise GraphQLError(e.user_message())
 
 
+# Without an order, a sync moves in its list each time a run rewrites its row
+SYNC_ORDER = ("created_at", "id")
+
+
 def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
+    """
+    The syncs of an environment, an app or an organisation, oldest first. Those of an
+    app or an organisation are only of environments the member holds a key for, as
+    every change to a sync needs.
+    """
 
     # If both app_id and env_id are provided
     if app_id and env_id:
@@ -503,7 +554,7 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
             raise GraphQLError("You don't have access to this environment")
         return EnvironmentSync.objects.filter(
             environment__app__id=app_id, environment_id=env_id, deleted_at=None
-        )
+        ).order_by(*SYNC_ORDER)
 
     # If only app_id is provided
     elif app_id:
@@ -520,8 +571,9 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
         return EnvironmentSync.objects.filter(
             environment__app__id=app_id,
             environment__deleted_at=None,
+            environment_id__in=member_environment_ids(info.context.user.userId, org),
             deleted_at=None,
-        )
+        ).order_by(*SYNC_ORDER)
 
     # If only env_id is provided
     elif env_id:
@@ -535,7 +587,9 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
 
         if not user_can_access_environment(info.context.user.userId, env_id):
             raise GraphQLError("You don't have access to this environment")
-        return EnvironmentSync.objects.filter(environment_id=env_id, deleted_at=None)
+        return EnvironmentSync.objects.filter(
+            environment_id=env_id, deleted_at=None
+        ).order_by(*SYNC_ORDER)
 
     # If only org_id is provided
     elif org_id:
@@ -556,8 +610,11 @@ def resolve_syncs(root, info, app_id=None, env_id=None, org_id=None):
                 environment__app__organisation_id=org_id,
                 environment__app_id__in=accessible_app_ids,
                 environment__deleted_at=None,
+                environment_id__in=member_environment_ids(
+                    info.context.user.userId, org
+                ),
                 deleted_at=None,
-            )
+            ).order_by(*SYNC_ORDER)
         )
 
     # If neither app_id, env_id, nor org_id is provided

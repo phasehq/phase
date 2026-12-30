@@ -503,6 +503,17 @@ def get_sync_gitlab_host(environment_sync):
         return None
 
 
+def forget_gitlab_resource_id(options):
+    """
+    The options of a GitLab sync that moves to another instance, where the ID of its
+    project or group is some other's: the sync finds its own again by its path.
+    """
+
+    if not options.get("resource_path"):
+        return options
+    return {key: value for key, value in options.items() if key != "resource_id"}
+
+
 def gitlab_sync_conflict(options, gitlab_host, app_id, other_syncs, host_of=None):
     """
     Why a GitLab sync with these options, on the GitLab instance at gitlab_host, in

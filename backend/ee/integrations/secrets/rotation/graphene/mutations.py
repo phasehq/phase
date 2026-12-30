@@ -166,7 +166,7 @@ class CreateRotatingSecretMutation(graphene.Mutation):
             raise GraphQLError(e.user_message)
 
         try:
-            authentication = ProviderCredentials.objects.get(
+            authentication = ProviderCredentials.integrations.get(
                 id=authentication_id, organisation=org
             )
         except ProviderCredentials.DoesNotExist:
@@ -321,7 +321,7 @@ class UpdateRotatingSecretMutation(graphene.Mutation):
             changed["config"] = True
         if authentication_id is not None and str(authentication_id) != str(rs.authentication_id):
             try:
-                new_auth = ProviderCredentials.objects.get(
+                new_auth = ProviderCredentials.integrations.get(
                     id=authentication_id, organisation=org
                 )
             except ProviderCredentials.DoesNotExist:

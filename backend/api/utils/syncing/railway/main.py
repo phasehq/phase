@@ -1,3 +1,5 @@
+import json
+
 import requests
 import graphene
 
@@ -167,7 +169,7 @@ def sync_railway_secrets(
         response.raise_for_status()
 
         if "errors" in data:
-            raise Exception(data["errors"])
+            raise Exception(json.dumps(data["errors"]))
 
         else:
             return True, {

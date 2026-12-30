@@ -51,13 +51,25 @@ type ExternalId = { externalId: string; sealedExternalId: string; principalArn: 
 export const SetupAWSAuth = (props: {
   provider: ProviderType
   serverPublicKey: string
-  onComplete: () => void
+  initialName?: string
+  /** The provider names the exact credential type, not any AWS credential. */
+  exactProvider?: boolean
+  purpose?: 'connection'
+  onComplete: (credential?: {
+    id: string
+    name: string
+    providerId: string
+    revision: string
+  }) => void
   onBack: () => void
 }) => {
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
-  const [tabIndex, setTabIndex] = useState(0)
-  const [name, setName] = useState<string>('AWS credentials')
+  const [tabIndex, setTabIndex] = useState(
+    props.exactProvider && props.provider.id === 'aws' ? 1 : 0
+  )
+  const [name, setName] = useState<string>(props.initialName || 'AWS credentials')
+  const nameIsCustom = useRef(Boolean(props.initialName))
   const [credentials, setCredentials] = useState<CredentialState>({})
   const [credentialsValidation, setCredentialsValidation] = useState<ValidationResult | null>(null)
 
@@ -76,12 +88,12 @@ export const SetupAWSAuth = (props: {
     const initialCredentials: CredentialState = {}
 
     if (tabIndex === 0) {
-      setName('AWS Assume Role credentials')
+      if (!nameIsCustom.current) setName('AWS Assume Role credentials')
     } else {
       // Access Keys tab - initialize access key fields
       initialCredentials['access_key_id'] = ''
       initialCredentials['secret_access_key'] = ''
-      setName('AWS Access Keys credentials')
+      if (!nameIsCustom.current) setName('AWS Access Keys credentials')
     }
     setCredentialsValidation(null)
 
@@ -121,25 +133,32 @@ export const SetupAWSAuth = (props: {
   }
 
   const save = async (providerId: string, encryptedCredentials: string) => {
-    await saveNewCreds({
+    const result = await saveNewCreds({
       variables: {
         orgId: organisation!.id,
         provider: providerId,
         name,
         credentials: encryptedCredentials,
+        purpose: props.purpose,
       },
       refetchQueries: [
         {
           query: GetSavedCredentials,
           variables: {
             orgId: organisation!.id,
+            purpose: props.purpose,
           },
         },
       ],
     })
 
     toast.success(`Saved ${name}`)
-    props.onComplete()
+    const created = result.data?.createProviderCredentials?.credential
+    props.onComplete(
+      created?.id && created.revision
+        ? { id: created.id, name, providerId, revision: created.revision }
+        : undefined
+    )
   }
 
   const assumeRoleCredentials = async () =>
@@ -156,8 +175,6 @@ export const SetupAWSAuth = (props: {
       const encryptedCredentials = JSON.stringify(
         await encryptProviderCredentials(
           {
-            id: 'aws',
-            name: 'AWS',
             expectedCredentials: ['access_key_id', 'secret_access_key', 'region'],
             optionalCredentials: [],
           },
@@ -432,7 +449,15 @@ export const SetupAWSAuth = (props: {
         onChange={(region) => handleCredentialChange('region', region)}
       />
 
-      <Input required value={name} setValue={(value) => setName(value)} label="Name" />
+      <Input
+        required
+        value={name}
+        setValue={(value) => {
+          setName(value)
+          nameIsCustom.current = true
+        }}
+        label="Name"
+      />
 
       <div className="flex justify-between gap-2">
         <Button variant="secondary" type="button" onClick={props.onBack}>
