@@ -7,6 +7,7 @@ import { Button } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
 import Spinner from '@/components/common/Spinner'
 import { organisationContext } from '@/contexts/organisationContext'
+import { ThemeContext } from '@/contexts/themeContext'
 import { GetSubscriptionDetails } from '@/graphql/queries/billing/getSubscriptionDetails.gql'
 import { DeleteStripePaymentMethod } from '@/graphql/mutations/billing/deletePaymentMethod.gql'
 import { CancelStripeSubscription } from '@/graphql/mutations/billing/cancelProSubscription.gql'
@@ -134,6 +135,7 @@ const ResumeSubscription = ({
   subscriptionData: StripeSubscriptionDetails
 }) => {
   const { activeOrganisation } = useContext(organisationContext)
+  const { resolvedTheme } = useContext(ThemeContext)
 
   const elementsOptions: StripeElementsOptions = {
     mode: 'setup',
@@ -141,7 +143,7 @@ const ResumeSubscription = ({
     setupFutureUsage: 'off_session',
     payment_method_types: ['card'],
     appearance: {
-      theme: 'night',
+      theme: resolvedTheme === 'dark' ? 'night' : 'stripe',
       variables: {
         colorPrimary: '#10b981',
       },

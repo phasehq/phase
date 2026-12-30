@@ -437,7 +437,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
                       key={type}
                       onClick={() => handleSetup(type)}
                       disabled={!userCanManageSSO}
-                      className="flex items-center gap-3 p-4 rounded-xl border border-neutral-500/20 hover:border-emerald-500/40 hover:bg-zinc-800/50 transition ease text-left disabled:opacity-50 disabled:pointer-events-none"
+                      className="flex items-center gap-3 p-4 rounded-xl border border-neutral-500/20 hover:border-emerald-500/40 hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition ease text-left disabled:opacity-50 disabled:pointer-events-none"
                     >
                       <Icon className="w-10 h-10 shrink-0" />
                       <div>
@@ -459,7 +459,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
                     key={type}
                     onClick={() => handleSetup(type)}
                     disabled={!userCanManageSSO}
-                    className="flex items-center gap-3 p-4 rounded-xl border border-neutral-500/20 hover:border-emerald-500/40 hover:bg-zinc-800/50 transition ease text-left disabled:opacity-50 disabled:pointer-events-none"
+                    className="flex items-center gap-3 p-4 rounded-xl border border-neutral-500/20 hover:border-emerald-500/40 hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition ease text-left disabled:opacity-50 disabled:pointer-events-none"
                   >
                     <Icon className="w-10 h-10 shrink-0" />
                     <div>

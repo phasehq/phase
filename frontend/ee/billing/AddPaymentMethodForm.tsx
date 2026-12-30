@@ -6,6 +6,7 @@ import CreateStripeSetupIntentOp from '@/graphql/mutations/billing/createStripeS
 
 import { Button } from '@/components/common/Button'
 import { organisationContext } from '@/contexts/organisationContext'
+import { ThemeContext } from '@/contexts/themeContext'
 import GenericDialog from '@/components/common/GenericDialog'
 import { FaPlus } from 'react-icons/fa'
 import { toast } from 'react-toastify'
@@ -95,6 +96,7 @@ export const AddPaymentMethodForm = ({ onSuccess }: { onSuccess: () => void }) =
 }
 
 export const AddPaymentMethodDialog = ({ onSuccess }: { onSuccess: () => void }) => {
+  const { resolvedTheme } = useContext(ThemeContext)
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
   const handleSuccess = () => {
@@ -108,7 +110,7 @@ export const AddPaymentMethodDialog = ({ onSuccess }: { onSuccess: () => void })
     setupFutureUsage: 'off_session',
     payment_method_types: ['card'],
     appearance: {
-      theme: 'night',
+      theme: resolvedTheme === 'dark' ? 'night' : 'stripe',
       variables: {
         colorPrimary: '#10b981',
       },

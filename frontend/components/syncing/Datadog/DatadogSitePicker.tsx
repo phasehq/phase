@@ -86,7 +86,7 @@ export const DatadogSitePicker = (props: {
                           <div
                             className={clsx(
                               'flex flex-col p-2 cursor-pointer rounded-md w-full',
-                              active && 'bg-zinc-400 dark:bg-zinc-700'
+                              active && 'bg-zinc-200 dark:bg-zinc-700'
                             )}
                           >
                             <div className="font-semibold text-black dark:text-white">

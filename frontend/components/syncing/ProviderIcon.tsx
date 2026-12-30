@@ -41,7 +41,8 @@ export const ProviderIcon = (props: { providerId: string }) => {
 
   if (id.includes('gitlab')) return <SiGitlab className="shrink-0 text-[#FC6D26]" />
 
-  if (id.includes('hashicorp_vault')) return <SiVault className="shrink-0 text-[#FFEC6E]" />
+  if (id.includes('hashicorp_vault'))
+    return <SiVault className="shrink-0 text-black dark:text-[#FFEC6E]" />
 
   if (id.includes('hashicorp_nomad')) return <SiNomad className="shrink-0 text-[#00CA8E]" />
 

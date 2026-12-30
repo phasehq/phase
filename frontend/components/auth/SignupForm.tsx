@@ -233,7 +233,7 @@ export default function SignupForm() {
               <div className="text-center">
                 <Link
                   href="/login"
-                  className="text-sm text-neutral-500 hover:text-neutral-300 transition ease"
+                  className="text-sm text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 transition ease"
                 >
                   Already have an account? Log in
                 </Link>

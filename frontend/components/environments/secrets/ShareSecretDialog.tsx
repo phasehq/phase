@@ -267,9 +267,9 @@ export const ShareSecretDialog = ({
                                   {({ active, checked }) => (
                                     <div
                                       className={clsx(
-                                        'flex items-center gap-1.5 py-0.5 px-2 cursor-pointer bg-zinc-800 border border-zinc-800  rounded-full text-xs',
-                                        active && 'border-zinc-700',
-                                        checked && 'bg-zinc-700'
+                                        'flex items-center gap-1.5 py-0.5 px-2 cursor-pointer bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-full text-xs',
+                                        active && 'border-zinc-300 dark:border-zinc-700',
+                                        checked && 'bg-zinc-200 dark:bg-zinc-700'
                                       )}
                                     >
                                       {checked ? (

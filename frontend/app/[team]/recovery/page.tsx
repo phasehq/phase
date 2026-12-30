@@ -203,7 +203,7 @@ export default function Recovery(props: { params: Promise<{ team: string }> }) {
             <h1 className="text-xl sm:text-2xl text-black dark:text-white text-center font-bold">
               Account Recovery
             </h1>
-            <p className="text-black/30 dark:text-white/40 text-center text-sm sm:text-base">
+            <p className="text-black/50 dark:text-white/40 text-center text-sm sm:text-base">
               This wizard will help you restore access to your Phase Account. Please enter your
               recovery phrase below
               {skipPasswordStep

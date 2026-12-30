@@ -71,7 +71,7 @@ export const ProgrammaticAccessMenu = () => {
             className="absolute w-full min-w-[min(37rem,calc(100vw-1.5rem))] z-20 mt-2 right-0 origin-top-right focus:outline-none"
           >
             <Menu.Items as={Fragment}>
-              <div className="rounded-md bg-neutral-100/40 dark:bg-neutral-500/10 backdrop-blur-sm shadow-lg ring-1 ring-inset p-px ring-neutral-500/40">
+              <div className="rounded-md bg-neutral-100/95 dark:bg-neutral-500/10 backdrop-blur-sm shadow-lg ring-1 ring-inset p-px ring-neutral-500/40">
                 <div className="p-2 flex items-start justify-between bg-neutral-100 dark:bg-neutral-900 rounded-t-md">
                   <div className="flex-shrink-0 space-y-1 w-full">
                     <div className="text-neutral-800 dark:text-neutral-200 text-xs font-semibold truncate">

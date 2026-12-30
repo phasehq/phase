@@ -222,7 +222,7 @@ export default function AccountInit() {
             <h1 className="text-4xl text-black dark:text-white text-center font-bold">
               You&apos;re All Set
             </h1>
-            <p className="text-black/30 dark:text-white/40 text-center">
+            <p className="text-black/50 dark:text-white/40 text-center">
               Your account keys have been set up. You can now access the console.
             </p>
             <div className="mx-auto pt-8">
