@@ -7,6 +7,7 @@ import { useMutation, useQuery } from '@apollo/client'
 import { useContext, useRef } from 'react'
 import { Button } from '@/components/common/Button'
 import { FaTrashAlt } from 'react-icons/fa'
+import { toast } from 'react-toastify'
 import { relativeTimeFromDates } from '@/utils/time'
 import { PinnedDevice } from '@/components/webauth/PinnedDevice'
 
@@ -17,13 +18,15 @@ import { FaUserShield } from 'react-icons/fa6'
 import GenericDialog from '@/components/common/GenericDialog'
 
 export default function UserTokens() {
-  const [deleteUserToken] = useMutation(RevokeUserToken)
+  const [deleteUserToken] = useMutation(RevokeUserToken, {
+    context: { suppressGlobalErrorToast: true },
+  })
 
   const { activeOrganisation: organisation } = useContext(organisationContext)
 
   const organisationId = organisation?.id
 
-  const { data: userTokensData } = useQuery(GetUserTokens, {
+  const { data: userTokensData, refetch } = useQuery(GetUserTokens, {
     variables: {
       organisationId,
     },
@@ -32,17 +35,23 @@ export default function UserTokens() {
   })
 
   const handleDeleteUserToken = async (tokenId: string) => {
-    await deleteUserToken({
-      variables: { tokenId },
-      refetchQueries: [
-        {
-          query: GetUserTokens,
-          variables: {
-            organisationId,
+    try {
+      await deleteUserToken({
+        variables: { tokenId },
+        refetchQueries: [
+          {
+            query: GetUserTokens,
+            variables: {
+              organisationId,
+            },
           },
-        },
-      ],
-    })
+        ],
+      })
+    } catch (error: any) {
+      toast.error(`Failed to delete token: ${error.message}`)
+      // The token may have been deleted elsewhere, so read the list again
+      refetch().catch(() => undefined)
+    }
   }
 
   const userTokens =

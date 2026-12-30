@@ -530,7 +530,11 @@ export default function MemberDetail(props: {
 
                       {canDeleteThisMembersTokens && (
                         <div className="md:col-span-1 flex justify-end opacity-0 group-hover:opacity-100 transition ease">
-                          <DeleteUserTokenDialog token={token!} organisationId={organisation.id} />
+                          <DeleteUserTokenDialog
+                            token={token!}
+                            memberId={member.id}
+                            organisationId={organisation.id}
+                          />
                         </div>
                       )}
                     </div>
