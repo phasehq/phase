@@ -305,6 +305,9 @@ type SecretTagType {
   id: String!
   name: String!
   color: String!
+  createdAt: DateTime
+  secretCount: Int
+  appCount: Int
 }
 
 """An enumeration."""
@@ -1224,6 +1227,9 @@ enum ApiAuditEventResourceTypeChoices {
 
   """Organisation"""
   ORG
+
+  """Tag"""
+  TAG
 }
 
 """An enumeration."""
@@ -2507,6 +2513,13 @@ type Mutation {
   updateSecretFolder(folderId: ID!, name: String, path: String): UpdateSecretFolderMutation
   deleteSecretFolder(folderId: ID): DeleteSecretFolderMutation
   createSecretTag(color: String!, name: String!, orgId: ID!): CreateSecretTagMutation
+  updateSecretTag(color: String, name: String, tagId: ID!): UpdateSecretTagMutation
+  deleteSecretTag(tagId: ID!): DeleteSecretTagMutation
+
+  """
+  Moves the secrets of the source tags onto the target, then deletes the sources.
+  """
+  mergeSecretTags(sourceTagIds: [ID!]!, targetTagId: ID!): MergeSecretTagsMutation
   readSecret(ids: [ID]): ReadSecretMutation
   createSecrets(secretsData: [SecretInput]!): BulkCreateSecretMutation
   editSecrets(secretsData: [SecretInput]!): BulkEditSecretMutation
@@ -3378,6 +3391,23 @@ type DeleteSecretFolderMutation {
 
 type CreateSecretTagMutation {
   tag: SecretTagType
+}
+
+type UpdateSecretTagMutation {
+  tag: SecretTagType
+}
+
+type DeleteSecretTagMutation {
+  ok: Boolean
+  secretsUpdated: Int
+}
+
+"""
+Moves the secrets of the source tags onto the target, then deletes the sources.
+"""
+type MergeSecretTagsMutation {
+  tag: SecretTagType
+  secretsUpdated: Int
 }
 
 type ReadSecretMutation {

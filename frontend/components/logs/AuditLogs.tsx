@@ -63,6 +63,7 @@ const RESOURCE_TABS: ResourceTab[] = [
   { key: 'policy', label: 'Network Policies', resourceType: 'policy' },
   { key: 'rs', label: 'Rotating Secrets', resourceType: 'rs' },
   { key: 'stream', label: 'Log Streams', resourceType: 'stream' },
+  { key: 'tag', label: 'Tags', resourceType: 'tag' },
   { key: 'tokens', label: 'Tokens', resourceType: null },
 ]
 
@@ -107,6 +108,7 @@ const getResourceTypeLabel = (resourceType: string) => {
     [ApiAuditEventResourceTypeChoices.Rs]: 'Rotating Secret',
     [ApiAuditEventResourceTypeChoices.Stream]: 'Log Stream',
     [ApiAuditEventResourceTypeChoices.Org]: 'Organisation',
+    [ApiAuditEventResourceTypeChoices.Tag]: 'Tag',
   }
   return labels[resourceType] || resourceType
 }
@@ -138,6 +140,7 @@ const getResourceLink = (
     return appSecretsUrl(team, resourceMeta.app_id, { envId: id })
   if (rt === ApiAuditEventResourceTypeChoices.Role) return `/${team}/access/roles`
   if (rt === ApiAuditEventResourceTypeChoices.Org) return `/${team}/settings?tab=organisation`
+  if (rt === ApiAuditEventResourceTypeChoices.Tag) return `/${team}/settings?tab=apps#tags`
   if (rt === ApiAuditEventResourceTypeChoices.Sa) return `/${team}/access/service-accounts/${id}`
   if (rt === ApiAuditEventResourceTypeChoices.Member) return `/${team}/access/members/${id}`
   if (rt === ApiAuditEventResourceTypeChoices.Team) return `/${team}/access/teams/${id}`

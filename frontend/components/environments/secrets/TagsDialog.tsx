@@ -2,7 +2,15 @@ import { EnvironmentType, SecretTagType } from '@/apollo/graphql'
 import { useLazyQuery, useMutation } from '@apollo/client'
 import clsx from 'clsx'
 import { useContext, useState, useRef } from 'react'
-import { FaCheckSquare, FaSquare, FaTags, FaPlus, FaPalette } from 'react-icons/fa'
+import Link from 'next/link'
+import {
+  FaCheckSquare,
+  FaSquare,
+  FaTags,
+  FaPlus,
+  FaPalette,
+  FaExternalLinkAlt,
+} from 'react-icons/fa'
 import { FaCircle } from 'react-icons/fa6'
 import { Tag } from '../Tag'
 import { GetSecretTags } from '@/graphql/queries/secrets/getSecretTags.gql'
@@ -16,8 +24,8 @@ import { areTagsAreSame } from '@/utils/tags'
 import { envScope, generateRandomHexColor, keptOwn, listNames } from '@/utils/copy'
 import { tagsAcross } from '@/utils/appSecrets'
 
-const TagCreator = (props: { orgId: string }) => {
-  const { orgId } = props
+const TagCreator = (props: { orgId: string; manageHref: string }) => {
+  const { orgId, manageHref } = props
 
   const colorInputRef = useRef<HTMLInputElement>(null)
 
@@ -39,29 +47,42 @@ const TagCreator = (props: { orgId: string }) => {
   const handleCreateTag = async () => {
     const { name, color } = newTag
 
-    if (!name) return false
+    if (!name?.trim()) return false
 
-    await createSecretTag({
-      variables: {
-        orgId,
-        name,
-        color,
-      },
-      refetchQueries: [
-        {
-          query: GetSecretTags,
-          variables: {
-            orgId,
-          },
+    try {
+      await createSecretTag({
+        variables: {
+          orgId,
+          name,
+          color,
         },
-      ],
-    })
+        refetchQueries: [
+          {
+            query: GetSecretTags,
+            variables: {
+              orgId,
+            },
+          },
+        ],
+      })
+    } catch {
+      // The Apollo error link shows what went wrong; the name stays to be corrected
+      return false
+    }
     setNewTag({ name: '', color: generateRandomHexColor() })
   }
 
   return (
     <div className="space-y-2">
-      <div className="text-xs font-medium text-black dark:text-white">Create a new tag</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs font-medium text-black dark:text-white">Create a new tag</div>
+        {/* A new tab: the editor behind this dialog may hold unsaved changes */}
+        <Link href={manageHref} target="_blank" title="Rename, merge or delete tags">
+          <Button variant="text" icon={FaExternalLinkAlt} iconPosition="right" tabIndex={-1}>
+            Manage tags
+          </Button>
+        </Link>
+      </div>
       <div className="flex items-center w-full justify-between ">
         <div className="flex items-center gap-2 bg-zinc-200 dark:bg-zinc-800 rounded-full px-2">
           <button
@@ -86,8 +107,8 @@ const TagCreator = (props: { orgId: string }) => {
           />
         </div>
         <Button
-          variant={newTag.name!.length === 0 ? 'secondary' : 'primary'}
-          disabled={newTag.name!.length === 0}
+          variant={newTag.name!.trim().length === 0 ? 'secondary' : 'primary'}
+          disabled={newTag.name!.trim().length === 0}
           onClick={handleCreateTag}
         >
           <FaPlus />
@@ -365,7 +386,7 @@ export const TagsDialog = (props: {
               </Button>
             </div>
             <div className="border-t border-neutral-500/40 pt-4">
-              <TagCreator orgId={orgId} />
+              <TagCreator orgId={orgId} manageHref={`/${organisation.name}/settings?tab=apps#tags`} />
             </div>
           </>
         )}

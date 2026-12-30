@@ -20,6 +20,7 @@ import { Button } from '@/components/common/Button'
 import Spinner from '@/components/common/Spinner'
 import { ReleaseInfo } from '@/components/ReleaseInfo'
 import { ChangePasswordSection } from '@/components/settings/account/ChangePasswordSection'
+import { AppSettings } from '@/components/settings/apps/AppSettings'
 
 export default function Settings() {
   const searchParams = useSearchParams()
@@ -42,12 +43,14 @@ export default function Settings() {
   // working across display renames.
   const tabList = [
     ...(userCanManageBilling ? [{ id: 'organisation', name: 'Organisation' }] : []),
+    { id: 'apps', name: 'Apps' },
     { id: 'account', name: 'Account & Security' },
     { id: 'app', name: 'App' },
   ]
 
   useEffect(() => {
-    const initialTabName = searchParams?.get('tab') ?? 'organisation'
+    const initialTabName =
+      searchParams?.get('tab') ?? (userCanManageBilling ? 'organisation' : 'account')
     const initialTabIndex = tabList.findIndex(
       (tab) =>
         tab.id === initialTabName.toLowerCase() ||
@@ -111,6 +114,10 @@ export default function Settings() {
                   </div>
                 </Tab.Panel>
               )}
+
+              <Tab.Panel>
+                <AppSettings />
+              </Tab.Panel>
 
               <Tab.Panel>
                 <div className="space-y-4 sm:space-y-6 lg:space-y-8 divide-y divide-neutral-500/40">
