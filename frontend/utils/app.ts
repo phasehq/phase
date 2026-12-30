@@ -442,6 +442,37 @@ export type AppSortOption =
   | 'integrations'
   | '-integrations'
 
+const APP_SORT_STORAGE_KEY = 'apps-sort'
+
+const APP_SORT_OPTIONS: AppSortOption[] = [
+  'created',
+  '-created',
+  'updated',
+  '-updated',
+  'name',
+  '-name',
+  'members',
+  '-members',
+  'serviceAccounts',
+  '-serviceAccounts',
+  'integrations',
+  '-integrations',
+]
+
+const isValidAppSortOption = (value: string): value is AppSortOption =>
+  (APP_SORT_OPTIONS as string[]).includes(value)
+
+export const getSavedAppSort = (): AppSortOption | null => {
+  if (typeof window === 'undefined') return null
+  const saved = localStorage.getItem(APP_SORT_STORAGE_KEY)
+  return saved && isValidAppSortOption(saved) ? saved : null
+}
+
+export const saveAppSort = (sort: AppSortOption) => {
+  if (typeof window === 'undefined') return
+  localStorage.setItem(APP_SORT_STORAGE_KEY, sort)
+}
+
 export type AppTabs =
   | '/access/members'
   | '/access/service-accounts'
