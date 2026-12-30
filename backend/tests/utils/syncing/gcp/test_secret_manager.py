@@ -891,3 +891,28 @@ def test_the_sync_task_reads_credentials_where_failures_are_recorded(monkeypatch
     with pytest.raises(ValueError, match="Decryption error"):
         handled["sync"]([])
 
+
+
+_HERE = {"project_id": "my-project", "location": "global"}
+
+
+@pytest.mark.parametrize(
+    ("options", "other", "same"),
+    [
+        ({"sync_mode": "blob", "secret_name": "web"}, {"sync_mode": "blob", "secret_name": "web"}, True),
+        ({"sync_mode": "blob", "secret_name": "web"}, {"sync_mode": "blob", "secret_name": "api"}, False),
+        # One per key: a prefix that begins with another's can name the same secret
+        ({"prefix": "WEB_"}, {"prefix": "WEB_"}, True),
+        ({"prefix": "WEB_"}, {"prefix": "WEB_PROD_"}, True),
+        ({"prefix": "WEB_"}, {"prefix": "API_"}, False),
+        ({"prefix": ""}, {"prefix": "API_"}, True),
+        ({"sync_mode": "blob", "secret_name": "WEB_CONFIG"}, {"prefix": "WEB_"}, True),
+        ({"prefix": "API_"}, {"sync_mode": "blob", "secret_name": "WEB_CONFIG"}, False),
+        ({"prefix": "WEB_"}, {"prefix": "WEB_", "location": "europe-west1"}, False),
+        ({"prefix": "WEB_"}, {"prefix": "WEB_", "project_id": "another"}, False),
+    ],
+)
+def test_syncs_can_name_the_same_secret_only_where_their_names_overlap(options, other, same):
+    from api.utils.syncing.gcp.secret_manager import may_write_the_same_secrets
+
+    assert may_write_the_same_secrets({**_HERE, **options}, {**_HERE, **other}) is same

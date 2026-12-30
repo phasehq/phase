@@ -1,0 +1,37 @@
+mutation UpdateSyncSettings(
+  $syncId: ID!
+  $envId: ID
+  $path: String
+  $credentialId: ID
+  $options: GenericScalar
+) {
+  updateSync(
+    syncId: $syncId
+    envId: $envId
+    path: $path
+    credentialId: $credentialId
+    options: $options
+  ) {
+    sync {
+      id
+      environment {
+        id
+        name
+        envType
+        index
+        color
+        app {
+          id
+          name
+        }
+      }
+      path
+      options
+      status
+      authentication {
+        id
+        name
+      }
+    }
+  }
+}

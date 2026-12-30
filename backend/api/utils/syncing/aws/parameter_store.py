@@ -184,6 +184,16 @@ def _preflight_message(invalid, too_large):
     return "\n".join(lines)
 
 
+def same_destination(options, other_options):
+    """Whether two syncs' options write the same parameters, each <path>/<KEY>."""
+
+    def destination(sync_options):
+        path = str(sync_options.get("parameter_path") or "")
+        return sync_options.get("region"), [segment for segment in path.split("/") if segment]
+
+    return destination(options) == destination(other_options)
+
+
 class _SyncRun:
     def __init__(self, client, sync_id, organisation_id, kms_key_id, owner_is_active):
         self.client = client
@@ -273,9 +283,9 @@ class _SyncRun:
         return {tag["Key"]: tag["Value"] for tag in response.get("TagList", [])}
 
     def _foreign(self, tags):
-        """Whether another organisation, or another live sync of this one,
-        manages a parameter. A deleted sync of this organisation gives its
-        parameters up."""
+        """Whether another organisation, or another sync of this one that still
+        writes here, manages a parameter. A sync of this organisation gives its
+        parameters up once it's deleted, or edited to write elsewhere."""
         org, owner = tags.get(ORG_TAG), tags.get(SYNC_TAG)
         if org is None and owner is None:
             return False

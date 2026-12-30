@@ -40,6 +40,12 @@ export const awsRegions: AwsRegion[] = [
 ]
 
 // Mirrors of the backend's checks in api/utils/syncing/aws/auth.py.
+/** The regions to pick from, with one in use that isn't listed here: AWS adds them over time */
+export const awsRegionsWith = (region?: string | null): AwsRegion[] =>
+  !region || awsRegions.some((listed) => listed.region === region)
+    ? awsRegions
+    : [...awsRegions, { region, regionName: 'Not in this list' }]
+
 export const AWS_ACCOUNT_ID_REGEX = /^\d{12}$/
 export const AWS_ROLE_ARN_REGEX = /^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/
 const AWS_PRINCIPAL_ARN_REGEX = /^arn:aws[a-z-]*:iam::\d{12}:(role|user)\/[\w+=,.@/-]{1,512}$/

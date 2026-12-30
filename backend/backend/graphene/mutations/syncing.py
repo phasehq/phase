@@ -2,9 +2,10 @@ import hmac
 import json
 import re
 from copy import deepcopy
+from inspect import Parameter, signature
 from uuid import uuid4
 
-from api.tasks.syncing import trigger_sync_tasks
+from api.tasks.syncing import cancel_sync_tasks, trigger_sync_tasks
 from api.utils.crypto import decrypt_asymmetric, encrypt_asymmetric, get_server_keypair
 from api.utils.safe_requests import describe_error
 from api.utils.secrets import normalize_path_string
@@ -52,6 +53,7 @@ from api.utils.syncing.gcp.secret_manager import (
 
 from api.utils.syncing.coolify.main import COOLIFY_UUID_PATTERN
 from api.utils.syncing.gitlab.main import (
+    forget_gitlab_resource_id,
     get_gitlab_host,
     get_sync_gitlab_host,
     gitlab_sync_conflict,
@@ -61,7 +63,10 @@ from api.utils.syncing.render.main import RenderResourceType
 import graphene
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from graphql import GraphQLError
+from graphene.types.argument import to_arguments
+from graphene.types.generic import GenericScalar
+from graphene.utils.str_converters import to_camel_case
+from graphql import GraphQLError, GraphQLList, GraphQLNonNull, coerce_input_value
 from api.utils.agent_credentials import (
     CredentialResolutionError,
     credential_sets_endpoint,
@@ -91,6 +96,7 @@ from api.models import (
     Organisation,
     OrganisationMember,
     ProviderCredentials,
+    Secret,
     ServerEnvironmentKey,
 )
 from api.services import Providers, ServiceConfig
@@ -775,15 +781,19 @@ class UpdateProviderCredentials(graphene.Mutation):
             )
 
             if credential.provider == Providers.GITLAB["id"]:
-                check_gitlab_host_change(
-                    EnvironmentSync.objects.filter(
-                        authentication=credential,
-                        service=ServiceConfig.GITLAB_CI["id"],
-                        deleted_at=None,
-                    ).select_related("authentication", "environment__app"),
-                    get_gitlab_host(credentials),
-                    info.context.user,
-                )
+                gitlab_syncs = EnvironmentSync.objects.filter(
+                    authentication=credential,
+                    service=ServiceConfig.GITLAB_CI["id"],
+                    deleted_at=None,
+                ).select_related("authentication", "environment__app")
+                gitlab_host = get_gitlab_host(credentials)
+                check_gitlab_host_change(gitlab_syncs, gitlab_host, info.context.user)
+                for gitlab_sync in gitlab_syncs:
+                    if get_sync_gitlab_host(gitlab_sync) != gitlab_host:
+                        gitlab_sync.options = forget_gitlab_resource_id(
+                            gitlab_sync.options
+                        )
+                        gitlab_sync.save(update_fields=["options"])
 
             bound_connections = list(
                 credential.agent_connections.select_for_update(of=("self",)).filter(
@@ -934,7 +944,161 @@ class DeleteProviderCredentials(graphene.Mutation):
         return DeleteProviderCredentials(ok=True)
 
 
-class CreateCloudflarePagesSync(graphene.Mutation):
+# What every sync is set up with. The rest of a create mutation's arguments are
+# the service's options.
+SYNC_TARGET_ARGUMENTS = ("env_id", "path", "credential_id")
+
+
+def _input_type(schema, graphene_type):
+    """The schema's input type for the type of a graphene argument."""
+    if isinstance(graphene_type, graphene.NonNull):
+        return GraphQLNonNull(_input_type(schema, graphene_type.of_type))
+    if isinstance(graphene_type, graphene.List):
+        return GraphQLList(_input_type(schema, graphene_type.of_type))
+    return schema.get_type(graphene_type._meta.name)
+
+
+class SyncMutation(graphene.Mutation):
+    """
+    Creates a sync to one service. A subclass takes the service's options as
+    arguments after env_id, path and credential_id, and says how they're stored
+    and what they must not clash with. UpdateSync edits a sync with the same
+    arguments.
+    """
+
+    class Meta:
+        abstract = True
+
+    service = None
+    # The error when another sync has the same options
+    conflict_message = None
+
+    sync = graphene.Field(EnvironmentSyncType)
+
+    @staticmethod
+    def build_options(**arguments):
+        """Check the service's arguments, and return the options to store."""
+        raise NotImplementedError
+
+    @classmethod
+    def check_credential(cls, credential):
+        """Raise if a sync to the service can't use these credentials."""
+
+    @classmethod
+    def look_up_options(cls, user, credential, options):
+        """The options with what only the service can say, asked with the credentials."""
+        return options
+
+    @classmethod
+    def other_syncs(cls, env, exclude_sync_id=None, org_wide=False, **filters):
+        """The service's other syncs in env's App, or in its organisation."""
+        if org_wide:
+            scope = {"environment__app__organisation": env.app.organisation}
+        else:
+            scope = {"environment__app_id": env.app.id}
+        syncs = EnvironmentSync.objects.filter(
+            service=cls.service, deleted_at=None, **scope, **filters
+        )
+        if exclude_sync_id:
+            syncs = syncs.exclude(id=exclude_sync_id)
+        return syncs
+
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        """Why a sync with these options can't join the service's others, or None."""
+        for other_sync in cls.other_syncs(env, exclude_sync_id):
+            if other_sync.options == options:
+                return cls.conflict_message
+        return None
+
+    @classmethod
+    def arguments_from_options(cls, schema, options):
+        """
+        The service's arguments in options, keyed by their GraphQL names, checked
+        and converted as they would be in a create request.
+        """
+        if not isinstance(options, dict):
+            raise GraphQLError("Sync options must be an object.")
+
+        arguments = {
+            to_camel_case(name): (name, argument)
+            for name, argument in to_arguments(cls._meta.arguments).items()
+            if name not in SYNC_TARGET_ARGUMENTS
+        }
+        values = {}
+        for key, value in options.items():
+            if key not in arguments:
+                raise GraphQLError(f"Unknown sync option: {key}")
+            name, argument = arguments[key]
+            values[name] = coerce_input_value(
+                value, _input_type(schema, argument.type)
+            )
+
+        missing = [
+            to_camel_case(name)
+            for name, parameter in signature(cls.build_options).parameters.items()
+            if parameter.default is Parameter.empty and name not in values
+        ]
+        if missing:
+            raise GraphQLError(f"Missing sync options: {', '.join(missing)}")
+
+        return values
+
+    @classmethod
+    def mutate(cls, root, info, env_id, path, credential_id, **arguments):
+        options = cls.build_options(**arguments)
+
+        env = Environment.objects.get(id=env_id)
+
+        authentication = ProviderCredentials.integrations.get(id=credential_id)
+        if authentication.organisation != env.app.organisation:
+            raise GraphQLError(
+                "The credential provided does not belong to this organization."
+            )
+        cls.check_credential(authentication)
+
+        if not env.app.sse_enabled:
+            raise GraphQLError("Syncing is not enabled for this environment!")
+
+        if not user_can_access_app(info.context.user.userId, env.app.id):
+            raise GraphQLError("You don't have access to this app")
+
+        if not user_can_access_environment(info.context.user.userId, env.id):
+            raise GraphQLError("You don't have access to this environment")
+
+        if not user_has_permission(
+            info.context.user,
+            "create",
+            "Integrations",
+            env.app.organisation,
+            True,
+            app=env.app,
+        ):
+            raise GraphQLError("You don't have permission to create Integrations")
+
+        options = cls.look_up_options(info.context.user, authentication, options)
+
+        conflict = cls.find_conflict(env, authentication, options)
+        if conflict:
+            raise GraphQLError(conflict)
+
+        sync = EnvironmentSync.objects.create(
+            environment=env,
+            path=normalize_path_string(path),
+            service=cls.service,
+            options=options,
+            authentication_id=credential_id,
+        )
+
+        trigger_sync_tasks(sync)
+
+        return cls(sync=sync)
+
+
+class CreateCloudflarePagesSync(SyncMutation):
+    service = "cloudflare_pages"
+    conflict_message = "A sync already exists for this Cloudflare Pages deployment!"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -943,80 +1107,18 @@ class CreateCloudflarePagesSync(graphene.Mutation):
         deployment_id = graphene.ID()
         project_env = graphene.String()
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        project_name,
-        deployment_id,
-        project_env,
-    ):
-        service_id = "cloudflare_pages"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+    @staticmethod
+    def build_options(project_name, deployment_id, project_env):
+        return {
             "project_name": project_name,
             "deployment_id": deployment_id,
             "environment": project_env,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
 
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError(
-                    "A sync already exists for this Cloudflare Pages deployment!"
-                )
+class CreateAWSSecretsManagerSync(SyncMutation):
+    service = "aws_secrets_manager"
 
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateCloudflarePagesSync(sync=sync)
-
-
-class CreateAWSSecretsManagerSync(graphene.Mutation):
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1024,71 +1126,27 @@ class CreateAWSSecretsManagerSync(graphene.Mutation):
         secret_name = graphene.String()
         kms_id = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
+    @staticmethod
+    def build_options(secret_name, kms_id=None):
+        options = {"secret_name": secret_name}
+        if kms_id:
+            options["kms_id"] = kms_id
+        return options
 
     @classmethod
-    def mutate(cls, root, info, env_id, path, credential_id, secret_name, kms_id=None):
-        service_id = "aws_secrets_manager"
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        # The secret's account and region come from the credentials
+        for other_sync in cls.other_syncs(
+            env, exclude_sync_id, authentication_id=credential.id
         ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {}
-
-        sync_options["secret_name"] = secret_name
-
-        if kms_id:
-            sync_options["kms_id"] = kms_id
-
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id,
-            service=service_id,
-            authentication_id=credential_id,
-            deleted_at=None,
-        )
-
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("This app is already synced with this AWS Secret!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateAWSSecretsManagerSync(sync=sync)
+            if other_sync.options == options:
+                return "This app is already synced with this AWS Secret!"
+        return None
 
 
-class CreateAWSParameterStoreSync(graphene.Mutation):
+class CreateAWSParameterStoreSync(SyncMutation):
+    service = ServiceConfig.AWS_PARAMETER_STORE["id"]
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1098,23 +1156,8 @@ class CreateAWSParameterStoreSync(graphene.Mutation):
         kms_key_id = graphene.String(required=False)
         config_as_string = graphene.Boolean(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        region,
-        parameter_path,
-        kms_key_id=None,
-        config_as_string=False,
-    ):
-        service_id = ServiceConfig.AWS_PARAMETER_STORE["id"]
-
+    @staticmethod
+    def build_options(region, parameter_path, kms_key_id=None, config_as_string=False):
         try:
             region = validate_aws_region(region)
             parameter_path = validate_parameter_path(parameter_path)
@@ -1122,75 +1165,42 @@ class CreateAWSParameterStoreSync(graphene.Mutation):
         except ValueError as e:
             raise GraphQLError(str(e))
 
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-        if authentication.provider not in (
-            Providers.AWS["id"],
-            Providers.AWS_ASSUME_ROLE["id"],
-        ) or role_arn_outside_assume_role(authentication):
-            raise GraphQLError("These credentials can't be used with AWS Parameter Store.")
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+        options = {
             "region": region,
             "parameter_path": parameter_path,
             "config_as_string": bool(config_as_string),
         }
         if kms_key_id:
-            sync_options["kms_key_id"] = kms_key_id
+            options["kms_key_id"] = kms_key_id
+        return options
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app__organisation=env.app.organisation,
-            service=service_id,
-            authentication_id=credential_id,
-            deleted_at=None,
-        )
-        for es in existing_syncs:
+    @classmethod
+    def check_credential(cls, credential):
+        if credential.provider not in (
+            Providers.AWS["id"],
+            Providers.AWS_ASSUME_ROLE["id"],
+        ) or role_arn_outside_assume_role(credential):
+            raise GraphQLError(
+                "These credentials can't be used with AWS Parameter Store."
+            )
+
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        for other_sync in cls.other_syncs(
+            env, exclude_sync_id, org_wide=True, authentication_id=credential.id
+        ):
             if (
-                es.options.get("region") == region
-                and es.options.get("parameter_path") == parameter_path
+                other_sync.options.get("region") == options["region"]
+                and other_sync.options.get("parameter_path")
+                == options["parameter_path"]
             ):
-                raise GraphQLError(
-                    "Another sync already writes to this parameter path in this region."
-                )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateAWSParameterStoreSync(sync=sync)
+                return "Another sync already writes to this parameter path in this region."
+        return None
 
 
-class CreateGitHubActionsSync(graphene.Mutation):
+class CreateGitHubActionsSync(SyncMutation):
+    service = "github_actions"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1201,97 +1211,45 @@ class CreateGitHubActionsSync(graphene.Mutation):
         org_sync = graphene.Boolean(required=False)
         repo_visibility = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
+    @staticmethod
+    def build_options(
         repo_name=None,
         owner=None,
         environment_name=None,
         org_sync=False,
         repo_visibility="all",
     ):
-        service_id = "github_actions"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
         if org_sync:
-            sync_options = {
+            return {
                 "org": owner,
                 "org_sync": True,
                 "visibility": repo_visibility or "all",
             }
-        else:
-            if not repo_name:
-                raise GraphQLError("Repository name is required for repository syncs")
-            sync_options = {"repo_name": repo_name, "owner": owner}
-            if environment_name:
-                sync_options["environment_name"] = environment_name
+        if not repo_name:
+            raise GraphQLError("Repository name is required for repository syncs")
+        options = {"repo_name": repo_name, "owner": owner}
+        if environment_name:
+            options["environment_name"] = environment_name
+        return options
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
-        for es in existing_syncs:
-            # Block duplicate org syncs to the same org regardless of visibility
-            if (
-                org_sync
-                and es.options.get("org") == owner
-                and es.options.get("org_sync")
-            ):
-                raise GraphQLError(
-                    "A sync already exists for this GitHub organization!"
-                )
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        for other_sync in cls.other_syncs(env, exclude_sync_id):
+            if options.get("org_sync"):
+                # Block duplicate org syncs to the same org regardless of visibility
+                if other_sync.options.get("org_sync") and (
+                    other_sync.options.get("org") == options["org"]
+                ):
+                    return "A sync already exists for this GitHub organization!"
             # Repo syncs must match all options to be considered duplicate
-            if not org_sync and es.options == sync_options:
-                raise GraphQLError("A sync already exists for this GitHub repo!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateGitHubActionsSync(sync=sync)
+            elif other_sync.options == options:
+                return "A sync already exists for this GitHub repo!"
+        return None
 
 
-class CreateGitHubDependabotSync(graphene.Mutation):
+class CreateGitHubDependabotSync(SyncMutation):
+    service = "github_dependabot"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1301,96 +1259,40 @@ class CreateGitHubDependabotSync(graphene.Mutation):
         org_sync = graphene.Boolean(required=False)
         repo_visibility = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        repo_name=None,
-        owner=None,
-        org_sync=False,
-        repo_visibility="all",
-    ):
-        service_id = "github_dependabot"
-
-        env = Environment.objects.get(id=env_id)
-
+    @staticmethod
+    def build_options(repo_name=None, owner=None, org_sync=False, repo_visibility="all"):
         if not owner:
             raise GraphQLError("Owner is required for GitHub Dependabot syncs")
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
         if org_sync:
-            sync_options = {
+            return {
                 "org": owner,
                 "org_sync": True,
                 "visibility": repo_visibility or "all",
             }
-        else:
-            if not repo_name:
-                raise GraphQLError("Repository name is required for repository syncs")
-            sync_options = {"repo_name": repo_name, "owner": owner}
+        if not repo_name:
+            raise GraphQLError("Repository name is required for repository syncs")
+        return {"repo_name": repo_name, "owner": owner}
 
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
-        for es in existing_syncs:
-            if (
-                org_sync
-                and es.options.get("org") == owner
-                and es.options.get("org_sync")
-                and es.options.get("visibility", "all")
-                == sync_options.get("visibility", "all")
-            ):
-                raise GraphQLError(
-                    "A sync already exists for this GitHub organization!"
-                )
-            if not org_sync and es.options == sync_options:
-                raise GraphQLError("A sync already exists for this GitHub repo!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateGitHubDependabotSync(sync=sync)
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        for other_sync in cls.other_syncs(env, exclude_sync_id):
+            if options.get("org_sync"):
+                if (
+                    other_sync.options.get("org_sync")
+                    and other_sync.options.get("org") == options["org"]
+                    and other_sync.options.get("visibility", "all")
+                    == options.get("visibility", "all")
+                ):
+                    return "A sync already exists for this GitHub organization!"
+            elif other_sync.options == options:
+                return "A sync already exists for this GitHub repo!"
+        return None
 
 
-class CreateVaultSync(graphene.Mutation):
+class CreateVaultSync(SyncMutation):
+    service = "hashicorp_vault"
+    conflict_message = "A sync already exists for this Vault path!"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1398,64 +1300,15 @@ class CreateVaultSync(graphene.Mutation):
         engine = graphene.String()
         vault_path = graphene.String()
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(cls, root, info, env_id, path, credential_id, engine, vault_path):
-        service_id = "hashicorp_vault"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {"engine": engine, "path": vault_path}
-
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("A sync already exists for this Vault path!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateVaultSync(sync=sync)
+    @staticmethod
+    def build_options(engine, vault_path):
+        return {"engine": engine, "path": vault_path}
 
 
-class CreateNomadSync(graphene.Mutation):
+class CreateNomadSync(SyncMutation):
+    service = "hashicorp_nomad"
+    conflict_message = "A sync already exists for this Nomad path!"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1463,66 +1316,14 @@ class CreateNomadSync(graphene.Mutation):
         nomad_path = graphene.String()
         nomad_namespace = graphene.String()
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls, root, info, env_id, path, credential_id, nomad_path, nomad_namespace
-    ):
-        service_id = "hashicorp_nomad"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {"path": nomad_path, "namespace": nomad_namespace}
-
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("A sync already exists for this Nomad path!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateNomadSync(sync=sync)
+    @staticmethod
+    def build_options(nomad_path, nomad_namespace):
+        return {"path": nomad_path, "namespace": nomad_namespace}
 
 
-class CreateGitLabCISync(graphene.Mutation):
+class CreateGitLabCISync(SyncMutation):
+    service = "gitlab_ci"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1534,16 +1335,8 @@ class CreateGitLabCISync(graphene.Mutation):
         protected = graphene.Boolean()
         environment_scope = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
+    @staticmethod
+    def build_options(
         resource_path,
         resource_id,
         is_group,
@@ -1551,42 +1344,12 @@ class CreateGitLabCISync(graphene.Mutation):
         protected,
         environment_scope=None,
     ):
-        service_id = "gitlab_ci"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
         try:
             environment_scope = normalize_environment_scope(environment_scope)
         except ValueError as ex:
             raise GraphQLError(str(ex))
 
-        sync_options = {
+        return {
             "resource_path": resource_path,
             "resource_id": resource_id,
             "is_group": is_group,
@@ -1595,36 +1358,23 @@ class CreateGitLabCISync(graphene.Mutation):
             "environment_scope": environment_scope,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app__organisation=env.app.organisation,
-            service=service_id,
-            deleted_at=None,
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        other_syncs = cls.other_syncs(env, exclude_sync_id, org_wide=True)
+        if not other_syncs:
+            return None
+        return gitlab_sync_conflict(
+            options,
+            get_gitlab_host(credential.credentials),
+            env.app.id,
+            other_syncs,
         )
 
-        if existing_syncs:
-            conflict = gitlab_sync_conflict(
-                sync_options,
-                get_gitlab_host(authentication.credentials),
-                env.app.id,
-                existing_syncs,
-            )
-            if conflict:
-                raise GraphQLError(conflict)
 
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
+class CreateRailwaySync(SyncMutation):
+    service = "railway"
+    conflict_message = "A sync already exists for this Railway environment!"
 
-        trigger_sync_tasks(sync)
-
-        return CreateGitLabCISync(sync=sync)
-
-
-class CreateRailwaySync(graphene.Mutation):
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1633,51 +1383,9 @@ class CreateRailwaySync(graphene.Mutation):
         railway_environment = graphene.Argument(RailwayResourceInput)
         railway_service = graphene.Argument(RailwayResourceInput, required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        railway_project,
-        railway_environment,
-        railway_service=None,
-    ):
-        service_id = "railway"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+    @staticmethod
+    def build_options(railway_project, railway_environment, railway_service=None):
+        options = {
             "project": {"id": railway_project.id, "name": railway_project.name},
             "environment": {
                 "id": railway_environment.id,
@@ -1686,35 +1394,17 @@ class CreateRailwaySync(graphene.Mutation):
         }
 
         if railway_service:
-            sync_options["service"] = {
+            options["service"] = {
                 "id": railway_service.id,
                 "name": railway_service.name,
             }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError(
-                    f"A sync already exists for this Railway environment!"
-                )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateRailwaySync(sync=sync)
+        return options
 
 
-class CreateSupabaseSync(graphene.Mutation):
+class CreateSupabaseSync(SyncMutation):
+    service = "supabase_edge_functions"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1722,77 +1412,25 @@ class CreateSupabaseSync(graphene.Mutation):
         project_ref = graphene.String()
         project_name = graphene.String()
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        project_ref,
-        project_name,
-    ):
-        service_id = "supabase_edge_functions"
-        service_config = ServiceConfig.get_service_config(service_id)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+    @staticmethod
+    def build_options(project_ref, project_name):
+        return {
             "project_ref": project_ref,
             "project_name": project_name,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
-
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
         # Compare by ref only — project_name is display metadata
-        for es in existing_syncs:
-            if es.options.get("project_ref") == project_ref:
-                raise GraphQLError("A sync already exists for this Supabase project!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateSupabaseSync(sync=sync)
+        for other_sync in cls.other_syncs(env, exclude_sync_id):
+            if other_sync.options.get("project_ref") == options["project_ref"]:
+                return "A sync already exists for this Supabase project!"
+        return None
 
 
-class CreateCoolifySync(graphene.Mutation):
+class CreateCoolifySync(SyncMutation):
+    service = "coolify"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1801,91 +1439,35 @@ class CreateCoolifySync(graphene.Mutation):
         application_name = graphene.String()
         sync_preview = graphene.Boolean(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        application_uuid,
-        application_name,
-        sync_preview=False,
-    ):
-        service_id = "coolify"
-
+    @staticmethod
+    def build_options(application_uuid, application_name, sync_preview=False):
         # It goes into the API path, so only a bare Coolify id is accepted
         if not isinstance(application_uuid, str) or not COOLIFY_UUID_PATTERN.fullmatch(
             application_uuid
         ):
             raise GraphQLError("Invalid Coolify application id")
-        service_config = ServiceConfig.get_service_config(service_id)
 
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+        return {
             "application_uuid": application_uuid,
             "application_name": application_name,
             "sync_preview": bool(sync_preview),
         }
 
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
         # Checked org-wide, not per app: two syncs to one application would
-        # delete each other's variables.
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app__organisation=env.app.organisation,
-            service=service_id,
-            deleted_at=None,
-        )
-
-        # Compare by uuid only — application_name is display metadata
-        for es in existing_syncs:
-            if es.options.get("application_uuid") == application_uuid:
-                raise GraphQLError(
-                    "A sync already exists for this Coolify application!"
-                )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateCoolifySync(sync=sync)
+        # delete each other's variables. By uuid only — the name is display
+        # metadata.
+        for other_sync in cls.other_syncs(env, exclude_sync_id, org_wide=True):
+            if other_sync.options.get("application_uuid") == options["application_uuid"]:
+                return "A sync already exists for this Coolify application!"
+        return None
 
 
-class CreateVercelSync(graphene.Mutation):
+class CreateVercelSync(SyncMutation):
+    service = "vercel"
+    conflict_message = "A sync already exists for this Vercel project!"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1897,16 +1479,8 @@ class CreateVercelSync(graphene.Mutation):
         environment = graphene.String()
         secret_type = graphene.String()
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
+    @staticmethod
+    def build_options(
         team_id,
         team_name,
         project_id,
@@ -1914,64 +1488,17 @@ class CreateVercelSync(graphene.Mutation):
         environment="production",
         secret_type="encrypted",
     ):
-        service_id = "vercel"
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+        return {
             "project": {"id": project_id, "name": project_name},
             "team": {"id": team_id, "name": team_name},
             "environment": environment,
             "secret_type": secret_type,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
 
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("A sync already exists for this Vercel project!")
+class CreateNetlifySync(SyncMutation):
+    service = ServiceConfig.NETLIFY["id"]
 
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateVercelSync(sync=sync)
-
-
-class CreateNetlifySync(graphene.Mutation):
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -1981,110 +1508,68 @@ class CreateNetlifySync(graphene.Mutation):
         branch = graphene.String(required=False)
         secret = graphene.Boolean(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        site_id,
-        context,
-        branch=None,
-        secret=False,
-    ):
-        service_id = ServiceConfig.NETLIFY["id"]
-
+    @staticmethod
+    def build_options(site_id, context, branch=None, secret=False):
         try:
             site_id = validate_netlify_id(site_id)
             context, branch = validate_netlify_context(context, branch, secret)
         except ValueError as e:
             raise GraphQLError(str(e))
 
-        env = Environment.objects.get(id=env_id)
+        options = {"site": {"id": site_id}, "context": context, "secret": bool(secret)}
+        if branch:
+            options["branch"] = branch
+        return options
 
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-        if authentication.provider != Providers.NETLIFY["id"]:
+    @classmethod
+    def check_credential(cls, credential):
+        if credential.provider != Providers.NETLIFY["id"]:
             raise GraphQLError("These credentials can't be used with Netlify.")
 
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
+    @classmethod
+    def look_up_options(cls, user, credential, options):
         if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        if not user_has_permission(
-            info.context.user, "read", "IntegrationCredentials", env.app.organisation
+            user, "read", "IntegrationCredentials", credential.organisation
         ):
             raise GraphQLError("You don't have permission to access these credentials")
 
         try:
-            site = get_netlify_site(credential_id, site_id)
+            site = get_netlify_site(credential.id, options["site"]["id"])
         except NetlifyError as e:
             raise GraphQLError(str(e))
         except Exception as e:
             raise GraphQLError(f"Couldn't reach Netlify: {describe_error(e)}")
 
-        sync_options = {
+        looked_up = {
             "account": {"id": site["account_id"], "name": site["account_name"]},
             "site": {"id": site["id"], "name": site["name"]},
-            "context": context,
-            "secret": bool(secret),
+            "context": options["context"],
+            "secret": options["secret"],
         }
-        if branch:
-            sync_options["branch"] = branch
+        if options.get("branch"):
+            looked_up["branch"] = options["branch"]
+        return looked_up
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app__organisation=env.app.organisation,
-            service=service_id,
-            deleted_at=None,
-        )
-        for es in existing_syncs:
-            if (es.options.get("site") or {}).get("id") == site["id"] and (
-                "all" in (context, es.options.get("context"))
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
+        for other_sync in cls.other_syncs(env, exclude_sync_id, org_wide=True):
+            if (other_sync.options.get("site") or {}).get("id") == options["site"][
+                "id"
+            ] and (
+                "all" in (options["context"], other_sync.options.get("context"))
                 or (
-                    es.options.get("context") == context
-                    and es.options.get("branch") == sync_options.get("branch")
+                    other_sync.options.get("context") == options["context"]
+                    and other_sync.options.get("branch") == options.get("branch")
                 )
             ):
-                raise GraphQLError(
-                    "Another sync already writes to this Netlify site and deploy context."
-                )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateNetlifySync(sync=sync)
+                return "Another sync already writes to this Netlify site and deploy context."
+        return None
 
 
-class CreateAzureKeyVaultSync(graphene.Mutation):
+class CreateAzureKeyVaultSync(SyncMutation):
+    service = "azure_key_vault"
+    conflict_message = "A sync already exists for this Azure Key Vault configuration!"
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -2093,91 +1578,38 @@ class CreateAzureKeyVaultSync(graphene.Mutation):
         sync_mode = graphene.String()
         secret_name = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls, root, info, env_id, path, credential_id, vault_uri, sync_mode, secret_name=None
-    ):
-        service_id = "azure_key_vault"
-
-        # Validate sync_mode
+    @staticmethod
+    def build_options(vault_uri, sync_mode, secret_name=None):
         if sync_mode not in ("individual", "blob"):
             raise GraphQLError("Invalid sync mode. Must be 'individual' or 'blob'.")
 
-        # Validate and normalize vault_uri
         try:
             vault_uri = validate_vault_uri(vault_uri)
         except ValueError as e:
             raise GraphQLError(str(e))
 
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
         if sync_mode == "blob" and not secret_name:
             raise GraphQLError("Secret name is required for blob sync mode")
 
-        if secret_name and not re.match(r'^[a-zA-Z0-9-]+$', secret_name):
-            raise GraphQLError("Secret name can only contain alphanumeric characters and hyphens")
+        if secret_name and not re.match(r"^[a-zA-Z0-9-]+$", secret_name):
+            raise GraphQLError(
+                "Secret name can only contain alphanumeric characters and hyphens"
+            )
 
-        sync_options = {
+        options = {
             "vault_uri": vault_uri,
             "sync_mode": sync_mode,
         }
 
         if sync_mode == "blob":
-            sync_options["secret_name"] = secret_name
+            options["secret_name"] = secret_name
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id,
-            service=service_id,
-            deleted_at=None,
-        )
-
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError(
-                    "A sync already exists for this Azure Key Vault configuration!"
-                )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateAzureKeyVaultSync(sync=sync)
+        return options
 
 
-class CreateGCPSecretManagerSync(graphene.Mutation):
+class CreateGCPSecretManagerSync(SyncMutation):
+    service = ServiceConfig.GCP_SECRET_MANAGER["id"]
+
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -2189,16 +1621,8 @@ class CreateGCPSecretManagerSync(graphene.Mutation):
         prefix = graphene.String(required=False)
         kms_key_name = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
+    @staticmethod
+    def build_options(
         project_id,
         location,
         sync_mode,
@@ -2206,8 +1630,6 @@ class CreateGCPSecretManagerSync(graphene.Mutation):
         prefix=None,
         kms_key_name=None,
     ):
-        service_id = ServiceConfig.GCP_SECRET_MANAGER["id"]
-
         if sync_mode not in ("individual", "blob"):
             raise GraphQLError("Invalid sync mode. Must be 'individual' or 'blob'.")
 
@@ -2222,80 +1644,46 @@ class CreateGCPSecretManagerSync(graphene.Mutation):
         except ValueError as e:
             raise GraphQLError(str(e))
 
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-        if authentication.provider != Providers.GCP["id"]:
-            raise GraphQLError(
-                "These credentials can't be used with GCP Secret Manager."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+        options = {
             "project_id": project_id,
             "location": location,
             "sync_mode": sync_mode,
         }
         if sync_mode == "blob":
-            sync_options["secret_name"] = secret_name
+            options["secret_name"] = secret_name
         else:
-            sync_options["prefix"] = prefix
+            options["prefix"] = prefix
         if kms_key_name:
-            sync_options["kms_key_name"] = kms_key_name
+            options["kms_key_name"] = kms_key_name
+        return options
 
+    @classmethod
+    def check_credential(cls, credential):
+        if credential.provider != Providers.GCP["id"]:
+            raise GraphQLError(
+                "These credentials can't be used with GCP Secret Manager."
+            )
+
+    @classmethod
+    def find_conflict(cls, env, credential, options, exclude_sync_id=None):
         # Checked org-wide, not per app: two syncs writing the same secret
         # names would fail against each other's ownership labels.
+        # Options as stored, when only the credentials change: older ones have no mode
+        sync_mode = options.get("sync_mode", "individual")
         target_key = "secret_name" if sync_mode == "blob" else "prefix"
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app__organisation=env.app.organisation,
-            service=service_id,
-            deleted_at=None,
-        )
-        for es in existing_syncs:
+        for other_sync in cls.other_syncs(env, exclude_sync_id, org_wide=True):
             if (
-                es.options.get("project_id") == project_id
-                and es.options.get("location") == location
-                and es.options.get("sync_mode", "individual") == sync_mode
-                and es.options.get(target_key, "") == sync_options[target_key]
+                other_sync.options.get("project_id") == options["project_id"]
+                and other_sync.options.get("location") == options["location"]
+                and other_sync.options.get("sync_mode", "individual") == sync_mode
+                and other_sync.options.get(target_key, "")
+                == options.get(target_key, "")
             ):
-                raise GraphQLError(
+                return (
                     "Another sync already writes to these secrets in this project "
                     "and location."
                 )
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateGCPSecretManagerSync(sync=sync)
+        return None
 
 
 class DeleteSync(graphene.Mutation):
@@ -2360,6 +1748,9 @@ class ToggleSyncActive(graphene.Mutation):
 
         if env_sync.is_active:
             trigger_sync_tasks(env_sync)
+        else:
+            # A run queued before the pause would still go ahead
+            cancel_sync_tasks(env_sync)
 
         return ToggleSyncActive(ok=True)
 
@@ -2432,26 +1823,35 @@ class UpdateSyncAuthentication(graphene.Mutation):
                 "The credential provided does not belong to this organization."
             )
 
+        # As with the switch above: not the path a rename may have moved
+        update_fields = ["authentication", "updated_at"]
         if env_sync.service == ServiceConfig.GITLAB_CI["id"]:
-            check_gitlab_host_change(
-                [env_sync],
-                get_gitlab_host(authentication.credentials),
-                info.context.user,
-            )
+            gitlab_host = get_gitlab_host(authentication.credentials)
+            check_gitlab_host_change([env_sync], gitlab_host, info.context.user)
+            if get_sync_gitlab_host(env_sync) != gitlab_host:
+                env_sync.options = forget_gitlab_resource_id(env_sync.options)
+                update_fields.append("options")
 
         env_sync.authentication_id = credential_id
-        # As with the switch above: not the path a rename may have moved
-        env_sync.save(update_fields=["authentication", "updated_at"])
+        env_sync.save(update_fields=update_fields)
 
         return UpdateSyncAuthentication(sync=env_sync)
 
 
-class CreateCloudflareWorkersSync(graphene.Mutation):
+class UpdateSync(graphene.Mutation):
+    """
+    Edits a sync. An environment, folder or credentials left out stay as they are.
+    The options, when given, are all of the service's: the arguments of its create
+    mutation, by GraphQL name. An optional one left out takes its default, as it
+    would for a new sync, and not what the sync has.
+    """
+
     class Arguments:
-        env_id = graphene.ID()
-        path = graphene.String()
-        credential_id = graphene.ID()
-        worker_name = graphene.String()
+        sync_id = graphene.ID(required=True)
+        env_id = graphene.ID(required=False)
+        path = graphene.String(required=False)
+        credential_id = graphene.ID(required=False)
+        options = GenericScalar(required=False)
 
     sync = graphene.Field(EnvironmentSyncType)
 
@@ -2460,67 +1860,146 @@ class CreateCloudflareWorkersSync(graphene.Mutation):
         cls,
         root,
         info,
-        env_id,
-        path,
-        credential_id,
-        worker_name,
+        sync_id,
+        env_id=None,
+        path=None,
+        credential_id=None,
+        options=None,
     ):
-        service_id = "cloudflare_workers"
-        service_config = ServiceConfig.get_service_config(service_id)
+        user = info.context.user
+        env_sync = EnvironmentSync.objects.get(id=sync_id, deleted_at=None)
+        app = env_sync.environment.app
 
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
+        if not user_can_access_environment(user.userId, env_sync.environment.id):
             raise GraphQLError("You don't have access to this environment")
 
         if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
+            user, "update", "Integrations", app.organisation, True, app=app
         ):
-            raise GraphQLError("You don't have permission to create Integrations")
+            raise GraphQLError("You don't have permission to update Integrations")
 
-        sync_options = {
+        sync_mutation = SYNC_MUTATIONS.get(env_sync.service)
+        if sync_mutation is None:
+            raise GraphQLError("This sync can't be edited")
+
+        env = env_sync.environment
+        if env_id is not None and str(env_id) != str(env.id):
+            env = Environment.objects.get(id=env_id)
+            if str(env.app_id) != str(app.id):
+                raise GraphQLError("A sync can only move to an environment of its App")
+            if not user_can_access_environment(user.userId, env.id):
+                raise GraphQLError("You don't have access to this environment")
+
+        new_path = env_sync.path if path is None else normalize_path_string(path)
+        if (
+            str(env.id) != str(env_sync.environment_id) or new_path != env_sync.path
+        ) and not Secret.objects.filter(
+            environment=env, path=new_path, deleted_at=None
+        ).exists():
+            # Most services take a sync of no secrets as "delete everything"
+            raise GraphQLError(
+                "There are no secrets in this environment and folder. A sync from "
+                "here would remove the secrets it has already sent, so add some first."
+            )
+
+        credential = env_sync.authentication
+        if credential_id is not None and str(credential_id) != str(
+            env_sync.authentication_id
+        ):
+            credential = ProviderCredentials.integrations.get(id=credential_id)
+            if credential.organisation != app.organisation:
+                raise GraphQLError(
+                    "The credential provided does not belong to this organization."
+                )
+        if credential is None:
+            raise GraphQLError("Choose the credentials this sync should use")
+        sync_mutation.check_credential(credential)
+
+        new_options = env_sync.options
+        if options is not None:
+            new_options = sync_mutation.look_up_options(
+                user,
+                credential,
+                sync_mutation.build_options(
+                    **sync_mutation.arguments_from_options(info.schema, options)
+                ),
+            )
+
+        options_changed = new_options != env_sync.options
+        credential_changed = str(credential.id) != str(env_sync.authentication_id)
+        moves_gitlab_host = False
+        if (
+            env_sync.service == ServiceConfig.GITLAB_CI["id"]
+            and credential_changed
+            and not options_changed
+        ):
+            # As in UpdateSyncAuthentication: a new token for the same instance is fine
+            gitlab_host = get_gitlab_host(credential.credentials)
+            check_gitlab_host_change([env_sync], gitlab_host, user)
+            moves_gitlab_host = get_sync_gitlab_host(env_sync) != gitlab_host
+        elif options_changed or credential_changed:
+            conflict = sync_mutation.find_conflict(
+                env, credential, new_options, exclude_sync_id=env_sync.id
+            )
+            if conflict:
+                raise GraphQLError(conflict)
+
+        with transaction.atomic():
+            # Only what changed: a folder rename may have moved the path since
+            # the row was read
+            env_sync = EnvironmentSync.objects.select_for_update().get(id=env_sync.id)
+            changed = []
+            if env_id is not None and str(env.id) != str(env_sync.environment_id):
+                env_sync.environment = env
+                changed.append("environment")
+            if path is not None and normalize_path_string(path) != env_sync.path:
+                env_sync.path = normalize_path_string(path)
+                changed.append("path")
+            if credential_id is not None and str(credential.id) != str(
+                env_sync.authentication_id
+            ):
+                env_sync.authentication = credential
+                changed.append("authentication")
+            if options is not None and new_options != env_sync.options:
+                env_sync.options = new_options
+                changed.append("options")
+            elif moves_gitlab_host and "resource_id" in env_sync.options:
+                # The ID is the old instance's: there the path finds the project again
+                env_sync.options = forget_gitlab_resource_id(env_sync.options)
+                changed.append("options")
+            if changed:
+                env_sync.save(update_fields=[*changed, "updated_at"])
+
+        if changed and env_sync.is_active:
+            trigger_sync_tasks(env_sync)
+        elif changed:
+            # A run queued before the pause would send the sync as it was
+            cancel_sync_tasks(env_sync)
+
+        return UpdateSync(sync=env_sync)
+
+
+class CreateCloudflareWorkersSync(SyncMutation):
+    service = "cloudflare_workers"
+    conflict_message = "A sync already exists for this Cloudflare Worker!"
+
+    class Arguments:
+        env_id = graphene.ID()
+        path = graphene.String()
+        credential_id = graphene.ID()
+        worker_name = graphene.String()
+
+    @staticmethod
+    def build_options(worker_name):
+        return {
             "worker_name": worker_name,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_id, deleted_at=None
-        )
 
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("A sync already exists for this Cloudflare Worker!")
+class CreateRenderSync(SyncMutation):
+    service = "render"
+    conflict_message = "A sync already exists for this Render service!"
 
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_id,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateCloudflareWorkersSync(sync=sync)
-
-
-class CreateRenderSync(graphene.Mutation):
     class Arguments:
         env_id = graphene.ID()
         path = graphene.String()
@@ -2530,74 +2009,17 @@ class CreateRenderSync(graphene.Mutation):
         resource_type = graphene.Argument(RenderResourceType)
         secret_file_name = graphene.String(required=False)
 
-    sync = graphene.Field(EnvironmentSyncType)
-
-    @classmethod
-    def mutate(
-        cls,
-        root,
-        info,
-        env_id,
-        path,
-        credential_id,
-        resource_id,
-        resource_name,
-        resource_type,
-        secret_file_name,
-    ):
-        service_type = "render"
-        service_config = ServiceConfig.get_service_config(service_type)
-
-        env = Environment.objects.get(id=env_id)
-
-        authentication = ProviderCredentials.integrations.get(id=credential_id)
-        if authentication.organisation != env.app.organisation:
-            raise GraphQLError(
-                "The credential provided does not belong to this organization."
-            )
-
-        if not env.app.sse_enabled:
-            raise GraphQLError("Syncing is not enabled for this environment!")
-
-        if not user_can_access_app(info.context.user.userId, env.app.id):
-            raise GraphQLError("You don't have access to this app")
-
-        if not user_can_access_environment(info.context.user.userId, env.id):
-            raise GraphQLError("You don't have access to this environment")
-
-        if not user_has_permission(
-            info.context.user,
-            "create",
-            "Integrations",
-            env.app.organisation,
-            True,
-            app=env.app,
-        ):
-            raise GraphQLError("You don't have permission to create Integrations")
-
-        sync_options = {
+    @staticmethod
+    def build_options(resource_id, resource_name, resource_type, secret_file_name):
+        return {
             "resource_id": resource_id,
             "resource_name": resource_name,
             "resource_type": resource_type.value,
             "secret_file_name": secret_file_name,
         }
 
-        existing_syncs = EnvironmentSync.objects.filter(
-            environment__app_id=env.app.id, service=service_type, deleted_at=None
-        )
 
-        for es in existing_syncs:
-            if es.options == sync_options:
-                raise GraphQLError("A sync already exists for this Render service!")
-
-        sync = EnvironmentSync.objects.create(
-            environment=env,
-            path=normalize_path_string(path),
-            service=service_type,
-            options=sync_options,
-            authentication_id=credential_id,
-        )
-
-        trigger_sync_tasks(sync)
-
-        return CreateRenderSync(sync=sync)
+# The create mutation of each service, whose arguments UpdateSync takes as options
+SYNC_MUTATIONS = {
+    mutation.service: mutation for mutation in SyncMutation.__subclasses__()
+}
