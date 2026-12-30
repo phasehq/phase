@@ -76,6 +76,7 @@ const OFFICE = {
   allowedIps: '203.0.113.0/24',
   isGlobal: false,
 }
+const HOME = { ...OFFICE, id: 'policy-2', name: 'Home', allowedIps: '198.51.100.7' }
 
 describe("a member's network policies", () => {
   let container: HTMLDivElement
@@ -113,13 +114,18 @@ describe("a member's network policies", () => {
           GetOrganisationMemberDetail: () => ({ organisationMembers: [member()] }),
           GetTeams: () => ({ teams: [] }),
           GetNetworkPolicies: () => ({
-            networkAccessPolicies: [
-              { ...OFFICE, createdAt: null, createdBy: null, updatedAt: null, updatedBy: null },
-            ],
+            networkAccessPolicies: [OFFICE, HOME].map((policy) => ({
+              ...policy,
+              createdAt: null,
+              createdBy: null,
+              updatedAt: null,
+              updatedBy: null,
+            })),
             clientIp: '203.0.113.9',
           }),
           UpdateAccountNetworkPolicy: () => {
-            policies = variables.accounts[0].policyIds.length ? [OFFICE] : []
+            const chosen: string[] = variables.accounts[0].policyIds
+            policies = [OFFICE, HOME].filter((policy) => chosen.includes(policy.id))
             return { updateAccountNetworkAccessPolicies: { __typename: 'Updated', ok: true } }
           },
         }
@@ -139,12 +145,30 @@ describe("a member's network policies", () => {
     Array.from(within.querySelectorAll('button')).find((candidate) =>
       label.test(candidate.textContent!.trim())
     )!
-  /** Opens the dialog, turns the policy on or off, and saves */
-  const toggleOffice = async () => {
-    await click(button(container, /policy|policies/i))
-    await click(dialog().querySelector<HTMLElement>('[role="switch"]')!)
-    await click(button(dialog(), /^Save$/))
+  const openDialog = () => click(button(container, /policy|policies/i))
+  const policySwitch = (name: string) =>
+    Array.from(dialog().querySelectorAll('tr'))
+      .find((line) => line.textContent!.includes(name))!
+      .querySelector<HTMLElement>('[role="switch"]')!
+  const isOn = (name: string) => policySwitch(name).getAttribute('aria-checked') === 'true'
+  const toggle = (name: string) => click(policySwitch(name))
+  const press = (label: RegExp) => click(button(dialog(), label))
+
+  let client: ApolloClient<object>
+  const openPage = async () => {
+    client = new ApolloClient({ link: server, cache: new InMemoryCache() })
+    await act(async () =>
+      root.render(
+        <ApolloProvider client={client}>
+          <Suspense>
+            <MemberDetail params={Promise.resolve({ team: 'acme', memberId: 'member-1' })} />
+          </Suspense>
+        </ApolloProvider>
+      )
+    )
+    await settle()
   }
+  const listed = () => ['Office', 'Home'].filter((name) => container.textContent!.includes(name))
 
   beforeEach(() => {
     policies = []
@@ -161,25 +185,43 @@ describe("a member's network policies", () => {
   })
 
   it('are shown on their page as soon as they are changed', async () => {
-    const client = new ApolloClient({ link: server, cache: new InMemoryCache() })
-    await act(async () =>
-      root.render(
-        <ApolloProvider client={client}>
-          <Suspense>
-            <MemberDetail params={Promise.resolve({ team: 'acme', memberId: 'member-1' })} />
-          </Suspense>
-        </ApolloProvider>
-      )
-    )
+    await openPage()
+    expect(listed()).toEqual([])
+
+    for (const [name, after] of [
+      ['Office', ['Office']],
+      ['Home', ['Office', 'Home']],
+      ['Office', ['Home']],
+      ['Home', []],
+    ] as const) {
+      await openDialog()
+      await toggle(name)
+      await press(/^Save$/)
+      expect(listed()).toEqual(after)
+      // It fades out first
+      for (let wait = 0; dialog() && wait < 50; wait++) await settle()
+      expect(dialog()).toBeNull()
+    }
+  })
+
+  it('are what the dialog starts from, also after a cancel or a change elsewhere', async () => {
+    policies = [OFFICE]
+    await openPage()
+
+    await openDialog()
+    await toggle('Home')
+    await press(/^Cancel$/)
+    await openDialog()
+    expect([isOn('Office'), isOn('Home')]).toEqual([true, false])
+    await press(/^Cancel$/)
+
+    policies = [OFFICE, HOME]
+    await act(async () => void (await client.refetchQueries({ include: 'active' })))
     await settle()
-    expect(container.textContent).not.toContain('Office')
-
-    await toggleOffice()
-    expect(policies).toEqual([OFFICE])
-    expect(container.textContent).toContain('Office')
-
-    await toggleOffice()
-    expect(policies).toEqual([])
-    expect(container.textContent).not.toContain('Office')
+    expect(listed()).toEqual(['Office', 'Home'])
+    await openDialog()
+    expect([isOn('Office'), isOn('Home')]).toEqual([true, true])
+    await press(/^Save$/)
+    expect(policies).toEqual([OFFICE, HOME])
   })
 })

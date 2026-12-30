@@ -35,9 +35,9 @@ export const UpdateAccountNetworkPolicies = ({
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
-  const [selectedPolicies, setSelectedPolicies] = useState<NetworkAccessPolicyType[]>(
-    account.networkPolicies?.filter((p) => !p.isGlobal) || []
-  )
+  const currentPolicies = () => account.networkPolicies?.filter((p) => !p.isGlobal) || []
+  const [selectedPolicies, setSelectedPolicies] =
+    useState<NetworkAccessPolicyType[]>(currentPolicies)
 
   // Permissions
   const userCanReadNetworkPolicies = organisation
@@ -138,6 +138,8 @@ export const UpdateAccountNetworkPolicies = ({
       ref={dialogRef}
       title="Manage Network Access Policies for this account"
       size="lg"
+      // Not what was left selected last time: that may have been cancelled, or changed elsewhere
+      onOpen={() => setSelectedPolicies(currentPolicies())}
       buttonContent={
         <>
           <FaNetworkWired /> Manage policy
