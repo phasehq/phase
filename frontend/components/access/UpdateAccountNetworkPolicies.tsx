@@ -7,7 +7,7 @@ import {
 } from '@/apollo/graphql'
 import GenericDialog from '@/components/common/GenericDialog'
 import { GetServiceAccountDetail } from '@/graphql/queries/service-accounts/getServiceAccountDetail.gql'
-import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
+import { GetOrganisationMemberDetail } from '@/graphql/queries/users/getOrganisationMemberDetail.gql'
 import { FaBan, FaGlobe, FaNetworkWired } from 'react-icons/fa'
 import { GetNetworkPolicies } from '@/graphql/queries/access/getNetworkPolicies.gql'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -100,8 +100,8 @@ export const UpdateAccountNetworkPolicies = ({
               variables: { orgId: organisation?.id, id: account.id },
             }
           : {
-              query: GetOrganisationMembers,
-              variables: { organisationId: organisation?.id, role: null },
+              query: GetOrganisationMemberDetail,
+              variables: { organisationId: organisation?.id, id: account.id },
             },
       ],
     })
