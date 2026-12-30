@@ -1037,7 +1037,10 @@ class DeleteUserTokenMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, token_id):
         user = info.context.user
-        token = UserToken.objects.get(id=token_id)
+        try:
+            token = UserToken.objects.get(id=token_id, deleted_at=None)
+        except UserToken.DoesNotExist as exc:
+            raise GraphQLError("Token not found") from exc
         org = token.user.organisation
 
         # Members can delete their own tokens. Anyone else's needs the same

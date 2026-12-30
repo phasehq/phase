@@ -4,16 +4,22 @@ import { UserTokenType } from '@/apollo/graphql'
 import { Button } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
 import DeleteUserToken from '@/graphql/mutations/users/deleteUserToken.gql'
-import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
+import { GetOrganisationMemberDetail } from '@/graphql/queries/users/getOrganisationMemberDetail.gql'
 import { useMutation } from '@apollo/client'
 import { useRef } from 'react'
 import { FaTrashAlt } from 'react-icons/fa'
 import { toast } from 'react-toastify'
 
-export const DeleteUserTokenDialog = (props: { token: UserTokenType; organisationId: string }) => {
-  const { token, organisationId } = props
+export const DeleteUserTokenDialog = (props: {
+  token: UserTokenType
+  memberId: string
+  organisationId: string
+}) => {
+  const { token, memberId, organisationId } = props
 
-  const [deleteToken, { loading }] = useMutation(DeleteUserToken)
+  const [deleteToken, { loading, client }] = useMutation(DeleteUserToken, {
+    context: { suppressGlobalErrorToast: true },
+  })
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
@@ -23,18 +29,26 @@ export const DeleteUserTokenDialog = (props: { token: UserTokenType; organisatio
     try {
       await deleteToken({
         variables: { tokenId: token.id },
-        refetchQueries: [
-          {
-            query: GetOrganisationMembers,
-            variables: { organisationId: organisationId, role: null },
-          },
-        ],
+        // Out of every list at once, so it isn't there to delete again
+        update: (cache) => {
+          cache.evict({ id: cache.identify(token) })
+          cache.gc()
+        },
       })
       toast.success(`Token "${token.name}" deleted successfully!`)
       closeModal()
     } catch (error: any) {
       toast.error(`Failed to delete token: ${error.message}`)
       console.error(error)
+      // The token may have been deleted elsewhere, so read the list again. In a query of its
+      // own: when the page's fails, the error takes the place of the whole page.
+      client
+        .query({
+          query: GetOrganisationMemberDetail,
+          variables: { organisationId, id: memberId },
+          fetchPolicy: 'network-only',
+        })
+        .catch(() => undefined)
     }
   }
 
