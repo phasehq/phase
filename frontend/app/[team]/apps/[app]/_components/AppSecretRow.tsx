@@ -17,7 +17,7 @@ import { Button } from '@/components/common/Button'
 import { TagsDialog } from '@/components/environments/secrets/TagsDialog'
 import { CommentDialog } from '@/components/environments/secrets/CommentDialog'
 import { LabelFrom } from '@/components/environments/secrets/menuLabels'
-import { areTagsAreSame } from '@/utils/tags'
+import { areTagsAreSame, tagColor } from '@/utils/tags'
 import { TagAcross, tagsAcross } from '@/utils/appSecrets'
 import { EnvEntry, EnvValueCell, SecretWithFlags, focusNextGridField } from './EnvValueCell'
 import {
@@ -272,9 +272,9 @@ const AppSecretRowComponent = ({
   // on low-resolution screens
   const tagMark = ({ tag, envIds }: TagAcross, className: string) =>
     envIds.length === annotatedEntries.length ? (
-      <FaCircle key={tag.id} className={className} color={tag.color} />
+      <FaCircle key={tag.id} className={className} color={tagColor(tag)} />
     ) : (
-      <FaCircle key={tag.id} className={clsx(className, 'opacity-40')} color={tag.color} />
+      <FaCircle key={tag.id} className={clsx(className, 'opacity-40')} color={tagColor(tag)} />
     )
 
   const rowTint = stagedForDelete

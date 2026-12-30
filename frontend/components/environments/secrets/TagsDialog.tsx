@@ -1,119 +1,184 @@
 import { EnvironmentType, SecretTagType } from '@/apollo/graphql'
 import { useLazyQuery, useMutation } from '@apollo/client'
 import clsx from 'clsx'
-import { useContext, useState, useRef } from 'react'
+import { KeyboardEvent, useContext, useState, useRef } from 'react'
 import Link from 'next/link'
-import {
-  FaCheckSquare,
-  FaSquare,
-  FaTags,
-  FaPlus,
-  FaPalette,
-  FaExternalLinkAlt,
-} from 'react-icons/fa'
+import { FaCheck, FaExternalLinkAlt, FaPlus, FaSearch, FaTags } from 'react-icons/fa'
 import { FaCircle } from 'react-icons/fa6'
 import { Tag } from '../Tag'
 import { GetSecretTags } from '@/graphql/queries/secrets/getSecretTags.gql'
 import { CreateNewSecretTag } from '@/graphql/mutations/environments/createSecretTag.gql'
 import { Button, ButtonSize } from '../../common/Button'
+import { ColorPicker } from '../../common/ColorPicker'
 import GenericDialog from '@/components/common/GenericDialog'
 import { organisationContext } from '@/contexts/organisationContext'
 import { EnvChip, EnvLabel } from './EnvLabel'
 import { LabelFrom, iconBoxClass, labelClass } from './menuLabels'
-import { areTagsAreSame } from '@/utils/tags'
-import { envScope, generateRandomHexColor, keptOwn, listNames } from '@/utils/copy'
+import {
+  TAG_NAME_MAX_LENGTH,
+  areTagsAreSame,
+  cleanTagName,
+  findTagNamed,
+  randomTagColor,
+  tagColor,
+  tagNameError,
+} from '@/utils/tags'
+import { envScope, keptOwn, listNames } from '@/utils/copy'
 import { tagsAcross } from '@/utils/appSecrets'
 
-const TagCreator = (props: { orgId: string; manageHref: string }) => {
-  const { orgId, manageHref } = props
+/**
+ * The organisation's tags as a checklist under a search box. A name that no tag has can be made
+ * into one there, which is then picked
+ */
+const TagChecklist = (props: {
+  orgId: string
+  tags: SecretTagType[]
+  loading: boolean
+  picked: SecretTagType[]
+  /** Tags picked when the dialog opened: listed first, so they stay put while toggled */
+  pickedAtOpen: string[]
+  onToggle: (tag: SecretTagType) => void
+  onCreated: (tag: SecretTagType) => void
+}) => {
+  const { orgId, tags, loading, picked, pickedAtOpen, onToggle, onCreated } = props
 
-  const colorInputRef = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [color, setColor] = useState(randomTagColor)
+  const [createSecretTag, { loading: creating }] = useMutation(CreateNewSecretTag)
 
-  const handleTriggerClick = () => {
-    colorInputRef.current?.click()
-  }
+  const name = cleanTagName(search)
+  const nameError = tagNameError(search)
+  const canCreate = !!name && !findTagNamed(tags, name)
 
-  const [createSecretTag] = useMutation(CreateNewSecretTag)
+  const matching = name
+    ? tags.filter((tag) => tag.name.toLowerCase().includes(name.toLowerCase()))
+    : tags
+  // As tall as the full list, up to six rows: a search doesn't make the centered dialog jump
+  const listHeight = `${Math.min(Math.ceil(tags.length / 2), 6) * 2.125 + 0.5}rem`
+  const listed = [
+    ...matching.filter(({ id }) => pickedAtOpen.includes(id)),
+    ...matching.filter(({ id }) => !pickedAtOpen.includes(id)),
+  ]
 
-  const [newTag, setNewTag] = useState<Partial<SecretTagType>>({
-    name: '',
-    color: generateRandomHexColor(),
-  })
-
-  const handleNewTagNameChange = (name: string) => setNewTag({ ...newTag, ...{ name } })
-
-  const handleNewTagColorChange = (color: string) => setNewTag({ ...newTag, ...{ color } })
-
-  const handleCreateTag = async () => {
-    const { name, color } = newTag
-
-    if (!name?.trim()) return false
-
+  const handleCreate = async () => {
     try {
-      await createSecretTag({
-        variables: {
-          orgId,
-          name,
-          color,
-        },
-        refetchQueries: [
-          {
-            query: GetSecretTags,
-            variables: {
-              orgId,
-            },
-          },
-        ],
+      const { data } = await createSecretTag({
+        variables: { orgId, name, color },
+        refetchQueries: [{ query: GetSecretTags, variables: { orgId } }],
+        awaitRefetchQueries: true,
       })
+      const created = data?.createSecretTag?.tag
+      if (created) onCreated(created)
+      setSearch('')
+      setColor(randomTagColor())
     } catch {
       // The Apollo error link shows what went wrong; the name stays to be corrected
-      return false
     }
-    setNewTag({ name: '', color: generateRandomHexColor() })
+  }
+
+  // Enter acts on the search when it can mean one thing only
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    if (listed.length === 1) onToggle(listed[0])
+    else if (listed.length === 0 && canCreate && !nameError && !creating) handleCreate()
   }
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-xs font-medium text-black dark:text-white">Create a new tag</div>
-        {/* A new tab: the editor behind this dialog may hold unsaved changes */}
-        <Link href={manageHref} target="_blank" title="Rename, merge or delete tags">
-          <Button variant="text" icon={FaExternalLinkAlt} iconPosition="right" tabIndex={-1}>
-            Manage tags
-          </Button>
-        </Link>
+      <div className="flex items-center gap-2 rounded-md bg-zinc-100 px-2 ring-1 ring-inset ring-neutral-500/40 focus-within:ring-emerald-500 dark:bg-zinc-800">
+        <FaSearch aria-hidden className="shrink-0 text-xs text-neutral-500" />
+        <input
+          aria-label="Search or create a tag"
+          placeholder="Search or create a tag"
+          className="custom w-full bg-transparent text-sm placeholder:text-neutral-500"
+          value={search}
+          maxLength={TAG_NAME_MAX_LENGTH}
+          autoComplete="off"
+          autoFocus
+          onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={handleKeyDown}
+        />
       </div>
-      <div className="flex items-center w-full justify-between ">
-        <div className="flex items-center gap-2 bg-zinc-200 dark:bg-zinc-800 rounded-full px-2">
-          <button
-            className="h-6 w-6 rounded-full flex items-center justify-center"
-            style={{ backgroundColor: `${newTag.color}` }}
-            onClick={handleTriggerClick}
+
+      <div
+        className="flex flex-col rounded-lg ring-1 ring-inset ring-neutral-500/20"
+        style={{ minHeight: listHeight }}
+      >
+        {loading && tags.length === 0 ? (
+          <div className="grid gap-1 p-2 sm:grid-cols-2" aria-busy>
+            {[...Array(4)].map((_, index) => (
+              <div key={index} className="h-7 animate-pulse rounded-md bg-neutral-500/10" />
+            ))}
+          </div>
+        ) : listed.length > 0 ? (
+          <div className="grid max-h-56 content-start gap-0.5 overflow-y-auto p-1 sm:grid-cols-2">
+            {listed.map((tag) => {
+              const isPicked = picked.some(({ id }) => id === tag.id)
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isPicked}
+                  onClick={() => onToggle(tag)}
+                  className="group flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition ease hover:bg-neutral-500/10 focus:outline-none focus-visible:bg-neutral-500/10"
+                >
+                  <span
+                    aria-hidden
+                    className={clsx(
+                      'flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset transition ease',
+                      isPicked
+                        ? 'bg-emerald-500 ring-emerald-500 dark:bg-emerald-400/20 dark:ring-emerald-400/20'
+                        : 'bg-zinc-100 ring-neutral-500/40 group-hover:ring-neutral-500/60 dark:bg-zinc-800'
+                    )}
+                  >
+                    {isPicked && (
+                      <FaCheck className="text-[8px] text-white dark:text-emerald-400" />
+                    )}
+                  </span>
+                  <Tag tag={tag} />
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="flex flex-1 items-center justify-center px-3 py-4 text-center text-xs text-neutral-500">
+            {tags.length === 0
+              ? 'No tags yet. Type a name above to create the first one.'
+              : `No tags match "${name}"`}
+          </p>
+        )}
+
+        {canCreate && (
+          <div
+            className={clsx(
+              'mt-auto flex items-center gap-2.5 p-2',
+              listed.length > 0 && 'border-t border-neutral-500/20'
+            )}
           >
-            <FaPalette className="text-sm" />
-          </button>
-          <input
-            className="text-xs text-black dark:text-white custom rounded-full bg-zinc-200 dark:bg-zinc-800"
-            placeholder="Tag name"
-            value={newTag.name}
-            onChange={(e) => handleNewTagNameChange(e.target.value)}
-          />
-          <input
-            type="color"
-            ref={colorInputRef}
-            value={newTag.color}
-            onChange={(e) => handleNewTagColorChange(e.target.value)}
-            className="hidden"
-          />
-        </div>
-        <Button
-          variant={newTag.name!.trim().length === 0 ? 'secondary' : 'primary'}
-          disabled={newTag.name!.trim().length === 0}
-          onClick={handleCreateTag}
-        >
-          <FaPlus />
-          Create new tag
-        </Button>
+            <div className="leading-[0]" title="Tag color">
+              <ColorPicker color={color} setColor={setColor} />
+            </div>
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-neutral-500">
+              {nameError ?? (
+                <>
+                  <span className="shrink-0">New tag</span>
+                  <Tag tag={{ name, color }} />
+                </>
+              )}
+            </div>
+            <Button
+              variant="primary"
+              icon={FaPlus}
+              isLoading={creating}
+              disabled={!!nameError}
+              onClick={handleCreate}
+            >
+              Create tag
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -154,7 +219,7 @@ export const TagsDialog = (props: {
 
   const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
 
-  const [getOrgTags, { data: orgTags }] = useLazyQuery(GetSecretTags)
+  const [getOrgTags, { data: orgTags, loading: tagsLoading }] = useLazyQuery(GetSecretTags)
 
   const single = values.length === 1
   const across = tagsAcross(values.map(({ env, tags }) => ({ envId: env.id!, tags })))
@@ -167,6 +232,7 @@ export const TagsDialog = (props: {
   // Taken from the values each time the dialog opens: they may have changed since it last did
   const [mode, setMode] = useState<'edit' | 'summary' | 'replace'>('edit')
   const [picked, setPicked] = useState<SecretTagType[]>([])
+  const [pickedAtOpen, setPickedAtOpen] = useState<string[]>([])
 
   // Where they differ, one set for all starts from the tags every env has
   const startingTags = () => onEvery.map(({ tag }) => tag)
@@ -175,6 +241,7 @@ export const TagsDialog = (props: {
     getOrgTags({ variables: { orgId } })
     setMode(agree ? 'edit' : 'summary')
     setPicked(startingTags())
+    setPickedAtOpen(startingTags().map(({ id }) => id))
   }
 
   const togglePicked = (tag: SecretTagType) =>
@@ -268,12 +335,16 @@ export const TagsDialog = (props: {
                 .slice(0, 4)
                 .map(({ tag, envIds }) =>
                   envIds.length === values.length ? (
-                    <FaCircle key={tag.id} className="text-[7px]" style={{ color: tag.color }} />
+                    <FaCircle
+                      key={tag.id}
+                      className="text-[7px]"
+                      style={{ color: tagColor(tag) }}
+                    />
                   ) : (
                     <FaCircle
                       key={tag.id}
                       className="text-[7px] opacity-40"
-                      style={{ color: tag.color }}
+                      style={{ color: tagColor(tag) }}
                     />
                   )
                 )}
@@ -284,6 +355,7 @@ export const TagsDialog = (props: {
         </>
       }
       buttonProps={{ tabIndex: -1, disabled, size }}
+      size="sm"
       onOpen={handleOpen}
       onClose={handleClose}
     >
@@ -293,15 +365,13 @@ export const TagsDialog = (props: {
             <p className="text-xs text-neutral-500">
               Each environment{keptEnvNames.length > 0 && ' shown'} has its own tags.
             </p>
-            <div className="rounded-lg ring-1 ring-inset ring-neutral-500/20">
+            <div className="overflow-hidden rounded-lg ring-1 ring-inset ring-neutral-500/20">
               <table className="w-full text-left">
                 <tbody className="divide-y divide-neutral-500/20">
                   {across.map(({ tag, envIds }) => (
                     <tr key={tag.id}>
                       <td className="w-px whitespace-nowrap py-2 pl-3 pr-3">
-                        <span className="block w-fit">
-                          <Tag tag={tag} />
-                        </span>
+                        <Tag tag={tag} />
                       </td>
                       <td className="py-2 pr-3">
                         <div className="flex flex-wrap items-center gap-1">{holdersOf(envIds)}</div>
@@ -324,72 +394,58 @@ export const TagsDialog = (props: {
             <p className="text-xs text-neutral-500">
               To change one environment&apos;s tags, use its value&apos;s menu.
             </p>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setMode('replace')}>
-                Set the same tags for all
-              </Button>
-              <Button variant="primary" onClick={() => dialogRef.current?.closeModal()}>
-                Done
-              </Button>
-            </div>
           </>
         ) : (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4">
-              {orgTags?.secretTags.map((tag: SecretTagType) => {
-                const isPicked = picked.some(({ id }) => id === tag.id)
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isPicked}
-                    onClick={() => togglePicked(tag)}
-                    className="flex min-w-0 items-center gap-2 rounded-md p-2 text-left transition-colors ease hover:bg-zinc-200 dark:hover:bg-zinc-600"
-                  >
-                    <span className="flex shrink-0 items-center">
-                      {isPicked ? (
-                        <FaCheckSquare className="text-emerald-500" />
-                      ) : (
-                        <FaSquare className="text-zinc-300 dark:text-zinc-700" />
-                      )}
-                    </span>
-                    <span
-                      className={clsx(
-                        'w-fit transition-opacity ease',
-                        isPicked ? 'opacity-100' : 'opacity-70'
-                      )}
-                    >
-                      <Tag tag={tag} />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+            <TagChecklist
+              orgId={orgId}
+              tags={(orgTags?.secretTags ?? []) as SecretTagType[]}
+              loading={tagsLoading}
+              picked={picked}
+              pickedAtOpen={pickedAtOpen}
+              onToggle={togglePicked}
+              onCreated={(tag) => setPicked((prev) => [...prev, tag])}
+            />
             {!single && (
               <p className="text-xs text-neutral-500">
                 {mode === 'edit' ? `Applies to ${scope}.` : `Replaces the tags in ${scope}.`}
                 {kept && ` ${kept}`}
               </p>
             )}
-            <div className="flex justify-end gap-2">
-              {mode === 'replace' && (
-                <Button variant="secondary" onClick={handleCancel}>
-                  Cancel
-                </Button>
-              )}
-              <Button
-                variant="primary"
-                onClick={mode === 'replace' ? handleSave : () => dialogRef.current?.closeModal()}
-              >
-                {mode === 'replace' ? 'Save' : 'Done'}
-              </Button>
-            </div>
-            <div className="border-t border-neutral-500/40 pt-4">
-              <TagCreator orgId={orgId} manageHref={`/${organisation.name}/settings?tab=apps#tags`} />
-            </div>
           </>
         )}
+
+        <div className="flex items-center justify-between gap-2">
+          {/* A new tab: the editor behind this dialog may hold unsaved changes */}
+          <Link
+            href={`/${organisation.name}/settings?tab=apps#tags`}
+            target="_blank"
+            title="Rename, merge or delete tags"
+            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
+          >
+            Manage tags
+            <FaExternalLinkAlt aria-hidden className="text-2xs" />
+          </Link>
+          <div className="flex justify-end gap-2">
+            {mode === 'summary' && (
+              <Button variant="secondary" icon={FaTags} onClick={() => setMode('replace')}>
+                Set the same tags for all
+              </Button>
+            )}
+            {mode === 'replace' && (
+              <Button variant="secondary" onClick={handleCancel}>
+                Cancel
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              icon={FaCheck}
+              onClick={mode === 'replace' ? handleSave : () => dialogRef.current?.closeModal()}
+            >
+              {mode === 'replace' ? 'Save' : 'Done'}
+            </Button>
+          </div>
+        </div>
       </div>
     </GenericDialog>
   )
