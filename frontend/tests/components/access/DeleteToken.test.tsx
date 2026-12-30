@@ -5,6 +5,8 @@ import { toast } from 'react-toastify'
 
 import UserTokens from '@/app/[team]/access/authentication/page'
 import MemberDetail from '@/app/[team]/access/members/[memberId]/page'
+import { ServiceAccountTokens } from '@/app/[team]/access/service-accounts/[account]/_components/ServiceAccountTokens'
+import type { ServiceAccountType } from '@/apollo/graphql'
 
 // The documents the pages really send: what a list shows depends on which query is read again
 function mockGql(file: string) {
@@ -21,6 +23,12 @@ jest.mock('@/graphql/queries/users/getUserTokens.gql', () =>
 )
 jest.mock('@/graphql/mutations/users/deleteUserToken.gql', () =>
   mockGql('mutations/users/deleteUserToken.gql')
+)
+jest.mock('@/graphql/queries/service-accounts/getServiceAccountTokens.gql', () =>
+  mockGql('queries/service-accounts/getServiceAccountTokens.gql')
+)
+jest.mock('@/graphql/mutations/service-accounts/deleteServiceAccountToken.gql', () =>
+  mockGql('mutations/service-accounts/deleteServiceAccountToken.gql')
 )
 jest.mock('@/graphql/queries/teams/getTeams.gql', () => ({
   GetTeams: jest.requireActual('@apollo/client').gql`
@@ -47,9 +55,16 @@ jest.mock('@/components/access/UpdateAccountNetworkPolicies', () => ({
 jest.mock('@/components/apps/tokens/CreateUserTokenDialog', () => ({
   CreateUserTokenDialog: () => null,
 }))
+jest.mock(
+  '@/app/[team]/access/service-accounts/[account]/_components/CreateServiceAccountTokenDialog',
+  () => ({ __esModule: true, default: () => null })
+)
 jest.mock('@/components/apps/EncryptionModeIndicator', () => ({ SseLabel: () => null }))
 jest.mock('@/components/common/Avatar', () => ({ Avatar: () => null }))
-jest.mock('@/utils/access/permissions', () => ({ userHasPermission: () => true }))
+jest.mock('@/utils/access/permissions', () => ({
+  userHasPermission: () => true,
+  describeAccessBeyondCaller: () => '',
+}))
 jest.mock('next/link', () => ({
   __esModule: true,
   default: (props: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} />,
@@ -68,7 +83,20 @@ Element.prototype.getAnimations = () => []
 
 const memberPage = <MemberDetail params={Promise.resolve({ team: 'acme', memberId: 'member-1' })} />
 
-describe('deleting personal access tokens', () => {
+const serviceAccount = (
+  <ServiceAccountTokens
+    account={{ id: 'account-1' } as ServiceAccountType}
+    effectivePermissions={null}
+  />
+)
+
+/** The mutations that delete a token, and what each calls its id */
+const DELETES: Record<string, string> = {
+  RevokeUserToken: 'tokenId',
+  DeleteServiceAccountTokenOp: 'id',
+}
+
+describe('deleting tokens', () => {
   let container: HTMLDivElement
   let root: Root
   /** What the server has */
@@ -110,24 +138,32 @@ describe('deleting personal access tokens', () => {
     networkPolicies: [],
   })
 
+  const account = () => ({
+    __typename: 'ServiceAccountType',
+    id: 'account-1',
+    tokens: tokens.map((name) => ({
+      ...row(name),
+      __typename: 'ServiceAccountTokenType',
+      createdBy: null,
+      createdByServiceAccount: null,
+      lastUsed: null,
+    })),
+  })
+
   /** Deletes a token once, as the API does */
-  const deleteToken = (tokenId: string) => {
+  const deleteToken = (field: string, tokenId: string) => {
     if (!tokens.some((name) => row(name).id === tokenId))
-      return {
-        data: { deleteUserToken: null },
-        errors: [{ message: 'Token not found' }],
-      }
+      return { data: { [field]: null }, errors: [{ message: 'Token not found' }] }
     tokens = tokens.filter((name) => row(name).id !== tokenId)
-    return {
-      data: { deleteUserToken: { __typename: 'DeleteUserTokenMutation', ok: true } },
-    }
+    return { data: { [field]: { __typename: 'Deleted', ok: true } } }
   }
   const server = new ApolloLink(
     ({ operationName, variables, getContext }) =>
       new Observable((observer) => {
-        if (operationName === 'RevokeUserToken')
+        const tokenId = variables[DELETES[operationName]]
+        if (tokenId)
           asked.push({
-            name: variables.tokenId.replace('id-', ''),
+            name: tokenId.replace('id-', ''),
             quiet: !!getContext().suppressGlobalErrorToast,
           })
         if (offline) return observer.error(new Error('Failed to fetch'))
@@ -135,7 +171,9 @@ describe('deleting personal access tokens', () => {
           GetOrganisationMemberDetail: () => ({ data: { organisationMembers: [member()] } }),
           GetUserTokens: () => ({ data: { userTokens: tokens.map(row) } }),
           GetTeams: () => ({ data: { teams: [] } }),
-          RevokeUserToken: () => deleteToken(variables.tokenId),
+          GetServiceAccountTokens: () => ({ data: { serviceAccounts: [account()] } }),
+          RevokeUserToken: () => deleteToken('deleteUserToken', tokenId),
+          DeleteServiceAccountTokenOp: () => deleteToken('deleteServiceAccountToken', tokenId),
         }
         observer.next(answers[operationName]() as object)
         observer.complete()
@@ -202,6 +240,7 @@ describe('deleting personal access tokens', () => {
   describe.each([
     ["on a member's page", memberPage],
     ['on your own', <UserTokens key="own" />],
+    ["on a service account's", serviceAccount],
   ])('%s', (_, page) => {
     it('takes each one off the list, so that the next can be deleted', async () => {
       await open(page)

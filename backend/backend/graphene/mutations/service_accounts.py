@@ -661,7 +661,10 @@ class DeleteServiceAccountTokenMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, token_id):
         user = info.context.user
-        token = ServiceAccountToken.objects.get(id=token_id)
+        try:
+            token = ServiceAccountToken.objects.get(id=token_id, deleted_at=None)
+        except ServiceAccountToken.DoesNotExist as exc:
+            raise GraphQLError("Token not found") from exc
 
         _check_sa_permission(user, token.service_account, "delete", "ServiceAccountTokens")
 
