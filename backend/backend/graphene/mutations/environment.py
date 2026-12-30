@@ -66,6 +66,7 @@ from backend.graphene.types import (
     SecretTagType,
     SecretType,
     UserTokenType,
+    can_read_secrets,
 )
 from backend.graphene.mutations.webauth import create_token, session_for_pin
 from datetime import datetime, timezone as dt_timezone
@@ -1638,6 +1639,9 @@ class CreatePersonalSecretMutation(graphene.Mutation):
 
         if not user_can_access_environment(info.context.user.userId, secret.environment.id):
             raise GraphQLError("You don't have access to this secret")
+
+        if not can_read_secrets(info, secret.environment_id, secret.environment):
+            raise GraphQLError("You don't have access to read secrets")
 
         override, _ = PersonalSecret.objects.get_or_create(
             secret_id=override_data.secret_id, user=org_member

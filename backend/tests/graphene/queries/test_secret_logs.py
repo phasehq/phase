@@ -175,7 +175,11 @@ class TestReadLogEntries:
 
 
 class TestEntryResolvers:
-    info = SimpleNamespace(context=SimpleNamespace(can_view_members=True))
+    info = SimpleNamespace(
+        context=SimpleNamespace(
+            can_view_members=True, readable_secrets={"env-1": True}
+        )
+    )
 
     def test_a_fetch_of_several_has_no_key(self):
         entry = ReadLogEntry(_read_event())
@@ -211,6 +215,7 @@ class TestEntryResolvers:
             key="ph:v1:key",
             value="ph:v1:value",
             type="secret",
+            environment_id="env-1",
             secret_id="s-1",
             secret=SimpleNamespace(rotating_secret_id=None),
             user="member",

@@ -818,15 +818,22 @@ class PublicSecretsView(_SecretLogMixin, APIView):
         }
 
     def _written_response(self, request, env, secrets):
-        """What a write answers with: the secrets as they now are."""
+        """What a write answers with: the secrets as they now are, but not what
+        they hold if the caller may write secrets and not read them."""
 
-        account, _ = get_request_principal(request)
-        serializer = SecretSerializer(
+        account, is_sa = get_request_principal(request)
+        rows = SecretSerializer(
             secrets,
             many=True,
             context=self._serializer_context(request, env, account),
-        )
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        ).data
+        if not user_has_permission(
+            account, "read", "Secrets", env.app.organisation, True, is_sa, app=env.app
+        ):
+            # The override too: the references in it are resolved
+            withheld = {"value": "", "comment": "", "override": None}
+            rows = [{**row, **withheld} for row in rows]
+        return Response(rows, status=status.HTTP_200_OK)
 
     def get(self, request, *args, **kwargs):
         env = request.auth["environment"]

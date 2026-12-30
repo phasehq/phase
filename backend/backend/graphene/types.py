@@ -657,6 +657,33 @@ def attach_keys_when_read(events):
         )
 
 
+def can_read_secrets(info, environment_id, environment=None):
+    """
+    Whether the caller's role lets them read the secrets in an environment.
+    Each value asks: other permissions lead to it too, as the logs list a
+    secret's events and a write returns the secret. So the answer is looked up
+    once per app in a request.
+    """
+    # By app, whose role decides, and by environment, which a row knows without
+    # loading anything
+    readable = vars(info.context).setdefault("readable_secrets", {})
+    if environment_id not in readable:
+        if environment is None:
+            environment = Environment.all_objects.select_related(
+                "app__organisation"
+            ).get(id=environment_id)
+        app = environment.app
+        if app.id not in readable:
+            readable[app.id] = all(
+                user_has_permission(
+                    info.context.user, "read", resource, app.organisation, True, app=app
+                )
+                for resource in ("Secrets", "Environments")
+            )
+        readable[environment_id] = readable[app.id]
+    return readable[environment_id]
+
+
 class SecretEventType(DjangoObjectType):
     actor_deleted = graphene.Boolean()
     # Set when an Agent token made the call; ``user`` and the service
@@ -696,9 +723,12 @@ class SecretEventType(DjangoObjectType):
 
     def resolve_value(self, info):
         # Use event's own `type` — `secret` is null for rotating-secret reads.
-        if self.type == "sealed":
+        if self.type == "sealed" or not can_read_secrets(info, self.environment_id):
             return ""
         return self.value
+
+    def resolve_comment(self, info):
+        return self.comment if can_read_secrets(info, self.environment_id) else ""
 
     def resolve_user(self, info):
         # use the precomputed permission flag; return None if not allowed
@@ -890,6 +920,11 @@ class SecretLogEntryType(ObjectType):
         if isinstance(self, ReadLogEntry):
             return ""
         return SecretEventType.resolve_value(self, info)
+
+    def resolve_comment(self, info):
+        if isinstance(self, ReadLogEntry):
+            return ""
+        return SecretEventType.resolve_comment(self, info)
 
     def resolve_path(self, info):
         # A fetch keeps no copy of the path: where the version read was
@@ -1088,9 +1123,12 @@ class SecretType(DjangoObjectType):
         # interfaces = (relay.Node, )
 
     def resolve_value(self, info):
-        if self.type == "sealed":
+        if self.type == "sealed" or not can_read_secrets(info, self.environment_id):
             return ""
         return self.value
+
+    def resolve_comment(self, info):
+        return self.comment if can_read_secrets(info, self.environment_id) else ""
 
     def resolve_rotating_secret_id(self, info):
         return self.rotating_secret_id
@@ -1200,11 +1238,7 @@ class EnvironmentType(DjangoObjectType):
     def resolve_secrets(self, info, path=None):
 
         org = self.app.organisation
-        if not user_has_permission(
-            info.context.user, "read", "Secrets", org, True, app=self.app
-        ) or not user_has_permission(
-            info.context.user, "read", "Environments", org, True, app=self.app
-        ):
+        if not can_read_secrets(info, self.id, self):
             raise GraphQLError("You don't have access to read secrets")
 
         if not user_can_access_environment(info.context.user.userId, self.id):

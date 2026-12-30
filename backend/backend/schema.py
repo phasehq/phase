@@ -441,6 +441,7 @@ from .graphene.types import (
     RoleType,
     SecretEventType,
     attach_keys_when_read,
+    can_read_secrets,
     SecretFolderType,
     SecretPathCountType,
     SecretTagType,
@@ -1290,13 +1291,7 @@ class Query(graphene.ObjectType):
     def resolve_secrets(root, info, env_id, path=None, id=None):
 
         env = Environment.objects.get(id=env_id)
-        app = env.app
-        org = app.organisation
-        if not user_has_permission(
-            info.context.user, "read", "Secrets", org, True, app=app
-        ) or not user_has_permission(
-            info.context.user, "read", "Environments", org, True, app=app
-        ):
+        if not can_read_secrets(info, env.id, env):
             raise GraphQLError("You don't have access to read secrets")
 
         if not user_can_access_environment(info.context.user.userId, env_id):
@@ -1347,6 +1342,9 @@ class Query(graphene.ObjectType):
 
         if not user_can_access_environment(user.userId, secret.environment.id):
             raise GraphQLError("You don't have access to this secret")
+
+        if not can_read_secrets(info, secret.environment_id, secret.environment):
+            raise GraphQLError("You don't have access to read secrets")
 
         # compute permission once and store it on the request context
         can_view_members = user_has_permission(
