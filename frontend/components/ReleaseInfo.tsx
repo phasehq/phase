@@ -83,8 +83,8 @@ export const ReleaseInfo = () => {
                   className={clsx(
                     'font-mono text-sm font-semibold transition ease',
                     isUpdateAvailable
-                      ? 'text-amber-500 hover:text-amber-400'
-                      : 'text-emerald-500 hover:text-emerald-400'
+                      ? 'text-amber-600 hover:text-amber-700 dark:text-amber-500 dark:hover:text-amber-400'
+                      : 'text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400'
                   )}
                 >
                   {healthData.version}
@@ -128,7 +128,7 @@ export const ReleaseInfo = () => {
                               release.tag_name === healthData.version
                                 ? 'text-emerald-500 font-bold'
                                 : index === 0
-                                  ? 'text-amber-500 font-bold'
+                                  ? 'text-amber-600 dark:text-amber-500 font-bold'
                                   : 'text-neutral-500 hover:text-neutral-400'
                             )}
                           >
@@ -148,7 +148,7 @@ export const ReleaseInfo = () => {
                               </>
                             )}
                           </Link>
-                          <p className="text-neutral-400 text-xs">
+                          <p className="text-neutral-500 dark:text-neutral-400 text-xs">
                             {relativeTimeFromDates(new Date(release.published_at))}
                           </p>
                         </div>

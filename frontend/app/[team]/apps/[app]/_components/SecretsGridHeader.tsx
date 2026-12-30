@@ -497,7 +497,7 @@ const SecretsGridHeaderBase = ({
                     <span
                       className={clsx(
                         'mx-auto block w-max max-w-full whitespace-nowrap text-3xs line-through',
-                        beingDeleted ? 'text-amber-500' : 'text-red-500'
+                        beingDeleted ? 'text-amber-600 dark:text-amber-500' : 'text-red-500'
                       )}
                     >
                       {env.name}

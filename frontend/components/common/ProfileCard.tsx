@@ -25,7 +25,7 @@ const MemberBadges = ({ member }: { member: OrganisationMemberType }) => (
       </span>
     )}
     {!member.identityKey && (
-      <span className="inline-flex items-center shrink-0 px-1 py-px rounded text-3xs font-medium bg-amber-500/10 text-amber-500 ring-1 ring-inset ring-amber-500/20">
+      <span className="inline-flex items-center shrink-0 px-1 py-px rounded text-3xs font-medium bg-amber-500/10 text-amber-600 dark:text-amber-500 ring-1 ring-inset ring-amber-500/20">
         Pending
       </span>
     )}

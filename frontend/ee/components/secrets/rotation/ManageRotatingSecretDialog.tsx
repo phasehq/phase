@@ -76,7 +76,7 @@ const CREDENTIAL_STATUS_STYLES: Partial<
     label: 'Expiring',
   },
   [ApiRotatingSecretCredentialStatusChoices.Revoking]: {
-    color: 'text-amber-500',
+    color: 'text-amber-600 dark:text-amber-500',
     bg: 'bg-amber-400/10',
     ring: 'ring-amber-400/30',
     label: 'Revoking',
@@ -115,7 +115,7 @@ const FALLBACK_STATUS_STYLE: StatusStyle = {
 }
 
 const URGENT_EXPIRING_STYLE: StatusStyle = {
-  color: 'text-amber-500',
+  color: 'text-amber-600 dark:text-amber-500',
   bg: 'bg-amber-400/10',
   ring: 'ring-amber-400/30',
   label: 'Expiring soon',

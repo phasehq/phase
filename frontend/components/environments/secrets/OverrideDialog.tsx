@@ -121,9 +121,9 @@ export const OverrideDialog = (props: {
       buttonContent={
         <>
           <span className={iconBoxClass(size)}>
-            <FaUserEdit className={clsx('shrink-0', activeOverride && 'text-amber-500')} />
+            <FaUserEdit className={clsx('shrink-0', activeOverride && 'text-amber-600 dark:text-amber-500')} />
           </span>
-          <span className={clsx(labelClass(labelFrom, size), activeOverride && 'text-amber-500')}>
+          <span className={clsx(labelClass(labelFrom, size), activeOverride && 'text-amber-600 dark:text-amber-500')}>
             Override
           </span>
         </>

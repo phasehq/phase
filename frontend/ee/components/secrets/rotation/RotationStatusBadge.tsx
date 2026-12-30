@@ -19,7 +19,7 @@ const STYLES = {
     Icon: FaCircle,
   },
   degraded: {
-    color: 'text-amber-500',
+    color: 'text-amber-600 dark:text-amber-500',
     bg: 'bg-amber-400/10',
     ring: 'ring-amber-400/20',
     label: 'Degraded',

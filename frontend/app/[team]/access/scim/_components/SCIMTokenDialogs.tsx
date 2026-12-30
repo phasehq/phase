@@ -69,7 +69,7 @@ export const CreateSCIMTokenDialog = forwardRef<
       <div className="pt-4 space-y-4">
         {createdToken ? (
           <>
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 ring-1 ring-inset ring-amber-500/30 text-amber-500">
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 ring-1 ring-inset ring-amber-500/30 text-amber-600 dark:text-amber-500">
               <FaExclamationTriangle className="shrink-0 mt-0.5" />
               <p className="text-sm">Copy this token now. It will not be shown again.</p>
             </div>

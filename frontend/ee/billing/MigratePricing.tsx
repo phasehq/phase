@@ -139,7 +139,7 @@ export const MigratePricingDialog = (props: { title?: string; buttonText?: strin
               href="https://phase.dev/pricing"
               target="_blank"
               rel="noreferrer"
-              className="text-emerald-500 hover:text-emerald-400 font-medium underline inline-flex items-center gap-1"
+              className="text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 font-medium underline inline-flex items-center gap-1"
             >
               pricing page <FaExternalLinkAlt className="text-xs" />
             </a>{' '}
@@ -148,7 +148,7 @@ export const MigratePricingDialog = (props: { title?: string; buttonText?: strin
               href="https://phase.dev/blog/2026-pricing-updates/"
               target="_blank"
               rel="noreferrer"
-              className="text-emerald-500 hover:text-emerald-400 font-medium underline inline-flex items-center gap-1"
+              className="text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 font-medium underline inline-flex items-center gap-1"
             >
               announcement <FaExternalLinkAlt className="text-xs" />
             </a>{' '}

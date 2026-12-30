@@ -201,7 +201,7 @@ export default function MemberDetail(props: {
               </div>
               <span className="text-neutral-500 text-xs break-all">{member.email}</span>
               {!member.identityKey && (
-                <span className="text-amber-500 text-xs flex items-center gap-1">
+                <span className="text-amber-600 dark:text-amber-500 text-xs flex items-center gap-1">
                   <FaExclamationTriangle /> Key ceremony pending — user has not logged in yet
                 </span>
               )}
@@ -566,7 +566,9 @@ export default function MemberDetail(props: {
 
             <div className="flex justify-between items-center ring-1 ring-inset ring-red-500/40 bg-red-400/10 rounded-lg p-3">
               <div>
-                <div className="font-medium text-sm text-red-400">Remove member</div>
+                <div className="font-medium text-sm text-red-600 dark:text-red-400">
+                  Remove member
+                </div>
                 <div className="text-neutral-500 text-xs">
                   Permanently remove this member from the organisation.
                 </div>

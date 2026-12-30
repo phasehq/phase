@@ -514,7 +514,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
             </span>
             ?
             {deletingProvider?.enabled && (
-              <span className="text-amber-500 dark:text-amber-400">
+              <span className="text-amber-600 dark:text-amber-400">
                 {' '}
                 This provider is currently active. Members using SSO will need to use password
                 login.
@@ -659,7 +659,7 @@ export default function OIDCPage(props: { params: Promise<{ team: string }> }) {
                 provider is enabled or they reset their password.
               </li>
               {requireSso && (
-                <li className="text-amber-500 dark:text-amber-400">
+                <li className="text-amber-600 dark:text-amber-400">
                   SSO enforcement is currently active — deactivating this provider will also turn
                   off enforcement, allowing password login.
                 </li>

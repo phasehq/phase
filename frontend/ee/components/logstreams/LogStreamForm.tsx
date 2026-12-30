@@ -199,7 +199,7 @@ export const LogStreamForm = (props: {
                             lagIsCritical(lagBySource[source.id], provider.maxEventAgeHours)
                               ? 'text-red-500 bg-red-400/10 ring-red-400/20'
                               : lagBySource[source.id] >= 60
-                                ? 'text-amber-500 bg-amber-400/10 ring-amber-400/20'
+                                ? 'text-amber-600 dark:text-amber-500 bg-amber-400/10 ring-amber-400/20'
                                 : 'text-emerald-500 bg-emerald-400/10 ring-emerald-400/20'
                           )}
                           title="Shipping status for this source"

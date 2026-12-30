@@ -81,7 +81,7 @@ export function SCIMTokensTable({
                 <span
                   className={clsx(
                     'text-2xs',
-                    new Date(token.expiresAt) < new Date() ? 'text-red-400' : 'text-neutral-500'
+                    new Date(token.expiresAt) < new Date() ? 'text-red-600 dark:text-red-400' : 'text-neutral-500'
                   )}
                 >
                   {new Date(token.expiresAt) < new Date()

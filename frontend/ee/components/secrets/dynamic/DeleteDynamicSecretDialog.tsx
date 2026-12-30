@@ -173,7 +173,7 @@ export const DeleteDynamicSecretDialog = ({
           </Button>
           <div className="flex flex-col items-end gap-4">
             {activeLeases.length > 0 && (
-              <div className="flex items-center justify-end gap-2 text-red-400">
+              <div className="flex items-center justify-end gap-2 text-red-600 dark:text-red-400">
                 <ToggleSwitch
                   value={confirmed}
                   onToggle={() => setConfirmed(!confirmed)}

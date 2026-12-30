@@ -291,7 +291,7 @@ export const AddTeamMembersDialog = ({
               >
                 <FaUsers className="text-xs" /> Members
                 {selectedMembers.size > 0 && (
-                  <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-500">
+                  <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-500">
                     {selectedMembers.size}
                   </span>
                 )}
@@ -308,7 +308,7 @@ export const AddTeamMembersDialog = ({
               >
                 <FaRobot className="text-xs" /> Service Accounts
                 {selectedSAs.size > 0 && (
-                  <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-500">
+                  <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-500">
                     {selectedSAs.size}
                   </span>
                 )}

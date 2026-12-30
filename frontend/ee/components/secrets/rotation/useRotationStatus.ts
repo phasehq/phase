@@ -13,7 +13,7 @@ const rotationStatus = (rs: RotatingSecretType, now: number) => {
   if (rs.health === ApiRotatingSecretHealthChoices.Degraded)
     return {
       label: remainingMs <= 0 ? 'Retrying now' : `Last mint failed · Retrying in ${remaining}`,
-      tone: 'text-amber-500',
+      tone: 'text-amber-600 dark:text-amber-500',
     }
   return {
     label: remainingMs <= 0 ? 'Rotating now' : `Rotates in ${remaining}`,

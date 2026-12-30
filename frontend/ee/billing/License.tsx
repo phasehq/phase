@@ -65,7 +65,11 @@ export const License = (props: {
         </div>
         {showExpiry && (
           <div
-            className={clsx('text-xs', small && 'whitespace-nowrap', isExpired() && 'text-red-400')}
+            className={clsx(
+              'text-xs',
+              small && 'whitespace-nowrap',
+              isExpired() && 'text-red-600 dark:text-red-400'
+            )}
           >
             {small &&
               license.seats != null &&

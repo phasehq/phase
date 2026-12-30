@@ -599,7 +599,7 @@ export default function ServiceAccount(props: {
 
             <div className="flex justify-between ring-1 ring-inset ring-red-500/40 bg-red-400/10 rounded-lg space-y-2 p-3">
               <div>
-                <div className="font-medium text-sm text-red-400">Delete account</div>
+                <div className="font-medium text-sm text-red-600 dark:text-red-400">Delete account</div>
                 <div className="text-neutral-500 text-xs">
                   Permanently delete this Service Account and all associated tokens
                 </div>

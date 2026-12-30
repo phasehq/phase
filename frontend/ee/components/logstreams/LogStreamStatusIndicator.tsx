@@ -15,9 +15,9 @@ type StreamStatusKey = 'healthy' | 'delayed' | 'degraded' | 'paused'
 // paused/delayed are amber.
 const STYLES: Record<StreamStatusKey, { color: string; bg: string; ring: string; label: string }> = {
   healthy: { color: 'text-emerald-500', bg: 'bg-emerald-400/10', ring: 'ring-emerald-400/20', label: 'Healthy' },
-  delayed: { color: 'text-amber-500', bg: 'bg-amber-400/10', ring: 'ring-amber-400/20', label: 'Delayed' },
+  delayed: { color: 'text-amber-600 dark:text-amber-500', bg: 'bg-amber-400/10', ring: 'ring-amber-400/20', label: 'Delayed' },
   degraded: { color: 'text-red-500', bg: 'bg-red-400/10', ring: 'ring-red-400/20', label: 'Degraded' },
-  paused: { color: 'text-amber-500', bg: 'bg-amber-400/10', ring: 'ring-amber-400/20', label: 'Paused' },
+  paused: { color: 'text-amber-600 dark:text-amber-500', bg: 'bg-amber-400/10', ring: 'ring-amber-400/20', label: 'Paused' },
 }
 
 const resolveState = (stream: LogStreamType): StreamStatusKey => {
@@ -92,7 +92,7 @@ export const DeliveryStatusIndicator = (props: {
     )
 
   return (
-    <div className="flex items-center gap-1.5 text-xs text-amber-500">
+    <div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-500">
       <FaForward /> {showLabel && 'Skipped'}
     </div>
   )

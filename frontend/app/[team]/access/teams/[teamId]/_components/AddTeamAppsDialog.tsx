@@ -259,7 +259,7 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
                             {app.name}
                           </span>
                           {appSelected && (
-                            <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-500">
+                            <span className="text-2xs px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-500">
                               {`${plural(appSelected.size, 'Environment')} selected`}
                             </span>
                           )}
@@ -328,7 +328,7 @@ export const AddTeamAppsDialog = ({ team }: { team: TeamType }) => {
                 <Disclosure>
                   {({ open }) => (
                     <div>
-                      <Disclosure.Button className="w-full flex items-center gap-1.5 py-2 px-3 text-2xs text-amber-500">
+                      <Disclosure.Button className="w-full flex items-center gap-1.5 py-2 px-3 text-2xs text-amber-600 dark:text-amber-500">
                         <FaExclamationTriangle className="shrink-0" />
                         <span>{`${plural(filteredNonSseApps.length, 'App')} Unavailable`}</span>
                         <FaChevronDown

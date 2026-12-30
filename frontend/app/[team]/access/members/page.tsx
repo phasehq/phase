@@ -198,7 +198,7 @@ export default function Members(props: { params: Promise<{ team: string }> }) {
                       <td
                         className={clsx(
                           'px-6 py-3 text-sm',
-                          inviteIsExpired(invite) ? 'text-red-500' : 'text-amber-500'
+                          inviteIsExpired(invite) ? 'text-red-500' : 'text-amber-600 dark:text-amber-500'
                         )}
                       >
                         {inviteIsExpired(invite)

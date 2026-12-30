@@ -36,7 +36,7 @@ export const StatusLine = ({ item }: { item: PendingDeletion }) => {
     <div
       className={clsx(
         'flex items-center gap-1.5 text-xs',
-        beingDeleted ? 'text-amber-500' : 'text-red-500'
+        beingDeleted ? 'text-amber-600 dark:text-amber-500' : 'text-red-500'
       )}
     >
       {beingDeleted ? <Spinner size="xs" color="amber" /> : <FaClock className="shrink-0" />}

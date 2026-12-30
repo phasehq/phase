@@ -63,7 +63,7 @@ export const LogStreamCard = (props: {
                   : lagIsCritical(sourceLag!.lagSeconds, stream.providerInfo?.maxEventAgeHours)
                     ? 'bg-red-400/10 ring-red-400/20 text-red-500'
                     : sourceLag!.lagSeconds >= 60
-                      ? 'bg-amber-400/10 ring-amber-400/20 text-amber-500'
+                      ? 'bg-amber-400/10 ring-amber-400/20 text-amber-600 dark:text-amber-500'
                       : 'bg-neutral-400/10 ring-neutral-400/20 text-neutral-500'
               )}
               title="How far this source's cursor is behind the newest events"
@@ -89,7 +89,7 @@ export const LogStreamCard = (props: {
           )}
           {stream.authentication === null && (
             <span
-              className="inline-flex items-center gap-1 whitespace-nowrap text-2xs px-1.5 py-0.5 rounded-md ring-1 ring-inset bg-amber-400/10 ring-amber-400/20 text-amber-500"
+              className="inline-flex items-center gap-1 whitespace-nowrap text-2xs px-1.5 py-0.5 rounded-md ring-1 ring-inset bg-amber-400/10 ring-amber-400/20 text-amber-600 dark:text-amber-500"
               title="Credentials missing"
             >
               <FaExclamationTriangle className="text-[8px]" /> Credentials missing

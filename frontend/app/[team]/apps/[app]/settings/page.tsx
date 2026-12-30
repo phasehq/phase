@@ -207,7 +207,7 @@ export default function AppSettings(props: { params: Promise<{ team: string; app
           </div>
           <div className="flex items-center justify-between p-3 rounded-lg ring-1 ring-inset ring-red-500/40 bg-red-400/10 ">
             <div>
-              <h3 className="text-red-400 font-semibold">Delete App</h3>
+              <h3 className="text-red-600 dark:text-red-400 font-semibold">Delete App</h3>
               <p className="text-neutral-500">
                 Delete this App. It is kept for {DELETION_GRACE_PERIOD} and can be restored, unless
                 you choose to delete it immediately.

@@ -560,7 +560,7 @@ export default function TeamDetail(props: { params: Promise<{ team: string; team
 
             <div className="flex justify-between items-center ring-1 ring-inset ring-red-500/40 bg-red-400/10 rounded-lg p-3">
               <div>
-                <div className="font-medium text-sm text-red-400">Delete team</div>
+                <div className="font-medium text-sm text-red-600 dark:text-red-400">Delete team</div>
                 <div className="text-neutral-500 text-xs">
                   Permanently delete this team and revoke all team-based access.
                 </div>

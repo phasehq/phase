@@ -86,7 +86,9 @@ export const AppDescriptionForm = ({
         <span
           className={clsx(
             'text-xs font-mono',
-            description.length > MAX_LENGTH - 500 ? 'text-amber-500' : 'text-neutral-400'
+            description.length > MAX_LENGTH - 500
+              ? 'text-amber-600 dark:text-amber-500'
+              : 'text-neutral-500 dark:text-neutral-400'
           )}
         >
           {description.length.toLocaleString()} / {MAX_LENGTH.toLocaleString()}

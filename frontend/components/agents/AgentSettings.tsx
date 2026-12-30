@@ -377,7 +377,9 @@ export function AgentSettings({
           {canDelete && (
             <div className="flex flex-col gap-3 rounded-lg bg-red-400/10 p-3 ring-1 ring-inset ring-red-500/40 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
-                <div className="text-sm font-medium text-red-400">Delete Agent</div>
+                <div className="text-sm font-medium text-red-600 dark:text-red-400">
+                  Delete Agent
+                </div>
                 <p className="text-xs text-neutral-500">
                   Permanently delete this Agent, its Workflows and its tokens. This cannot be
                   undone.

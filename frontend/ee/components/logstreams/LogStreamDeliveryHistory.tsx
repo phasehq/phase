@@ -132,7 +132,7 @@ const DeliveryRow = (props: {
                   <span
                     className={clsx(
                       'text-2xs uppercase tracking-wider',
-                      expiredResolution ? 'text-amber-500' : 'text-emerald-500'
+                      expiredResolution ? 'text-amber-600 dark:text-amber-500' : 'text-emerald-500'
                     )}
                   >
                     {expiredResolution ? 'Expired' : 'Resolved'}

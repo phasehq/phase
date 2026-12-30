@@ -47,7 +47,7 @@ export const EXPIRY_OPTIONS = [
 export const EVENT_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   USER_CREATED: {
     label: 'User Created',
-    color: 'text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
+    color: 'text-emerald-600 dark:text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
   },
   USER_UPDATED: { label: 'User Updated', color: 'text-blue-500 bg-blue-500/10 ring-blue-500/20' },
   USER_DEACTIVATED: {
@@ -56,11 +56,11 @@ export const EVENT_TYPE_LABELS: Record<string, { label: string; color: string }>
   },
   USER_REACTIVATED: {
     label: 'User Reactivated',
-    color: 'text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
+    color: 'text-emerald-600 dark:text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
   },
   GROUP_CREATED: {
     label: 'Group Created',
-    color: 'text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
+    color: 'text-emerald-600 dark:text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
   },
   GROUP_UPDATED: {
     label: 'Group Updated',
@@ -72,7 +72,7 @@ export const EVENT_TYPE_LABELS: Record<string, { label: string; color: string }>
   },
   MEMBER_ADDED: {
     label: 'Member Added',
-    color: 'text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
+    color: 'text-emerald-600 dark:text-emerald-500 bg-emerald-500/10 ring-emerald-500/20',
   },
   MEMBER_REMOVED: {
     label: 'Member Removed',

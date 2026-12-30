@@ -475,7 +475,7 @@ export default function WebAuth(props0: { params: Promise<{ requestCode: string 
                 href="https://docs.phase.dev/cli/commands#auth"
                 target="_blank"
                 rel="noreferrer"
-                className="text-sm text-emerald-500 hover:text-emerald-400 transition ease"
+                className="text-sm text-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition ease"
               >
                 Phase CLI authentication documentation
               </a>
