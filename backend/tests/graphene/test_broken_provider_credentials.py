@@ -4,6 +4,7 @@ One of a provider that Phase doesn't support, or whose values can't be read,
 is still listed and can be opened in the Console, so that someone can delete it.
 """
 
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -49,6 +50,9 @@ def _run(query, field, stored):
     with patch.object(root_field, "resolve", return_value=stored), patch(
         "backend.graphene.types.user_has_credential_permission", return_value=True
     ), patch(keys, return_value=SERVER_KEYS), patch(
+        "backend.graphene.types.organisation_credential_use_counts",
+        return_value=Counter(),
+    ), patch(
         "django.db.models.QuerySet.count", return_value=0
     ):
         result = schema.execute(query, context_value=SimpleNamespace(user=MagicMock()))
