@@ -1698,6 +1698,7 @@ class AuditEvent(models.Model):
     AGENT_CONNECTION = "agent_conn"
     AGENT_REQUEST = "agent_request"
     ORGANISATION = "org"
+    TAG = "tag"
     RESOURCE_TYPES = [
         (APP, "App"),
         (ENVIRONMENT, "Environment"),
@@ -1716,6 +1717,7 @@ class AuditEvent(models.Model):
         (AGENT_CONNECTION, "AgentConnection"),
         (AGENT_REQUEST, "AgentRequest"),
         (ORGANISATION, "Organisation"),
+        (TAG, "Tag"),
     ]
 
     class Meta:

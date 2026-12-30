@@ -312,7 +312,6 @@ from .graphene.mutations.environment import (
     CreateEnvironmentTokenMutation,
     CreatePersonalSecretMutation,
     CreateSecretFolderMutation,
-    CreateSecretTagMutation,
     CreateUserTokenMutation,
     DeleteEnvironmentMutation,
     DeleteEnvironmentNowMutation,
@@ -325,6 +324,12 @@ from .graphene.mutations.environment import (
     RestoreEnvironmentMutation,
     UpdateEnvironmentOrderMutation,
     UpdateMemberEnvScopeMutation,
+)
+from .graphene.mutations.tags import (
+    CreateSecretTagMutation,
+    DeleteSecretTagMutation,
+    MergeSecretTagsMutation,
+    UpdateSecretTagMutation,
 )
 from .graphene.mutations.webauth import (
     DenyWebAuthSessionMutation,
@@ -476,7 +481,6 @@ from api.models import (
     SecretEvent,
     SecretFolder,
     SecretReadEvent,
-    SecretTag,
     ServiceAccount,
     TeamAppEnvironment,
     TeamMembership,
@@ -490,8 +494,21 @@ import logging
 import heapq
 from django.db import DatabaseError
 from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models.functions import Lower
+from api.utils.tags import live_tags, with_usage
 
 logger = logging.getLogger(__name__)
+
+
+def _selects_field(info, *names):
+    """Whether the query asks for any of these fields directly on the resolved field."""
+    return any(
+        getattr(getattr(selection, "name", None), "value", None) in names
+        for node in info.field_nodes
+        if node.selection_set
+        for selection in node.selection_set.selections
+    )
+
 
 class Query(graphene.ObjectType):
     client_ip = graphene.String()
@@ -1377,7 +1394,11 @@ class Query(graphene.ObjectType):
         if not user_is_org_member(info.context.user.userId, org_id):
             raise GraphQLError("You don't have access to this organisation")
 
-        return SecretTag.objects.filter(organisation_id=org_id)
+        tags = live_tags(org_id).order_by(Lower("name"), "created_at")
+        # The usage counts aggregate over every tagged secret: only when asked for
+        if _selects_field(info, "secretCount", "appCount"):
+            tags = with_usage(tags)
+        return tags
 
     def resolve_environment_keys(
         root,
@@ -1550,7 +1571,7 @@ class Query(graphene.ObjectType):
                 ).values_list("id", flat=True).distinct()
             }
             org_scoped_types = [
-                "role", "member", "invite", "policy", "pat",
+                "role", "member", "invite", "policy", "pat", "tag",
             ]
             qs = qs.filter(
                 Q(resource_type__in=org_scoped_types)
@@ -1941,6 +1962,9 @@ class Mutation(graphene.ObjectType):
     delete_secret_folder = DeleteSecretFolderMutation.Field()
 
     create_secret_tag = CreateSecretTagMutation.Field()
+    update_secret_tag = UpdateSecretTagMutation.Field()
+    delete_secret_tag = DeleteSecretTagMutation.Field()
+    merge_secret_tags = MergeSecretTagsMutation.Field()
 
     read_secret = ReadSecretMutation.Field()
 

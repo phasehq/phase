@@ -65,6 +65,7 @@ RESOURCE_TYPE_NAMES = {
     "agent_conn": "agent_connection",
     "agent_request": "agent_request",
     "org": "organisation",
+    "tag": "tag",
 }
 
 RESOURCE_LABELS = {
@@ -85,6 +86,7 @@ RESOURCE_LABELS = {
     "agent_conn": "Agent Connection",
     "agent_request": "Agent request",
     "org": "organisation",
+    "tag": "tag",
 }
 
 
