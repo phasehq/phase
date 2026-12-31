@@ -7,6 +7,10 @@ import { KeyringContext } from '@/contexts/keyringContext'
 import { organisationContext } from '@/contexts/organisationContext'
 import { OrgApp, secretIdKey } from '@/utils/secretReferences'
 
+// The pass decrypts every key name in the org on the main thread: it hands the thread back
+// this often, so the page keeps painting and taking input meanwhile
+const SLICE_MS = 12
+
 /**
  * Fetches and decrypts all secret keys across all apps in the org.
  * Returns structured data for cross-app reference autocomplete and validation.
@@ -42,6 +46,13 @@ export function useOrgSecretKeys(): {
       const apps: OrgApp[] = []
       let read = false
 
+      let sliceStart = performance.now()
+      const breathe = async () => {
+        if (performance.now() - sliceStart < SLICE_MS) return
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        sliceStart = performance.now()
+      }
+
       try {
         const { data } = await client.query({
           query: GetOrgSecretKeys,
@@ -71,6 +82,8 @@ export function useOrgSecretKeys(): {
 
               const keys: string[] = []
               for (const secret of env.secrets ?? []) {
+                await breathe()
+                if (cancelled) return
                 try {
                   const decryptedKey = await decryptAsymmetric(
                     secret.key,
