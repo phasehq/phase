@@ -1,6 +1,6 @@
 import { EnvironmentType } from '@/apollo/graphql'
 import { FormEvent, useId, useRef, useState } from 'react'
-import { FaDice } from 'react-icons/fa'
+import { FaWandMagicSparkles } from 'react-icons/fa6'
 import { AgentSelect } from '@/components/agents/AgentSelect'
 import { Button, ButtonSize } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
@@ -91,7 +91,12 @@ const GeneratorForm = ({
         {replaces ? 'Replaces the current value. ' : ''}Nothing is saved until you deploy.
       </p>
       <div className="flex justify-end">
-        <Button type="submit" variant="primary" icon={FaDice} disabled={!fixed && !lengthValid}>
+        <Button
+          type="submit"
+          variant="primary"
+          icon={FaWandMagicSparkles}
+          disabled={!fixed && !lengthValid}
+        >
           Generate
         </Button>
       </div>
@@ -139,7 +144,7 @@ export const GenerateValueDialog = ({
       buttonContent={
         <>
           <span className={iconBoxClass(size)}>
-            <FaDice />
+            <FaWandMagicSparkles />
           </span>
           <span className={labelClass(labelFrom, size)}>Generate value</span>
         </>
