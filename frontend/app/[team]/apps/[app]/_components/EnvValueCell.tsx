@@ -19,6 +19,7 @@ import { Button } from '@/components/common/Button'
 import CopyButton from '@/components/common/CopyButton'
 import { MaskedTextarea } from '@/components/common/MaskedTextarea'
 import { CommentDialog } from '@/components/environments/secrets/CommentDialog'
+import { GenerateValueDialog } from '@/components/environments/secrets/GenerateValueDialog'
 import { HistoryDialog } from '@/components/environments/secrets/HistoryDialog'
 import { OverrideDialog } from '@/components/environments/secrets/OverrideDialog'
 import { ShareSecretDialog } from '@/components/environments/secrets/ShareSecretDialog'
@@ -396,6 +397,8 @@ const EnvValueCellBase = ({
   }
 
   const showTypeToggle = !stagedForDelete && userCanUpdate && !isSealedAndSaved
+  // Wherever a value can be typed
+  const canGenerate = !stagedForDelete && userCanUpdate
   const canReveal = !isBoolean && !isSealedAndSaved
   const canCopy = !isSealedAndSaved
   const hasHistory = Boolean(serverSecret) && !stagedForDelete
@@ -625,6 +628,16 @@ const EnvValueCellBase = ({
                 labelled
               />
             </div>
+          )}
+          {canGenerate && (
+            <GenerateValueDialog
+              secretName={rowKey}
+              env={env}
+              replaces={value !== ''}
+              onGenerate={handleValueChange}
+              labelFrom="always"
+              size="sm"
+            />
           )}
           {/* This value's own; the key's menu sets them across the values shown */}
           {!stagedForDelete && (
