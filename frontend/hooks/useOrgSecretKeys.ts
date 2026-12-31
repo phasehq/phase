@@ -1,6 +1,6 @@
 import { useApolloClient } from '@apollo/client'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { unwrapEnvSecretsForUser } from '@/utils/crypto'
+import { OrganisationKeyring, unwrapEnvSecretsForUser } from '@/utils/crypto'
 import { decryptAsymmetric } from '@/utils/crypto/general'
 import GetOrgSecretKeys from '@/graphql/queries/secrets/getOrgSecretKeys.gql'
 import { KeyringContext } from '@/contexts/keyringContext'
@@ -10,6 +10,10 @@ import { OrgApp, secretIdKey } from '@/utils/secretReferences'
 // The pass decrypts every key name in the org on the main thread: it hands the thread back
 // this often, so the page keeps painting and taking input meanwhile
 const SLICE_MS = 12
+
+// Decrypted once per query result. The editor mounts again for every app, and Apollo hands back
+// the same result object until the query is fetched again. Held by the keyring: gone when it locks
+const decryptedResults = new WeakMap<OrganisationKeyring, WeakMap<object, OrgApp[]>>()
 
 /**
  * Fetches and decrypts all secret keys across all apps in the org.
@@ -59,6 +63,16 @@ export function useOrgSecretKeys(): {
           variables: { organisationId: organisation.id },
           fetchPolicy: 'cache-first',
         })
+
+        const decrypted = decryptedResults.get(keyring)?.get(data)
+        if (decrypted) {
+          if (cancelled) return
+          cacheRef.current = decrypted
+          setOrgApps(decrypted)
+          setKnown(true)
+          setLoading(false)
+          return
+        }
 
         for (const app of data.apps ?? []) {
           const envNames: string[] = []
@@ -152,6 +166,8 @@ export function useOrgSecretKeys(): {
           apps.push({ id: app.id, name: app.name, envNames, envIds, envSecretKeys, envRootKeys, folderKeys, envFolderKeys, secretIdLookup: secretIdLookupMap })
         }
         read = true
+        if (!decryptedResults.has(keyring)) decryptedResults.set(keyring, new WeakMap())
+        decryptedResults.get(keyring)!.set(data, apps)
       } catch (error) {
         console.error('Failed to fetch org secret keys for reference autocomplete', error)
       }
