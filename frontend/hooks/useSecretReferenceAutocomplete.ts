@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { SecretReferenceContext } from '@/contexts/secretReferenceContext'
 import {
+  ActiveReferenceToken,
   ReferenceContext,
   ReferenceOrigin,
   ReferenceSuggestion,
@@ -9,27 +10,74 @@ import {
   buildInsertionText,
   getSuggestionUrl,
 } from '@/utils/secretReferences'
+import { normalizeKeyName, suggestKeyNames } from '@/utils/secretKeySuggestions'
 
-interface UseSecretReferenceAutocompleteOptions {
-  value: string
-  isRevealed: boolean
-  textareaRef: React.RefObject<HTMLTextAreaElement | null>
-  onChange: (newValue: string) => void
-  currentSecretKey?: string
-  /** The env and folder of the value: a local reference resolves there */
-  envId?: string
-  path?: string
+type AutocompleteField = HTMLTextAreaElement | HTMLInputElement
+
+/** What a field completes: where the text being completed is, what to offer, how to insert it */
+type SuggestionSource<Token> = {
+  /** The text being completed at the cursor, or null when there is nothing to complete */
+  tokenAt: (value: string, cursorPos: number) => Token | null
+  suggest: (
+    token: Token,
+    context: ReferenceContext,
+    origin: ReferenceOrigin
+  ) => ReferenceSuggestion[]
+  insert: (
+    suggestion: ReferenceSuggestion,
+    token: Token,
+    value: string
+  ) => { newValue: string; newCursorPos: number }
+  /** Where Ctrl+Enter opens a suggestion, if anywhere */
+  urlOf?: (
+    suggestion: ReferenceSuggestion,
+    token: Token,
+    context: ReferenceContext,
+    origin: ReferenceOrigin
+  ) => string | null
+  /** Typing alone opens the list: focus and cursor moves leave it closed */
+  onTypingOnly?: boolean
 }
 
-export function useSecretReferenceAutocomplete({
+const referenceSource: SuggestionSource<ActiveReferenceToken> = {
+  tokenAt: getActiveReferenceToken,
+  suggest: computeSuggestions,
+  insert: buildInsertionText,
+  urlOf: getSuggestionUrl,
+}
+
+// A key input holds one name: all of it is completed, and a pick replaces it
+const keyNameSource: SuggestionSource<string> = {
+  tokenAt: (value) => (value === '' ? null : value),
+  suggest: (typed, context, origin) => {
+    const index = context.keyNames?.() ?? []
+    if (index.length === 0) return []
+    return suggestKeyNames(index, typed, context.takenKeysAt?.(origin.path ?? '/'))
+  },
+  insert: (suggestion) => {
+    const newValue = normalizeKeyName(suggestion.insertText)
+    return { newValue, newCursorPos: newValue.length }
+  },
+  onTypingOnly: true,
+}
+
+interface UseSuggestionsOptions<Token> {
+  source: SuggestionSource<Token>
+  value: string
+  enabled: boolean
+  fieldRef: React.RefObject<AutocompleteField | null>
+  onChange: (newValue: string) => void
+  origin: ReferenceOrigin
+}
+
+function useSuggestions<Token>({
+  source,
   value,
-  isRevealed,
-  textareaRef,
+  enabled,
+  fieldRef,
   onChange,
-  currentSecretKey,
-  envId,
-  path,
-}: UseSecretReferenceAutocompleteOptions) {
+  origin,
+}: UseSuggestionsOptions<Token>) {
   const context = useContext(SecretReferenceContext)
   const [isOpen, setIsOpen] = useState(false)
   const [suggestions, setSuggestions] = useState<ReferenceSuggestion[]>([])
@@ -43,30 +91,29 @@ export function useSecretReferenceAutocomplete({
   const contextRef = useRef<ReferenceContext>(context)
   contextRef.current = context
 
-  const originRef = useRef<ReferenceOrigin>({})
-  originRef.current = { key: currentSecretKey, envId, path }
+  const originRef = useRef<ReferenceOrigin>(origin)
+  originRef.current = origin
 
   const updateSuggestions = useCallback(() => {
-    if (!isRevealed || !isFocusedRef.current) {
+    if (!enabled || !isFocusedRef.current) {
       setIsOpen(false)
       return
     }
 
-    const textarea = textareaRef.current
-    if (!textarea) {
+    const field = fieldRef.current
+    if (!field) {
       setIsOpen(false)
       return
     }
 
-    const cursorPos = textarea.selectionStart
-    const token = getActiveReferenceToken(value, cursorPos)
+    const token = source.tokenAt(value, field.selectionStart ?? value.length)
 
-    if (!token) {
+    if (token === null) {
       setIsOpen(false)
       return
     }
 
-    const newSuggestions = computeSuggestions(token, contextRef.current, originRef.current)
+    const newSuggestions = source.suggest(token, contextRef.current, originRef.current)
 
     if (newSuggestions.length === 0) {
       setIsOpen(false)
@@ -76,7 +123,11 @@ export function useSecretReferenceAutocomplete({
     setSuggestions(newSuggestions)
     setActiveIndex(0)
     setIsOpen(true)
-  }, [value, isRevealed, textareaRef])
+  }, [source, value, enabled, fieldRef])
+
+  // The rAF after a change runs once the new value has rendered
+  const updateSuggestionsRef = useRef(updateSuggestions)
+  updateSuggestionsRef.current = updateSuggestions
 
   // Re-compute suggestions when context data changes (e.g., orgApps loads asynchronously)
   useEffect(() => {
@@ -91,26 +142,21 @@ export function useSecretReferenceAutocomplete({
       const suggestion = suggestions[index]
       if (!suggestion) return
 
-      const textarea = textareaRef.current
-      if (!textarea) return
+      const field = fieldRef.current
+      if (!field) return
 
-      const cursorPos = textarea.selectionStart
-      const token = getActiveReferenceToken(value, cursorPos)
-      if (!token) return
+      const token = source.tokenAt(value, field.selectionStart ?? value.length)
+      if (token === null) return
 
-      const { newValue, newCursorPos } = buildInsertionText(suggestion, token, value)
+      const { newValue, newCursorPos } = source.insert(suggestion, token, value)
       onChange(newValue)
       pendingCursorPos.current = newCursorPos
 
-      // If the suggestion doesn't close the reference, keep dropdown open
-      // after a tick so the new value/cursor are reflected
-      if (!suggestion.closesReference) {
-        // Suggestions will be recalculated via the effect below
-      } else {
-        setIsOpen(false)
-      }
+      // A suggestion that doesn't close the reference keeps the dropdown open: the effect
+      // below recalculates once the new value and cursor are in place
+      if (suggestion.closesReference) setIsOpen(false)
     },
-    [suggestions, textareaRef, value, onChange]
+    [source, suggestions, fieldRef, value, onChange]
   )
 
   // Set cursor position after value updates
@@ -120,38 +166,37 @@ export function useSecretReferenceAutocomplete({
       pendingCursorPos.current = null
 
       requestAnimationFrame(() => {
-        const textarea = textareaRef.current
-        if (textarea) {
-          textarea.selectionStart = pos
-          textarea.selectionEnd = pos
-          textarea.focus()
+        const field = fieldRef.current
+        if (field) {
+          field.selectionStart = pos
+          field.selectionEnd = pos
+          field.focus()
         }
       })
     }
-  }, [value, textareaRef])
+  }, [value, fieldRef])
 
   const navigateToSuggestion = useCallback(
     (index: number) => {
       const suggestion = suggestions[index]
-      if (!suggestion) return
+      if (!suggestion || !source.urlOf) return
 
-      const textarea = textareaRef.current
-      if (!textarea) return
+      const field = fieldRef.current
+      if (!field) return
 
-      const cursorPos = textarea.selectionStart
-      const token = getActiveReferenceToken(value, cursorPos)
-      if (!token) return
+      const token = source.tokenAt(value, field.selectionStart ?? value.length)
+      if (token === null) return
 
-      const url = getSuggestionUrl(suggestion, token, contextRef.current, originRef.current)
+      const url = source.urlOf(suggestion, token, contextRef.current, originRef.current)
       if (url) {
         window.open(url, '_blank')
       }
     },
-    [suggestions, textareaRef, value]
+    [source, suggestions, fieldRef, value]
   )
 
   const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    (e: React.KeyboardEvent<AutocompleteField>) => {
       if (!isOpen) return
 
       switch (e.key) {
@@ -168,7 +213,7 @@ export function useSecretReferenceAutocomplete({
         case 'Enter':
         case 'Tab':
           e.preventDefault()
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && source.urlOf) {
             navigateToSuggestion(activeIndex)
           } else {
             acceptSuggestion(activeIndex)
@@ -180,21 +225,20 @@ export function useSecretReferenceAutocomplete({
           break
       }
     },
-    [isOpen, suggestions.length, activeIndex, acceptSuggestion, navigateToSuggestion]
+    [source, isOpen, suggestions.length, activeIndex, acceptSuggestion, navigateToSuggestion]
   )
 
   // Called when cursor position changes (click, arrow keys when dropdown is closed)
   const handleSelect = useCallback(() => {
-    updateSuggestions()
-  }, [updateSuggestions])
+    if (!source.onTypingOnly) updateSuggestions()
+  }, [source, updateSuggestions])
 
   // Called after value changes
   const handleChange = useCallback(() => {
-    // Use a microtask to let the DOM update first
     requestAnimationFrame(() => {
-      updateSuggestions()
+      updateSuggestionsRef.current()
     })
-  }, [updateSuggestions])
+  }, [])
 
   const handleBlur = useCallback(() => {
     isFocusedRef.current = false
@@ -203,11 +247,12 @@ export function useSecretReferenceAutocomplete({
 
   const handleFocus = useCallback(() => {
     isFocusedRef.current = true
-    // Re-evaluate suggestions when textarea regains focus
+    if (source.onTypingOnly) return
+    // Re-evaluate suggestions when the field regains focus
     requestAnimationFrame(() => {
-      updateSuggestions()
+      updateSuggestionsRef.current()
     })
-  }, [updateSuggestions])
+  }, [source])
 
   const close = useCallback(() => {
     setIsOpen(false)
@@ -226,4 +271,62 @@ export function useSecretReferenceAutocomplete({
     navigateToSuggestion,
     close,
   }
+}
+
+interface UseSecretReferenceAutocompleteOptions {
+  value: string
+  isRevealed: boolean
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  onChange: (newValue: string) => void
+  currentSecretKey?: string
+  /** The env and folder of the value: a local reference resolves there */
+  envId?: string
+  path?: string
+}
+
+/** `${…}` reference suggestions for a value field */
+export function useSecretReferenceAutocomplete({
+  value,
+  isRevealed,
+  textareaRef,
+  onChange,
+  currentSecretKey,
+  envId,
+  path,
+}: UseSecretReferenceAutocompleteOptions) {
+  return useSuggestions({
+    source: referenceSource,
+    value,
+    enabled: isRevealed,
+    fieldRef: textareaRef,
+    onChange,
+    origin: { key: currentSecretKey, envId, path },
+  })
+}
+
+interface UseSecretKeyAutocompleteOptions {
+  value: string
+  enabled: boolean
+  inputRef: React.RefObject<HTMLInputElement | null>
+  onChange: (newKey: string) => void
+  /** The folder the key is in: names already there are not offered */
+  path?: string
+}
+
+/** Key-name suggestions for a key input, from the names the org's other apps use */
+export function useSecretKeyAutocomplete({
+  value,
+  enabled,
+  inputRef,
+  onChange,
+  path,
+}: UseSecretKeyAutocompleteOptions) {
+  return useSuggestions({
+    source: keyNameSource,
+    value,
+    enabled,
+    fieldRef: inputRef,
+    onChange,
+    origin: { key: value, path },
+  })
 }
