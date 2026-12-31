@@ -137,6 +137,7 @@ import {
   referenceKeysOf,
   dirtyEnvIds,
   duplicateKeyRowIds,
+  DynamicKeySlot,
   findLinkedSecret,
   flattenAppSecrets,
   folderFullPath,
@@ -165,6 +166,7 @@ import { appFolderRoute } from '@/utils/appLinks'
 import { EnvContents } from '@/utils/environmentClone'
 import { buildSyncPathOptions } from '@/utils/syncing/paths'
 import { ReferenceContext, ReferenceValidationError } from '@/utils/secretReferences'
+import { KeyNameIndex, buildKeyNameIndex, normalizeKeyName } from '@/utils/secretKeySuggestions'
 import {
   AppDynamicSecret,
   appSecretsCacheKey,
@@ -711,6 +713,26 @@ export const AppSecrets = ({
     []
   )
 
+  // Other apps' key names for the key inputs, indexed once on first use
+  const keyNames = useMemo(() => {
+    let index: KeyNameIndex | undefined
+    return () => (index ??= buildKeyNameIndex(allOrgApps, app))
+  }, [allOrgApps, app])
+  const dynamicKeySlotsRef = useRef<DynamicKeySlot[]>([])
+  const takenKeysAt = useCallback((path: string) => {
+    const taken = new Set<string>()
+    for (const row of clientRowsRef.current) {
+      if ((row.path ?? '/') !== path || !row.key) continue
+      const held = row.envs.some(
+        ({ secret }) => secret && !(secret as SecretWithFlags).stagedForDelete
+      )
+      if (held) taken.add(normalizeKeyName(row.key))
+    }
+    for (const slot of dynamicKeySlotsRef.current)
+      if (slot.path === path) taken.add(normalizeKeyName(slot.key))
+    return taken
+  }, [])
+
   const secretKeysFingerprint = clientAppSecrets.map((s) => s.key).join('\0')
   const deletedKeysFingerprint = secretsToDelete.join('\0')
   const referenceContext: ReferenceContext = useMemo(() => {
@@ -757,6 +779,8 @@ export const AppSecrets = ({
         .filter(([, times]) => times > 1)
         .map(([name]) => name),
       keysOf: referenceKeysIn,
+      keyNames,
+      takenKeysAt,
       deletedKeys: clientAppSecrets
         .filter((row) =>
           row.envs.some((entry) => (entry.secret as SecretWithFlags | null)?.stagedForDelete)
@@ -766,7 +790,7 @@ export const AppSecrets = ({
     // Keyed on the key fingerprint: value keystrokes must not churn the context,
     // which re-renders every cell that reads it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [secretKeysFingerprint, deletedKeysFingerprint, checkedEnvironments, environments, appFolders, allOrgApps, orgAppsKnown, appName, app, referenceKeysIn])
+  }, [secretKeysFingerprint, deletedKeysFingerprint, checkedEnvironments, environments, appFolders, allOrgApps, orgAppsKnown, appName, app, referenceKeysIn, keyNames, takenKeysAt])
 
   // Cells only read the reference data while autocompleting, so they get one stable object
   // that reads the latest copy: a new context value would re-render every cell (thousands
@@ -1142,6 +1166,9 @@ export const AppSecrets = ({
       ),
     [appDynamicSecrets]
   )
+  useEffect(() => {
+    dynamicKeySlotsRef.current = dynamicKeySlots
+  }, [dynamicKeySlots])
   const duplicateRowIds = useMemo(
     () => duplicateKeyRowIds(clientAppSecrets, dynamicKeySlots),
     [clientAppSecrets, dynamicKeySlots]
