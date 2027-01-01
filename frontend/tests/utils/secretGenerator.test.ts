@@ -2,6 +2,7 @@ import WORDS from 'bip39/src/wordlists/english.json'
 
 import {
   DEFAULT_SECRET_FORMAT,
+  PASSWORD_SYMBOLS,
   MAX_SECRET_LENGTH,
   RandomBytes,
   SECRET_FORMAT_LABELS,
@@ -20,6 +21,7 @@ import {
 const ALPHABETS: Record<SecretFormatType, RegExp> = {
   hex: /^[0-9a-f]*$/,
   alphanumeric: /^[a-zA-Z0-9]*$/,
+  password: /^[a-zA-Z0-9!@#$%^&*()_+]*$/,
   base64: /^[A-Za-z0-9+/]*$/,
   base64url: /^[A-Za-z0-9_-]*$/,
   key128: /^[0-9a-f]*$/,
@@ -28,7 +30,7 @@ const ALPHABETS: Record<SecretFormatType, RegExp> = {
   uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
 }
 
-const SIZED: SecretFormatType[] = ['hex', 'alphanumeric', 'base64', 'base64url']
+const SIZED: SecretFormatType[] = ['hex', 'alphanumeric', 'password', 'base64', 'base64url']
 
 /** Hands out `bytes` in order, over and over, and counts the calls */
 const feed = (bytes: number[]) => {
@@ -66,6 +68,33 @@ describe('generateSecretValue', () => {
   it.each(SIZED)('%s: falls back to 32 characters for a length that is not one', (type) => {
     for (const length of [0, -5, NaN, Infinity])
       expect(generateSecretValue({ type, length })).toHaveLength(32)
+  })
+
+  describe('password', () => {
+    const SET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' + PASSWORD_SYMBOLS
+
+    it('draws from letters, digits and the symbols, none of which can end a quoted value', () => {
+      expect(SET).toHaveLength(74)
+      expect(PASSWORD_SYMBOLS).not.toMatch(/['"`\\\s{}]/)
+      const value = generateSecretValue({ type: 'password', length: 1024 })
+      for (const symbol of PASSWORD_SYMBOLS) expect(value).toContain(symbol)
+    })
+
+    it('throws away bytes that would favour some characters', () => {
+      // 222 to 255 are past the last whole run of 74
+      const random = feed([222, 255, 73, 240, 0])
+      expect(generateSecretValue({ type: 'password', length: 2 }, random)).toBe('+a')
+      expect(random.calls).toEqual([2, 2, 1])
+    })
+
+    it('gives every character the same share of all 256 bytes', () => {
+      const counts = new Map<string, number>()
+      const all = feed(Array.from({ length: 256 }, (_, byte) => byte))
+      for (const char of generateSecretValue({ type: 'password', length: 222 }, all))
+        counts.set(char, (counts.get(char) ?? 0) + 1)
+      expect(counts.size).toBe(74)
+      expect(new Set(counts.values())).toEqual(new Set([3]))
+    })
   })
 
   describe('passphrase', () => {

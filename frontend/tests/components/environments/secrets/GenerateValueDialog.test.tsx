@@ -28,6 +28,7 @@ jest.mock('@/hooks/useSecretReferenceAutocomplete', () => ({
 }))
 
 import { EnvValueCell, EnvValueCellProps } from '@/app/[team]/apps/[app]/_components/EnvValueCell'
+import { GenerateSecretDialog } from '@/components/environments/secrets/GenerateValueDialog'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -327,6 +328,7 @@ describe('Generate value, in a value cell', () => {
     expect(pills().map((pill) => pill.textContent)).toEqual([
       'Hex',
       'Alphanumeric',
+      'Password',
       'Base64',
       'Base64 URL-safe',
       '128-bit key',
@@ -334,6 +336,17 @@ describe('Generate value, in a value cell', () => {
       'Passphrase',
       'UUID',
     ])
+  })
+
+  it('marks the chosen format, and generates a password with symbols', async () => {
+    await render(saved(''), saved(''))
+    await openGenerator()
+    await pickFormat('Password')
+    expect(chosenFormat()).toBe('Password')
+    expect(pills().filter((pill) => pill.getAttribute('aria-checked') === 'true')).toHaveLength(1)
+    expect(pills().every((pill) => pill.tagName === 'BUTTON')).toBe(true)
+    await generate()
+    expect(written()![2]).toMatch(/^[a-zA-Z0-9!@#$%^&*()_+]{32}$/)
   })
 
   it('sets the length from the slider, which follows a typed length', async () => {
@@ -465,5 +478,51 @@ describe('Generate value, in a value cell', () => {
     expect(dialog()!.textContent).toContain('Replaces the current value.')
     expect(dialog()!.textContent).not.toContain('deploy')
     expect(dialog()!.querySelector('.ph-no-capture')!.textContent).toBe('TOKEN')
+  })
+})
+
+describe('Generate a secret, from the New Secret menu', () => {
+  let container: HTMLDivElement
+  let root: Root
+  const onUse = jest.fn()
+  const ref = React.createRef<{ openModal: () => void }>()
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+  const button = (text: string) =>
+    Array.from(dialog().querySelectorAll<HTMLButtonElement>('button')).find(
+      (item) => item.textContent === text
+    )!
+  const open = async (envCount: number) => {
+    await act(async () =>
+      root.render(<GenerateSecretDialog ref={ref} envCount={envCount} onUse={onUse} />)
+    )
+    await act(async () => ref.current!.openModal())
+  }
+
+  beforeEach(() => {
+    onUse.mockClear()
+    window.localStorage.clear()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+  })
+
+  it('hands over the value shown and its format, for the other environments to be made from', async () => {
+    await open(3)
+    expect(dialog().textContent).toContain('Each of the 3 environments shown gets its own value.')
+    const shown = dialog().querySelector('output')!.textContent
+    await act(async () => button('Add secret').click())
+    expect(onUse).toHaveBeenCalledTimes(1)
+    expect(onUse).toHaveBeenCalledWith(shown, { type: 'alphanumeric', length: 32 })
+  })
+
+  it('says nothing of other environments when one is shown', async () => {
+    await open(1)
+    expect(dialog().textContent).not.toContain('gets its own value')
+    expect(dialog().querySelector('output')!.classList.contains('ph-no-capture')).toBe(true)
   })
 })

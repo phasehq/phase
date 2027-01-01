@@ -4,6 +4,7 @@ import WORDS from 'bip39/src/wordlists/english.json'
 export const SECRET_FORMAT_TYPES = [
   'hex',
   'alphanumeric',
+  'password',
   'base64',
   'base64url',
   'key128',
@@ -58,6 +59,7 @@ export const secretLengthLimits = (type: SecretFormatType): SecretLengthLimits =
 export const SECRET_FORMAT_LABELS: Record<SecretFormatType, { label: string; hint: string }> = {
   hex: { label: 'Hex', hint: 'Lower-case hex characters' },
   alphanumeric: { label: 'Alphanumeric', hint: 'Letters and digits' },
+  password: { label: 'Password', hint: 'Letters, digits and symbols' },
   base64: { label: 'Base64', hint: 'Base64 characters, no padding' },
   base64url: { label: 'Base64 URL-safe', hint: 'URL-safe Base64 characters, no padding' },
   key128: { label: '128-bit key', hint: '16 random bytes as 32 hex characters' },
@@ -105,8 +107,8 @@ export const parseSecretFormat = (stored: unknown): SecretFormat => {
 
 const HEX = '0123456789abcdef'
 const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-// The largest multiple of 62 a byte can hold: bytes from here up would favour the first characters
-const ALPHANUMERIC_LIMIT = 256 - (256 % ALPHANUMERIC.length)
+// No quote, space, backslash or brace: nothing that ends a quoted value or reads as a ${reference}
+export const PASSWORD_SYMBOLS = '!@#$%^&*()_+'
 
 const hex = (length: number, random: RandomBytes) => {
   let out = ''
@@ -114,11 +116,14 @@ const hex = (length: number, random: RandomBytes) => {
   return out.slice(0, length)
 }
 
-const alphanumeric = (length: number, random: RandomBytes) => {
+/** `length` characters of `charset`, each as likely as the next */
+const fromCharset = (charset: string, length: number, random: RandomBytes) => {
+  // Bytes past the last whole run of the set would favour its first characters: they are dropped
+  const limit = 256 - (256 % charset.length)
   let out = ''
   while (out.length < length) {
     for (const byte of random(length - out.length)) {
-      if (byte < ALPHANUMERIC_LIMIT) out += ALPHANUMERIC[byte % ALPHANUMERIC.length]
+      if (byte < limit) out += charset[byte % charset.length]
     }
   }
   return out
@@ -164,7 +169,9 @@ export const generateSecretValue = (
     case 'key256':
       return hex(length, random)
     case 'alphanumeric':
-      return alphanumeric(length, random)
+      return fromCharset(ALPHANUMERIC, length, random)
+    case 'password':
+      return fromCharset(ALPHANUMERIC + PASSWORD_SYMBOLS, length, random)
     case 'base64':
       return base64(length, random, false)
     case 'base64url':

@@ -1,7 +1,15 @@
 import { EnvironmentType } from '@/apollo/graphql'
 import { Label, Radio, RadioGroup } from '@headlessui/react'
 import clsx from 'clsx'
-import { FormEvent, useId, useRef, useState } from 'react'
+import {
+  FormEvent,
+  Fragment,
+  forwardRef,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
 import { FaArrowsRotate, FaCheck, FaEye, FaEyeSlash, FaWandMagicSparkles } from 'react-icons/fa6'
 import { Button, ButtonSize } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
@@ -31,11 +39,14 @@ const FORMAT_OPTIONS = SECRET_FORMAT_TYPES.map((type) => ({
 
 /** The format pills and length. Mounted while the dialog is open, so it reads storage then */
 const GeneratorForm = ({
-  replaces,
-  onGenerate,
+  note,
+  useLabel = 'Use value',
+  onUse,
 }: {
-  replaces: boolean
-  onGenerate: (value: string) => void
+  /** Said after the format's hint, such as what the value replaces */
+  note?: string
+  useLabel?: string
+  onUse: (value: string, format: SecretFormat) => void
 }) => {
   const id = useId()
   const [initial] = useState(readLastSecretFormat)
@@ -80,27 +91,21 @@ const GeneratorForm = ({
     e.stopPropagation()
     if (!ready || preview.of !== previewOf) return
     writeLastSecretFormat(format)
-    onGenerate(preview.value)
+    onUse(preview.value, format)
   }
 
   return (
     <form className="space-y-4 pt-4" onSubmit={submit}>
-      {/* The pills of the sync forms (SyncPills), whose module would bring its queries into every cell */}
       <RadioGroup value={type} onChange={setType} className="space-y-1.5">
         <Label className="block text-xs text-neutral-500">Format</Label>
         <div className="flex flex-wrap gap-1.5">
           {FORMAT_OPTIONS.map((option) => (
-            <Radio
-              key={option.value}
-              value={option.value}
-              className={clsx(
-                'flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ring-1 ring-inset transition-colors focus:outline-none',
-                'text-zinc-700 ring-neutral-500/30 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-zinc-800',
-                'data-[checked]:bg-emerald-500/10 data-[checked]:font-medium data-[checked]:text-zinc-900 data-[checked]:ring-emerald-500/60 dark:data-[checked]:text-zinc-100',
-                'data-[focus]:outline data-[focus]:outline-2 data-[focus]:outline-offset-1 data-[focus]:outline-emerald-500'
+            <Radio key={option.value} value={option.value} as={Fragment}>
+              {({ checked }) => (
+                <Button type="button" variant={checked ? 'primary' : 'secondary'}>
+                  {option.label}
+                </Button>
               )}
-            >
-              {option.label}
             </Radio>
           ))}
         </div>
@@ -141,7 +146,7 @@ const GeneratorForm = ({
       </div>
       <p className="text-xs text-neutral-500">
         {fixed || lengthValid ? `${hint}.` : `Enter a number from ${limits.min} to ${limits.max}.`}
-        {replaces ? ' Replaces the current value.' : ''}
+        {note ? ` ${note}` : ''}
       </p>
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
@@ -179,7 +184,7 @@ const GeneratorForm = ({
           Regenerate
         </Button>
         <Button type="submit" variant="primary" icon={FaCheck} disabled={!ready}>
-          Use value
+          {useLabel}
         </Button>
       </div>
     </form>
@@ -235,8 +240,8 @@ export const GenerateValueDialog = ({
       buttonWrapperClass="min-w-0"
     >
       <GeneratorForm
-        replaces={replaces}
-        onGenerate={(value) => {
+        note={replaces ? 'Replaces the current value.' : undefined}
+        onUse={(value) => {
           onGenerate(value)
           dialogRef.current?.closeModal()
         }}
@@ -244,3 +249,28 @@ export const GenerateValueDialog = ({
     </GenericDialog>
   )
 }
+
+/**
+ * Opened from the "New Secret" menu: a new secret whose value is generated. `onUse` is handed the
+ * value shown and its format, from which every other environment's own value is made
+ */
+export const GenerateSecretDialog = forwardRef<
+  { openModal: () => void },
+  { envCount: number; onUse: (value: string, format: SecretFormat) => void }
+>(function GenerateSecretDialog({ envCount, onUse }, ref) {
+  const dialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  useImperativeHandle(ref, () => ({ openModal: () => dialogRef.current?.openModal() }))
+
+  return (
+    <GenericDialog ref={dialogRef} title="Generate a new secret" size="sm">
+      <GeneratorForm
+        note={envCount > 1 ? `Each of the ${envCount} environments shown gets its own value.` : ''}
+        useLabel="Add secret"
+        onUse={(value, format) => {
+          onUse(value, format)
+          dialogRef.current?.closeModal()
+        }}
+      />
+    </GenericDialog>
+  )
+})
