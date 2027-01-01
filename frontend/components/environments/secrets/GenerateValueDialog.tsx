@@ -166,7 +166,8 @@ const GeneratorForm = ({
         <output
           aria-labelledby={`${id}-preview`}
           className={clsx(
-            'ph-no-capture block max-h-28 min-h-9 overflow-y-auto break-all rounded-md bg-zinc-200/70 px-2.5 py-2 font-mono text-xs text-zinc-900 ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800/60 dark:text-zinc-100',
+            // Three lines tall whatever it holds, so the dialog keeps its size as the value grows
+            'ph-no-capture block h-20 overflow-y-auto break-all leading-5 rounded-md bg-zinc-200/70 px-2.5 py-2 font-mono text-xs text-zinc-900 ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800/60 dark:text-zinc-100',
             !previewShown && 'text-security-disc select-none'
           )}
         >
