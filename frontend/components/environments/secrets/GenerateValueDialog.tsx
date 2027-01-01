@@ -1,32 +1,35 @@
 import { EnvironmentType } from '@/apollo/graphql'
+import { Label, Radio, RadioGroup } from '@headlessui/react'
+import clsx from 'clsx'
 import { FormEvent, useId, useRef, useState } from 'react'
-import { FaWandMagicSparkles } from 'react-icons/fa6'
-import { AgentSelect } from '@/components/agents/AgentSelect'
+import { FaArrowsRotate, FaCheck, FaEye, FaEyeSlash, FaWandMagicSparkles } from 'react-icons/fa6'
 import { Button, ButtonSize } from '@/components/common/Button'
 import GenericDialog from '@/components/common/GenericDialog'
 import { Input } from '@/components/common/Input'
 import {
-  MAX_SECRET_LENGTH,
+  PASSPHRASE_BITS_PER_WORD,
   SECRET_FORMAT_LABELS,
   SECRET_FORMAT_TYPES,
   SecretFormat,
   generateSecretValue,
   hasFixedLength,
-  isSecretFormatType,
-  normalizeSecretLength,
   readLastSecretFormat,
   secretFormatLength,
+  secretLengthLimits,
   writeLastSecretFormat,
 } from '@/utils/secretGenerator'
 import { EnvLabel } from './EnvLabel'
 import { LabelFrom, iconBoxClass, labelClass } from './menuLabels'
+
+// The slider's reach in characters; the box beside it takes any length up to the limit
+const SLIDER_CHARACTERS = { min: 8, max: 128 }
 
 const FORMAT_OPTIONS = SECRET_FORMAT_TYPES.map((type) => ({
   value: type,
   label: SECRET_FORMAT_LABELS[type].label,
 }))
 
-/** The format picker and length. Mounted while the dialog is open, so it reads storage then */
+/** The format pills and length. Mounted while the dialog is open, so it reads storage then */
 const GeneratorForm = ({
   replaces,
   onGenerate,
@@ -37,67 +40,146 @@ const GeneratorForm = ({
   const id = useId()
   const [initial] = useState(readLastSecretFormat)
   const [type, setType] = useState(initial.type)
-  const [length, setLength] = useState(String(initial.length))
+  // A length in characters and one in words, each kept while the other's format is picked
+  const [lengths, setLengths] = useState(() => {
+    const words = secretLengthLimits('passphrase')
+    const characters = secretLengthLimits('hex')
+    const at = secretLengthLimits(initial.type).unit
+    return {
+      words: String(at === 'words' ? initial.length : words.fallback),
+      characters: String(at === 'characters' ? initial.length : characters.fallback),
+    }
+  })
 
   const fixed = hasFixedLength(type)
+  const limits = secretLengthLimits(type)
+  const length = lengths[limits.unit]
+  const setLength = (next: string) => setLengths((current) => ({ ...current, [limits.unit]: next }))
   const typed = Number(length)
-  const lengthValid = Number.isInteger(typed) && typed >= 1 && typed <= MAX_SECRET_LENGTH
-  const format: SecretFormat = { type, length: lengthValid ? typed : normalizeSecretLength(NaN) }
+  const lengthValid = Number.isInteger(typed) && typed >= limits.min && typed <= limits.max
+  const format: SecretFormat = { type, length: lengthValid ? typed : limits.fallback }
+  // A format with a fixed length shows the length it always has
+  const shownLength = fixed ? String(secretFormatLength(format)) : length
+  const slider = limits.unit === 'words' ? limits : SLIDER_CHARACTERS
+  const lengthLabel = limits.unit === 'words' ? 'Words' : 'Length'
+  const hint =
+    type === 'passphrase' && lengthValid
+      ? `${typed} random words, about ${typed * PASSPHRASE_BITS_PER_WORD} bits`
+      : SECRET_FORMAT_LABELS[type].hint
+
+  // The value on offer: made again whenever the format or length changes, and on Regenerate
+  const ready = fixed || lengthValid
+  const previewOf = ready ? `${type}:${format.length}` : ''
+  const make = () => ({ of: previewOf, value: ready ? generateSecretValue(format) : '' })
+  const [preview, setPreview] = useState(make)
+  if (preview.of !== previewOf) setPreview(make())
+  const [previewShown, setPreviewShown] = useState(true)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!fixed && !lengthValid) return
+    if (!ready || preview.of !== previewOf) return
     writeLastSecretFormat(format)
-    onGenerate(generateSecretValue(format))
+    onGenerate(preview.value)
   }
 
   return (
     <form className="space-y-4 pt-4" onSubmit={submit}>
-      <div className="grid grid-cols-3 items-start gap-3">
-        <div className="col-span-2 space-y-2">
-          <label htmlFor={`${id}-format`} className="block text-xs text-neutral-500">
-            Format
-          </label>
-          <AgentSelect
-            id={`${id}-format`}
-            value={type}
-            onChange={(next) => isSecretFormatType(next) && setType(next)}
-            options={FORMAT_OPTIONS}
-          />
+      {/* The pills of the sync forms (SyncPills), whose module would bring its queries into every cell */}
+      <RadioGroup value={type} onChange={setType} className="space-y-1.5">
+        <Label className="block text-xs text-neutral-500">Format</Label>
+        <div className="flex flex-wrap gap-1.5">
+          {FORMAT_OPTIONS.map((option) => (
+            <Radio
+              key={option.value}
+              value={option.value}
+              className={clsx(
+                'flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ring-1 ring-inset transition-colors focus:outline-none',
+                'text-zinc-700 ring-neutral-500/30 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-zinc-800',
+                'data-[checked]:bg-emerald-500/10 data-[checked]:font-medium data-[checked]:text-zinc-900 data-[checked]:ring-emerald-500/60 dark:data-[checked]:text-zinc-100',
+                'data-[focus]:outline data-[focus]:outline-2 data-[focus]:outline-offset-1 data-[focus]:outline-emerald-500'
+              )}
+            >
+              {option.label}
+            </Radio>
+          ))}
         </div>
-        <Input
-          id={`${id}-length`}
-          label="Length"
-          labelClassName="!mb-0"
-          // As tall as the format picker beside it
-          className="py-[7px]"
-          type="number"
-          inputMode="numeric"
-          min={1}
-          max={MAX_SECRET_LENGTH}
-          step={1}
-          // A key format shows the length it always has
-          value={fixed ? String(secretFormatLength(format)) : length}
-          setValue={setLength}
-          disabled={fixed}
-          aria-invalid={!fixed && !lengthValid}
-        />
+      </RadioGroup>
+      <div className="space-y-1.5">
+        <label htmlFor={`${id}-length`} className="block text-xs text-neutral-500">
+          {lengthLabel}
+        </label>
+        <div className={clsx('flex items-center gap-3', fixed && 'opacity-60')}>
+          <input
+            type="range"
+            aria-label={lengthLabel}
+            className="custom h-1.5 min-w-0 flex-1 cursor-pointer !p-0 accent-emerald-500 disabled:cursor-not-allowed"
+            min={slider.min}
+            max={slider.max}
+            step={1}
+            // A longer length, typed in the box, leaves it at its end
+            value={Math.min(Math.max(Number(shownLength) || slider.min, slider.min), slider.max)}
+            onChange={(e) => setLength(e.target.value)}
+            disabled={fixed}
+          />
+          <div className="w-20 shrink-0">
+            <Input
+              id={`${id}-length`}
+              className="text-center"
+              type="number"
+              inputMode="numeric"
+              min={limits.min}
+              max={limits.max}
+              step={1}
+              value={shownLength}
+              setValue={setLength}
+              disabled={fixed}
+              aria-invalid={!fixed && !lengthValid}
+            />
+          </div>
+        </div>
       </div>
       <p className="text-xs text-neutral-500">
-        {fixed || lengthValid
-          ? `${SECRET_FORMAT_LABELS[type].hint}.`
-          : `Enter a length from 1 to ${MAX_SECRET_LENGTH}.`}{' '}
-        {replaces ? 'Replaces the current value. ' : ''}Nothing is saved until you deploy.
+        {fixed || lengthValid ? `${hint}.` : `Enter a number from ${limits.min} to ${limits.max}.`}
+        {replaces ? ' Replaces the current value.' : ''}
       </p>
-      <div className="flex justify-end">
-        <Button
-          type="submit"
-          variant="primary"
-          icon={FaWandMagicSparkles}
-          disabled={!fixed && !lengthValid}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span id={`${id}-preview`} className="block text-xs text-neutral-500">
+            Preview
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            icon={previewShown ? FaEyeSlash : FaEye}
+            onClick={() => setPreviewShown((shown) => !shown)}
+          >
+            {previewShown ? 'Mask' : 'Reveal'}
+          </Button>
+        </div>
+        {/* Not yet a saved secret, but it may become one: kept out of session replays */}
+        <output
+          aria-labelledby={`${id}-preview`}
+          className={clsx(
+            'ph-no-capture block max-h-28 min-h-9 overflow-y-auto break-all rounded-md bg-zinc-200/70 px-2.5 py-2 font-mono text-xs text-zinc-900 ring-1 ring-inset ring-neutral-500/20 dark:bg-zinc-800/60 dark:text-zinc-100',
+            !previewShown && 'text-security-disc select-none'
+          )}
         >
-          Generate
+          {preview.value}
+        </output>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          icon={FaArrowsRotate}
+          onClick={() => setPreview(make())}
+          disabled={!ready}
+        >
+          Regenerate
+        </Button>
+        <Button type="submit" variant="primary" icon={FaCheck} disabled={!ready}>
+          Use value
         </Button>
       </div>
     </form>
@@ -106,7 +188,7 @@ const GeneratorForm = ({
 
 /**
  * A menu item that fills one environment's value with a random one, in a chosen format. The value
- * is made in the browser and handed to `onGenerate` like a typed one
+ * is made in the browser and shown first, then handed to `onGenerate` like a typed one
  */
 export const GenerateValueDialog = ({
   secretName,

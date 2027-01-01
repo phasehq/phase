@@ -103,12 +103,19 @@ describe('Generate value, in a value cell', () => {
     await act(async () => action()!.click())
   }
   const lengthField = () => dialog()!.querySelector<HTMLInputElement>('input[type="number"]')!
-  const formatButton = () =>
-    dialog()!.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+  const pills = () => Array.from(dialog()!.querySelectorAll<HTMLElement>('[role="radio"]'))
+  const chosenFormat = () =>
+    pills().find((pill) => pill.getAttribute('aria-checked') === 'true')?.textContent
+  const slider = () => dialog()!.querySelector<HTMLInputElement>('input[type="range"]')!
   const generateButton = () =>
     Array.from(dialog()!.querySelectorAll<HTMLButtonElement>('button')).find(
-      (button) => button.textContent === 'Generate'
+      (button) => button.textContent === 'Use value'
     )!
+  const dialogButton = (text: string) =>
+    Array.from(dialog()!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent === text
+    )!
+  const preview = () => dialog()!.querySelector('output')!
   const setLength = (text: string) =>
     act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
@@ -117,13 +124,20 @@ describe('Generate value, in a value cell', () => {
       )
       lengthField().dispatchEvent(new Event('input', { bubbles: true }))
     })
-  const pickFormat = async (label: string) => {
-    await act(async () => formatButton().click())
-    const option = Array.from(dialog()!.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (item) => item.textContent === label
-    )!
-    await act(async () => option.click())
-  }
+  const pickFormat = (label: string) =>
+    act(async () =>
+      pills()
+        .find((pill) => pill.textContent === label)!
+        .click()
+    )
+  const slide = (to: number) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        slider(),
+        String(to)
+      )
+      slider().dispatchEvent(new Event('input', { bubbles: true }))
+    })
   const generate = () => act(async () => generateButton().click())
   const written = () => updateValue.mock.calls.at(-1)
 
@@ -215,7 +229,7 @@ describe('Generate value, in a value cell', () => {
   it("writes the generated value to this env's cell, as typing does", async () => {
     await render(saved('s3cret'), saved('s3cret'))
     await openGenerator()
-    expect(formatButton().textContent).toBe('Alphanumeric')
+    expect(chosenFormat()).toBe('Alphanumeric')
     expect(lengthField().value).toBe('32')
     await generate()
 
@@ -244,13 +258,147 @@ describe('Generate value, in a value cell', () => {
     expect(written()![2]).toMatch(/^[0-9a-f]{48}$/)
   })
 
+  describe('the preview', () => {
+    it('shows the value before it is used, and that value is what is written', async () => {
+      await render(saved('s3cret'), saved('s3cret'))
+      await openGenerator()
+      const shown = preview().textContent!
+      expect(shown).toMatch(/^[a-zA-Z0-9]{32}$/)
+      expect(updateValue).not.toHaveBeenCalled()
+      await generate()
+      expect(written()![2]).toBe(shown)
+    })
+
+    it('is made again as the format or length changes, and on Regenerate', async () => {
+      await render(saved(''), saved(''))
+      await openGenerator()
+      const first = preview().textContent!
+      await pickFormat('Hex')
+      expect(preview().textContent).toMatch(/^[0-9a-f]{32}$/)
+      await slide(20)
+      expect(preview().textContent).toMatch(/^[0-9a-f]{20}$/)
+      const before = preview().textContent
+      await act(async () => dialogButton('Regenerate').click())
+      expect(preview().textContent).toMatch(/^[0-9a-f]{20}$/)
+      expect(preview().textContent).not.toBe(before)
+      expect(preview().textContent).not.toBe(first)
+      const last = preview().textContent
+      await generate()
+      expect(written()![2]).toBe(last)
+    })
+
+    it('is empty, with nothing to use, while the length is not one', async () => {
+      await render(saved(''), saved(''))
+      await openGenerator()
+      await setLength('0')
+      expect(preview().textContent).toBe('')
+      expect(dialogButton('Regenerate').disabled).toBe(true)
+      expect(generateButton().disabled).toBe(true)
+    })
+
+    it('is kept out of session replays, and can be masked', async () => {
+      await render(saved(''), saved(''))
+      await openGenerator()
+      expect(preview().classList.contains('ph-no-capture')).toBe(true)
+      expect(preview().classList.contains('text-security-disc')).toBe(false)
+      await act(async () => dialogButton('Mask').click())
+      expect(preview().classList.contains('text-security-disc')).toBe(true)
+      await act(async () => dialogButton('Reveal').click())
+      expect(preview().classList.contains('text-security-disc')).toBe(false)
+    })
+
+    it('is not there for a role that cannot edit the value', async () => {
+      await render(saved('s3cret'), saved('s3cret'), { canUpdateSecrets: false })
+      await openMenu()
+      expect(action()).toBeUndefined()
+      expect(document.querySelector('output')).toBeNull()
+    })
+
+    it('never shows the saved value', async () => {
+      await render(saved('s3cret-saved'), saved('s3cret-saved'))
+      await openGenerator()
+      expect(dialog()!.textContent).not.toContain('s3cret-saved')
+    })
+  })
+
+  it('offers every format as a pill', async () => {
+    await render(saved(''), saved(''))
+    await openGenerator()
+    expect(pills().map((pill) => pill.textContent)).toEqual([
+      'Hex',
+      'Alphanumeric',
+      'Base64',
+      'Base64 URL-safe',
+      '128-bit key',
+      '256-bit key',
+      'Passphrase',
+      'UUID',
+    ])
+  })
+
+  it('sets the length from the slider, which follows a typed length', async () => {
+    await render(saved(''), saved(''))
+    await openGenerator()
+    expect(slider().value).toBe('32')
+    await slide(64)
+    expect(lengthField().value).toBe('64')
+    await generate()
+    expect(written()![2]).toMatch(/^[a-zA-Z0-9]{64}$/)
+
+    // Past its end, the slider stays there and the typed length is what counts
+    await openGenerator()
+    await setLength('500')
+    expect(slider().value).toBe('128')
+    await generate()
+    expect(written()![2]).toHaveLength(500)
+  })
+
+  it('counts a passphrase in words, and keeps the length in characters for the other formats', async () => {
+    await render(saved(''), saved(''))
+    await openGenerator()
+    await setLength('40')
+    await pickFormat('Passphrase')
+    expect(dialog()!.textContent).toContain('Words')
+    expect(lengthField().value).toBe('6')
+    expect([slider().min, slider().max]).toEqual(['3', '24'])
+    expect(dialog()!.textContent).toContain('6 random words, about 66 bits.')
+    await slide(8)
+    await generate()
+    expect(written()![2]).toMatch(/^[a-z]+(-[a-z]+){7}$/)
+
+    // Remembered in words; the length in characters was kept aside
+    await openGenerator()
+    expect(chosenFormat()).toBe('Passphrase')
+    expect(lengthField().value).toBe('8')
+    await setLength('25')
+    expect(generateButton().disabled).toBe(true)
+    // A count of words is never taken as a length in characters
+    await pickFormat('Hex')
+    expect(lengthField().value).not.toBe('25')
+    expect(generateButton().disabled).toBe(false)
+  })
+
+  it('generates a UUID, which has no length to set', async () => {
+    await render(saved(''), saved(''))
+    await openGenerator()
+    await pickFormat('UUID')
+    expect(lengthField().disabled).toBe(true)
+    expect(lengthField().value).toBe('36')
+    await generate()
+    expect(written()![2]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    )
+  })
+
   it('fixes the length of the key formats', async () => {
     await render(saved(''), saved(''))
     await openGenerator()
     await setLength('20')
     await pickFormat('256-bit key')
     expect(lengthField().disabled).toBe(true)
+    expect(slider().disabled).toBe(true)
     expect(lengthField().value).toBe('64')
+    expect(slider().value).toBe('64')
     await generate()
     expect(written()![2]).toMatch(/^[0-9a-f]{64}$/)
 
@@ -286,13 +434,13 @@ describe('Generate value, in a value cell', () => {
   it('opens on the format and length last generated with', async () => {
     await render(saved(''), saved(''))
     await openGenerator()
-    await pickFormat('Base64 URL')
+    await pickFormat('Base64 URL-safe')
     await setLength('24')
     await generate()
     expect(written()![2]).toMatch(/^[A-Za-z0-9_-]{24}$/)
 
     await openGenerator()
-    expect(formatButton().textContent).toBe('Base64 URL')
+    expect(chosenFormat()).toBe('Base64 URL-safe')
     expect(lengthField().value).toBe('24')
   })
 
@@ -315,6 +463,7 @@ describe('Generate value, in a value cell', () => {
     await render(saved('s3cret'), saved('s3cret'))
     await openGenerator()
     expect(dialog()!.textContent).toContain('Replaces the current value.')
+    expect(dialog()!.textContent).not.toContain('deploy')
     expect(dialog()!.querySelector('.ph-no-capture')!.textContent).toBe('TOKEN')
   })
 })

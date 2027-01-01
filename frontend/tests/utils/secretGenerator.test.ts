@@ -1,3 +1,5 @@
+import WORDS from 'bip39/src/wordlists/english.json'
+
 import {
   DEFAULT_SECRET_FORMAT,
   MAX_SECRET_LENGTH,
@@ -11,6 +13,7 @@ import {
   parseSecretFormat,
   readLastSecretFormat,
   secretFormatLength,
+  secretLengthLimits,
   writeLastSecretFormat,
 } from '@/utils/secretGenerator'
 
@@ -21,6 +24,8 @@ const ALPHABETS: Record<SecretFormatType, RegExp> = {
   base64url: /^[A-Za-z0-9_-]*$/,
   key128: /^[0-9a-f]*$/,
   key256: /^[0-9a-f]*$/,
+  passphrase: /^[a-z]+(-[a-z]+)*$/,
+  uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
 }
 
 const SIZED: SecretFormatType[] = ['hex', 'alphanumeric', 'base64', 'base64url']
@@ -61,6 +66,54 @@ describe('generateSecretValue', () => {
   it.each(SIZED)('%s: falls back to 32 characters for a length that is not one', (type) => {
     for (const length of [0, -5, NaN, Infinity])
       expect(generateSecretValue({ type, length })).toHaveLength(32)
+  })
+
+  describe('passphrase', () => {
+    it('has as many words as asked for, all from the BIP39 English list', () => {
+      for (const length of [3, 6, 12, 24]) {
+        const words = generateSecretValue({ type: 'passphrase', length }).split('-')
+        expect(words).toHaveLength(length)
+        for (const word of words) expect(WORDS).toContain(word)
+      }
+    })
+
+    it('falls back to 6 words for a length that is not one', () => {
+      for (const length of [0, -2, NaN])
+        expect(generateSecretValue({ type: 'passphrase', length }).split('-')).toHaveLength(6)
+    })
+
+    it('reads each word from two bytes, every word as likely as the next', () => {
+      expect(WORDS).toHaveLength(2048)
+      expect(65536 % WORDS.length).toBe(0)
+      // 0x0000 is the first word, 0x07ff the last, 0x0800 the first again
+      const random = feed([0x00, 0x00, 0x07, 0xff, 0x08, 0x00])
+      expect(generateSecretValue({ type: 'passphrase', length: 3 }, random)).toBe(
+        [WORDS[0], WORDS[2047], WORDS[0]].join('-')
+      )
+      expect(random.calls).toEqual([6])
+    })
+
+    it('is not a checksummed recovery phrase cut short: words can repeat', () => {
+      expect(generateSecretValue({ type: 'passphrase', length: 4 }, feed([0, 5]))).toBe(
+        Array(4).fill(WORDS[5]).join('-')
+      )
+    })
+  })
+
+  describe('uuid', () => {
+    it('is a version 4 UUID, whatever the length', () => {
+      for (const length of [0, 1, 36, 500])
+        expect(generateSecretValue({ type: 'uuid', length })).toMatch(ALPHABETS.uuid)
+    })
+
+    it('sets the version and variant bits over the random bytes', () => {
+      expect(generateSecretValue({ type: 'uuid', length: 0 }, feed([0xff]))).toBe(
+        'ffffffff-ffff-4fff-bfff-ffffffffffff'
+      )
+      expect(generateSecretValue({ type: 'uuid', length: 0 }, feed([0x00]))).toBe(
+        '00000000-0000-4000-8000-000000000000'
+      )
+    })
   })
 
   it('takes a length with a fraction as its whole part', () => {
@@ -154,6 +207,13 @@ describe('a format', () => {
     expect(hasFixedLength('key128')).toBe(true)
     expect(hasFixedLength('key256')).toBe(true)
     expect(hasFixedLength('hex')).toBe(false)
+    expect(hasFixedLength('uuid')).toBe(true)
+    expect(secretFormatLength({ type: 'uuid', length: 5 })).toBe(36)
+    expect(hasFixedLength('passphrase')).toBe(false)
+    expect(secretFormatLength({ type: 'passphrase', length: 8 })).toBe(8)
+    expect(secretFormatLength({ type: 'passphrase', length: 0 })).toBe(6)
+    expect(secretLengthLimits('passphrase')).toMatchObject({ min: 3, max: 24, unit: 'words' })
+    expect(secretLengthLimits('hex')).toMatchObject({ min: 1, max: 1024, unit: 'characters' })
     expect(normalizeSecretLength(-3)).toBe(32)
   })
 
@@ -164,6 +224,14 @@ describe('a format', () => {
       length: MAX_SECRET_LENGTH,
     })
     expect(parseSecretFormat({ type: 'hex', length: '48' })).toEqual({ type: 'hex', length: 32 })
+    expect(parseSecretFormat({ type: 'passphrase', length: 500 })).toEqual({
+      type: 'passphrase',
+      length: 24,
+    })
+    expect(parseSecretFormat({ type: 'passphrase', length: 1 })).toEqual({
+      type: 'passphrase',
+      length: 3,
+    })
     expect(parseSecretFormat({ type: 'rot13', length: 8 })).toEqual(DEFAULT_SECRET_FORMAT)
     expect(parseSecretFormat(null)).toEqual(DEFAULT_SECRET_FORMAT)
     expect(parseSecretFormat('hex')).toEqual(DEFAULT_SECRET_FORMAT)
