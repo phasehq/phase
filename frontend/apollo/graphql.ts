@@ -5741,7 +5741,6 @@ export type UserTokenType = {
   id: Scalars['String']['output'];
   identityKey: Scalars['String']['output'];
   name: Scalars['String']['output'];
-  token: Scalars['String']['output'];
   updatedAt: Scalars['DateTime']['output'];
   wrappedKeyShare: Scalars['String']['output'];
 };

@@ -838,7 +838,6 @@ type UserTokenType {
   id: String!
   name: String!
   identityKey: String!
-  token: String!
   wrappedKeyShare: String!
   device: DeviceType
   createdAt: DateTime
