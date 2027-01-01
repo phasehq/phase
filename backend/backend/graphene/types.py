@@ -1773,7 +1773,7 @@ class ProviderCredentialsType(DjangoObjectType):
             # Still listed, so that it can be found and deleted.
             return {
                 "id": self.provider,
-                "name": f"{self.provider} (not supported)",
+                "name": f'Unknown provider "{self.provider}"',
                 "expected_credentials": [],
                 "optional_credentials": [],
                 "non_sensitive_credentials": [],

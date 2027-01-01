@@ -115,7 +115,7 @@ def test_an_unknown_provider_is_listed_and_opens():
 
     listed = _run(LIST, "savedCredentials", [unknown, _row("good")])
     assert [(row["name"], row["provider"]["name"]) for row in listed] == [
-        ("unknown", "AWS (not supported)"),
+        ("unknown", 'Unknown provider "AWS"'),
         ("good", "AWS"),
     ]
 
@@ -123,7 +123,7 @@ def test_an_unknown_provider_is_listed_and_opens():
     assert opened["credentials"] is None and opened["sealedCredentials"] is None
     assert opened["provider"] == {
         "id": "AWS",
-        "name": "AWS (not supported)",
+        "name": 'Unknown provider "AWS"',
         "expectedCredentials": [],
         "optionalCredentials": [],
         "nonSensitiveCredentials": [],
