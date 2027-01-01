@@ -30,7 +30,11 @@ export const OrganisationProvider: React.FC<OrganisationProviderProps> = ({ chil
     pollInterval: 10000,
   })
 
-  const [updateWrappedSecrets] = useMutation(UpdateWrappedSecrets)
+  // An organisation can refuse this, by its SSO or network rules. It is sent again on the next page.
+  const [updateWrappedSecrets] = useMutation(UpdateWrappedSecrets, {
+    context: { background: true },
+    onError: () => {},
+  })
 
   const { data: session } = useSession()
 
