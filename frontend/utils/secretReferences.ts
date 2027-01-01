@@ -1,4 +1,5 @@
 import { appSecretsUrl } from '@/utils/appLinks'
+import type { KeyNameIndex } from '@/utils/secretKeySuggestions'
 
 // Secret reference parsing, autocomplete suggestions, and validation utilities.
 // Matches backend patterns in backend/api/utils/secrets.py
@@ -101,6 +102,10 @@ export type ReferenceContext = {
   keysOf?: (envId: string) => KeyAt[] | undefined
   /** Looks a key up where a reference points; undefined for an env the caller holds no copy of */
   keyStateAt?: (envId: string | undefined, path: string, key: string) => KeyState | undefined
+  /** Key names the org's other apps use, for the key inputs' suggestions. Built on first use */
+  keyNames?: () => KeyNameIndex
+  /** The key names (upper case) already in a folder of this app: a key input does not offer them */
+  takenKeysAt?: (path: string) => ReadonlySet<string>
 }
 
 // --- Segment colors (shared by highlight overlay and autocomplete dropdown) ---

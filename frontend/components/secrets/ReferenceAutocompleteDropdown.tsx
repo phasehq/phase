@@ -63,7 +63,7 @@ export const ReferenceAutocompleteDropdown: React.FC<ReferenceAutocompleteDropdo
                   : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700/50'
               )}
               onMouseDown={(e) => {
-                e.preventDefault() // prevent textarea blur
+                e.preventDefault() // prevent the field's blur
                 if ((e.ctrlKey || e.metaKey) && onNavigate) {
                   onNavigate(index)
                 } else {
@@ -79,10 +79,12 @@ export const ReferenceAutocompleteDropdown: React.FC<ReferenceAutocompleteDropdo
                     Enter
                     <MdKeyboardReturn className="text-xs" />
                   </kbd>
-                  <kbd className="flex items-center gap-0.5 text-2xs font-sans text-zinc-500 dark:text-zinc-400 bg-zinc-200 dark:bg-zinc-600 border border-zinc-300 dark:border-zinc-500 rounded px-1">
-                    Ctrl+Enter
-                    <MdOpenInNew className="text-xs" />
-                  </kbd>
+                  {onNavigate && (
+                    <kbd className="flex items-center gap-0.5 text-2xs font-sans text-zinc-500 dark:text-zinc-400 bg-zinc-200 dark:bg-zinc-600 border border-zinc-300 dark:border-zinc-500 rounded px-1">
+                      Ctrl+Enter
+                      <MdOpenInNew className="text-xs" />
+                    </kbd>
+                  )}
                 </span>
               ) : suggestion.description ? (
                 <span className="ml-auto text-zinc-500 text-2xs font-sans truncate">

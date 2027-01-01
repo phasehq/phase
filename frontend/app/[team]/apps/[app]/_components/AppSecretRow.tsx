@@ -16,6 +16,8 @@ import { useEffect, useMemo, useRef, useState, memo } from 'react'
 import { Button } from '@/components/common/Button'
 import { TagsDialog } from '@/components/environments/secrets/TagsDialog'
 import { CommentDialog } from '@/components/environments/secrets/CommentDialog'
+import { ReferenceAutocompleteDropdown } from '@/components/secrets/ReferenceAutocompleteDropdown'
+import { useSecretKeyAutocomplete } from '@/hooks/useSecretReferenceAutocomplete'
 import { LabelFrom } from '@/components/environments/secrets/menuLabels'
 import { areTagsAreSame } from '@/utils/tags'
 import { TagAcross, tagsAcross } from '@/utils/appSecrets'
@@ -222,9 +224,22 @@ const AppSecretRowComponent = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Key names the org's other apps use, offered while the key is typed
+  const keyAutocomplete = useSecretKeyAutocomplete({
+    value: clientAppSecret.key,
+    enabled: true,
+    inputRef: keyInputRef,
+    onChange: (key) => updateKey(clientAppSecret.id, key),
+    path: clientAppSecret.path ?? '/',
+  })
+
   const handleUpdateKey = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { selectionStart } = e.target
     updateKey(clientAppSecret.id, e.target.value.replace(/ /g, '_').toUpperCase())
+    // A pasted or dropped key is taken as it is: Tab after it moves on
+    const { inputType } = e.nativeEvent as InputEvent
+    if (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') keyAutocomplete.close()
+    else keyAutocomplete.handleChange()
     requestAnimationFrame(() => {
       if (keyInputRef.current) {
         keyInputRef.current.selectionStart = selectionStart
@@ -302,6 +317,8 @@ const AppSecretRowComponent = ({
           GRID_ROW_BG,
           GRID_KEY_ROW_HOVER,
           'align-top',
+          // Over the key cells below it, which its suggestions drop onto
+          'focus-within:z-[31]',
           // Rotating rows carry the group header's emerald accent
           isRotating && GROUP_ACCENT
         )}
@@ -377,17 +394,32 @@ const AppSecretRowComponent = ({
               )}
               value={clientAppSecret.key}
               onChange={handleUpdateKey}
+              onFocus={keyAutocomplete.handleFocus}
               onBlur={() => {
+                keyAutocomplete.handleBlur()
                 // Back to the key's start once editing ends
                 if (keyInputRef.current) keyInputRef.current.scrollLeft = 0
               }}
               onKeyDown={(e) => {
+                // Autocomplete claims Tab to accept a suggestion
+                keyAutocomplete.handleKeyDown(e)
+                if (e.defaultPrevented) return
                 // Skip the key's buttons, like the single-env key field
                 if (e.key === 'Tab' && !e.shiftKey && focusNextGridField(e.currentTarget))
                   e.preventDefault()
               }}
+              autoComplete="off"
               title={isDuplicate ? 'Another secret uses this key in the same environment' : undefined}
             />
+
+            {keyAutocomplete.isOpen && (
+              <ReferenceAutocompleteDropdown
+                suggestions={keyAutocomplete.suggestions}
+                activeIndex={keyAutocomplete.activeIndex}
+                onSelect={keyAutocomplete.acceptSuggestion}
+                visible
+              />
+            )}
 
             {/* On the key's line, however tall the row */}
             <div
