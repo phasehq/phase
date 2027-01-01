@@ -1321,7 +1321,7 @@ class PublicServiceAccountTokensView(APIView):
                         "error": (
                             "'expires_at' must be an ISO-8601 datetime "
                             "string with timezone (e.g. "
-                            "'2026-12-31T23:59:59Z')."
+                            "'2027-12-31T23:59:59Z')."
                         )
                     },
                     status=status.HTTP_400_BAD_REQUEST,
