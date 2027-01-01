@@ -2,7 +2,7 @@ import { AppType } from '@/apollo/graphql'
 import clsx from 'clsx'
 import { AppCard } from './AppCard'
 import AppSortMenu from '@/app/[team]/apps/_components/AppSortMenu'
-import { AppSortOption, AppTabs, sortApps } from '@/utils/app'
+import { AppSortOption, AppTabs, getSavedAppSort, saveAppSort, sortApps } from '@/utils/app'
 import { useState, useEffect, useContext, useMemo } from 'react'
 import { BsFillGrid3X3GapFill } from 'react-icons/bs'
 import { FaSearch, FaTimesCircle, FaList, FaBoxOpen } from 'react-icons/fa'
@@ -58,6 +58,17 @@ export const AppsView = ({
     }
   }, [])
 
+  // Restored after mount so the server and first client render match
+  useEffect(() => {
+    const savedSort = getSavedAppSort()
+    if (savedSort) setSort(savedSort)
+  }, [])
+
+  const handleSortChange = (newSort: AppSortOption) => {
+    setSort(newSort)
+    saveAppSort(newSort)
+  }
+
   // Save view preference when it changes
   const handleViewModeChange = () => {
     const newMode = viewMode === 'grid' ? 'list' : 'grid'
@@ -108,7 +119,7 @@ export const AppsView = ({
               />
             </div>
 
-            <AppSortMenu sort={sort} setSort={setSort} />
+            <AppSortMenu sort={sort} setSort={handleSortChange} />
           </div>
 
           <div className="lg:flex items-center justify-end gap-2 hidden">
