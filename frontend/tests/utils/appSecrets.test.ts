@@ -33,6 +33,7 @@ import {
   staleAppSecretEntries,
   tagsAcross,
   withTagAcross,
+  withoutSaved,
 } from '@/utils/appSecrets'
 import {
   ReferenceContext,
@@ -1092,6 +1093,29 @@ describe('referenceKeysOf', () => {
     expect(
       deployReferenceErrors(lowercase, rows, new Set(['dev']), context).map((e) => e.error)
     ).toEqual(['Referenced key "STRIPE_KEY" does not exist in "production"'])
+  })
+})
+
+describe('withoutSaved', () => {
+  it('keeps what a partly refused deploy did not save', () => {
+    const edited = row('EDITED', { dev: secret('1', 'EDITED', '${Production.X}') })
+    const added = row('ADDED', { dev: secret('new-1', 'ADDED', 'a') })
+    const addedValue = row('BOTH', {
+      dev: secret('2', 'BOTH', 'kept'),
+      staging: secret('new-2', 'BOTH', 'b'),
+    })
+    const deleted = row('DELETED', { dev: secret('3', 'DELETED', 'c') })
+    const rows = [edited, added, addedValue, deleted]
+
+    const left = withoutSaved(rows, {
+      created: new Set(['new-1', 'new-2']),
+      deleted: new Set(['3']),
+    })
+
+    expect(left.map(({ key }) => key)).toEqual(['EDITED', 'BOTH'])
+    expect(flattenAppSecrets(left).map(({ id }) => id)).toEqual(['1', '2'])
+    expect(left[0]).toBe(edited)
+    expect(withoutSaved(rows, { created: new Set(), deleted: new Set() })).toEqual(rows)
   })
 })
 

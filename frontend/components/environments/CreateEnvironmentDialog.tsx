@@ -430,20 +430,25 @@ export const CreateEnvironmentDialog = forwardRef<
 
   const closeModal = () => dialogRef.current?.closeModal()
 
-  /** Copies the source's secrets and folders into the new environment */
+  /** Copies the source's secrets and folders into the new environment. False if the secrets were refused */
   const fill = async (env: { id: string; identityKey: string }, salt: string) => {
+    let accepted = true
     if (copied.length > 0) {
       setStage(`Copying ${plural(copied.length, 'secret')}…`)
       const secretsToCreate = await encryptSecretsForEnv(copied, { ...env, salt })
       const { errors } = await createSecrets({
         variables: { secretsToCreate, secretsToUpdate: [], secretsToDelete: [] },
+        errorPolicy: 'all',
       })
-      if (errors) throw new Error('secrets not copied')
+      // All of them or none, and the reason is already on screen
+      accepted = !errors
       // Copying a value out of its environment is a read of it, as an export is
-      readSecrets({ variables: { ids: copied.map((secret) => secret.id) } }).catch(() => {})
+      if (accepted)
+        readSecrets({ variables: { ids: copied.map((secret) => secret.id) } }).catch(() => {})
     }
     for (const folder of emptyFolders)
       await createFolder({ variables: { envId: env.id, name: folder.name, path: folder.path } })
+    return accepted
   }
 
   /** Adds the new environment to each chosen account's own scope; returns the accounts it couldn't */
@@ -536,7 +541,8 @@ export const CreateEnvironmentDialog = forwardRef<
     const problems: string[] = []
     try {
       try {
-        await fill(env, envSecrets.salt)
+        if (!(await fill(env, envSecrets.salt)))
+          problems.push(`no secrets from ${source?.name ?? 'the source'} were copied`)
       } catch {
         problems.push(`not everything from ${source?.name ?? 'the source'} was copied`)
       }

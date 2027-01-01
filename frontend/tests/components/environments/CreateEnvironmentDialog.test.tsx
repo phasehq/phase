@@ -11,6 +11,7 @@ const mockServer = {
   /** Called for each grants lookup; a test can make one hang or fail */
   onGrantsLookup: (_memberId: string): Promise<void> | void => undefined,
   mutations: [] as { name: string; variables: Record<string, any> }[],
+  refusesSecrets: false,
 }
 
 const mockGrantsOf = async (memberId: string) => {
@@ -41,6 +42,8 @@ const mockMutate = async (name: string, options: { variables: Record<string, any
     for (const envId of sent) next[envId] = [...(next[envId] ?? []), 'INDIVIDUAL']
     mockServer.keys[memberId] = next
   }
+  if (name === 'BulkProcessSecrets' && mockServer.refusesSecrets)
+    return { data: { createSecrets: null }, errors: [{ message: 'refused' }] }
   return { data: {} }
 }
 
@@ -184,7 +187,8 @@ describe('CreateEnvironmentDialog', () => {
   let container: HTMLDivElement
   let root: Root
   const dialog = createRef<CreateEnvironmentDialogHandle>()
-  const contentsOf = () => ({ secrets: [], folders: [] })
+  let contents: { secrets: any[]; folders: any[] } = { secrets: [], folders: [] }
+  const contentsOf = () => contents
 
   const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)))
   const render = () =>
@@ -232,6 +236,8 @@ describe('CreateEnvironmentDialog', () => {
     mockServer.keys = {}
     mockServer.onGrantsLookup = () => undefined
     mockServer.mutations = []
+    mockServer.refusesSecrets = false
+    contents = { secrets: [], folders: [] }
     jest.clearAllMocks()
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -254,6 +260,19 @@ describe('CreateEnvironmentDialog', () => {
     expect(scopeSentFor('alice')).toEqual(['prod', 'new'])
     expect(scopeSentFor('bob')).toBeUndefined()
     expect(toast.success).toHaveBeenCalledWith('Environment created!')
+  })
+
+  it('says so when the secrets of the source are refused', async () => {
+    mockServer.refusesSecrets = true
+    contents = { secrets: [{ id: 's1', key: 'A', value: '${Production.X}', path: '/' }], folders: [] }
+    await open('staging')
+    await typeName('qa')
+    await create()
+
+    expect(toast.warning).toHaveBeenCalledWith(
+      'qa was created, but no secrets from staging were copied.'
+    )
+    expect(sent('LogSecretReads')).toEqual([])
   })
 
   it('leaves an account unticked when only a team gives it the source', async () => {
