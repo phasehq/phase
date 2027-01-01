@@ -66,6 +66,7 @@ default_roles = {
             "Agents": ["create", "read", "update", "delete"],
             "AgentConnections": ["create", "read", "update", "delete"],
             "AgentRequests": ["create", "read", "update", "delete"],
+            "Tags": ["update", "delete"],
         },
         "app_permissions": {
             "Environments": ["create", "read", "update", "delete"],
@@ -113,6 +114,7 @@ default_roles = {
             "Agents": ["create", "read", "update", "delete"],
             "AgentConnections": ["create", "read", "update", "delete"],
             "AgentRequests": ["create", "read", "update", "delete"],
+            "Tags": ["update", "delete"],
         },
         "app_permissions": {
             "Environments": ["create", "read", "update", "delete"],
@@ -159,6 +161,7 @@ default_roles = {
             "Agents": ["create", "read", "update", "delete"],
             "AgentConnections": ["create", "read", "update", "delete"],
             "AgentRequests": ["create", "read", "update", "delete"],
+            "Tags": ["update", "delete"],
         },
         "app_permissions": {
             "Environments": ["read", "create", "update", "delete"],
@@ -209,6 +212,7 @@ default_roles = {
             "Agents": ["create", "read", "update"],
             "AgentConnections": [],
             "AgentRequests": ["create", "read", "delete"],
+            "Tags": [],
         },
         "app_permissions": {
             "Environments": ["read", "create", "update"],
@@ -255,6 +259,7 @@ default_roles = {
             "Agents": [],
             "AgentConnections": [],
             "AgentRequests": [],
+            "Tags": [],
         },
         "app_permissions": {
             "Environments": ["read", "create", "update", "delete"],

@@ -66,6 +66,7 @@ from api.models import (
 from django.db.models import Count, Q
 from django.utils import timezone
 from api.utils.secret_read_log import read_sets, set_key
+from api.utils.tags import with_usage
 from api.utils.access.roles import OWNER_ROLE_KEY, get_default_role_template, prune_retired_permissions
 from graphql import GraphQLError
 from itertools import chain
@@ -1092,6 +1093,10 @@ class SecretType(DjangoObjectType):
             return ""
         return self.value
 
+    def resolve_tags(self, info):
+        # A write racing a tag's deletion can leave the deleted tag on a secret
+        return [tag for tag in self.tags.all() if tag.deleted_at is None]
+
     def resolve_rotating_secret_id(self, info):
         return self.rotating_secret_id
 
@@ -1873,10 +1878,30 @@ class LegacyServiceTokenActorType(DjangoObjectType):
         fields = ("id", "name")
 
 
+def _tag_usage(tag, field):
+    # Annotated by the tag list; anywhere else it costs a query per tag
+    if not hasattr(tag, field):
+        usage = with_usage(SecretTag.objects.filter(pk=tag.pk)).values(
+            "secret_count", "app_count"
+        )[0]
+        tag.secret_count, tag.app_count = usage["secret_count"], usage["app_count"]
+    return getattr(tag, field)
+
+
 class SecretTagType(DjangoObjectType):
+    # Secrets carrying the tag, and the apps they are in, across the organisation
+    secret_count = graphene.Int()
+    app_count = graphene.Int()
+
     class Meta:
         model = SecretTag
-        fields = ("id", "name", "color")
+        fields = ("id", "name", "color", "created_at")
+
+    def resolve_secret_count(self, info):
+        return _tag_usage(self, "secret_count")
+
+    def resolve_app_count(self, info):
+        return _tag_usage(self, "app_count")
 
 
 

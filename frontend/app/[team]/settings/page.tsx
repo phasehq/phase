@@ -2,7 +2,6 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Avatar } from '@/components/common/Avatar'
-import { ModeToggle } from '@/components/common/ModeToggle'
 import { TrustedDeviceManager } from '@/components/settings/account/TrustedDeviceManager'
 import { ViewRecoveryDialog } from '@/components/settings/account/ViewRecoveryDialog'
 import { RoleLabel } from '@/components/users/RoleLabel'
@@ -18,8 +17,8 @@ import { Fragment, useContext, useEffect, useState } from 'react'
 import { FaUserCircle } from 'react-icons/fa'
 import { Button } from '@/components/common/Button'
 import Spinner from '@/components/common/Spinner'
-import { ReleaseInfo } from '@/components/ReleaseInfo'
 import { ChangePasswordSection } from '@/components/settings/account/ChangePasswordSection'
+import { AppSettings } from '@/components/settings/apps/AppSettings'
 
 export default function Settings() {
   const searchParams = useSearchParams()
@@ -42,12 +41,13 @@ export default function Settings() {
   // working across display renames.
   const tabList = [
     ...(userCanManageBilling ? [{ id: 'organisation', name: 'Organisation' }] : []),
+    { id: 'apps', name: 'Apps' },
     { id: 'account', name: 'Account & Security' },
-    { id: 'app', name: 'App' },
   ]
 
   useEffect(() => {
-    const initialTabName = searchParams?.get('tab') ?? 'organisation'
+    const initialTabName =
+      searchParams?.get('tab') ?? (userCanManageBilling ? 'organisation' : 'account')
     const initialTabIndex = tabList.findIndex(
       (tab) =>
         tab.id === initialTabName.toLowerCase() ||
@@ -113,6 +113,10 @@ export default function Settings() {
               )}
 
               <Tab.Panel>
+                <AppSettings />
+              </Tab.Panel>
+
+              <Tab.Panel>
                 <div className="space-y-4 sm:space-y-6 lg:space-y-8 divide-y divide-neutral-500/40">
                   {activeOrganisation && (
                     <div className="space-y-6 py-4">
@@ -167,24 +171,6 @@ export default function Settings() {
                       </div>
                     </div>
                   )}
-                </div>
-              </Tab.Panel>
-
-              <Tab.Panel>
-                <div className="space-y-4 sm:space-y-6 lg:space-y-8 py-4 min-h-[50vh]">
-                  <div className="space-y-1">
-                    <h2 className="text-base sm:text-lg font-semibold">App</h2>
-                    <p className="text-neutral-500">
-                      Control application-wide settings and view app information.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 sm:gap-4 lg:gap-6">
-                    <div className="font-semibold">Theme</div>
-                    <ModeToggle />
-                  </div>
-                  <div>
-                    <ReleaseInfo />
-                  </div>
                 </div>
               </Tab.Panel>
             </div>

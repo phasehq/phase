@@ -246,7 +246,7 @@ class SecretSerializer(serializers.ModelSerializer):
         return obj.comment
 
     def get_tags(self, obj):
-        return [tag.name for tag in obj.tags.all()]
+        return [tag.name for tag in obj.tags.all() if tag.deleted_at is None]
 
     def get_override(self, obj):
         org_member = self.context.get("org_member")

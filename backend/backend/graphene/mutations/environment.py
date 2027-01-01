@@ -43,7 +43,6 @@ from api.models import (
     EnvironmentKeyGrant,
     EnvironmentSync,
     EnvironmentToken,
-    Organisation,
     OrganisationMember,
     PersonalSecret,
     RotatingSecret,
@@ -63,7 +62,6 @@ from backend.graphene.types import (
     MemberType,
     PersonalSecretType,
     SecretFolderType,
-    SecretTagType,
     SecretType,
     UserTokenType,
 )
@@ -1282,29 +1280,6 @@ class DeleteSecretFolderMutation(graphene.Mutation):
         return DeleteSecretFolderMutation(ok=True)
 
 
-class CreateSecretTagMutation(graphene.Mutation):
-    class Arguments:
-        org_id = graphene.ID(required=True)
-        name = graphene.String(required=True)
-        color = graphene.String(required=True)
-
-    tag = graphene.Field(SecretTagType)
-
-    @classmethod
-    def mutate(cls, root, info, org_id, name, color):
-        if not user_is_org_member(info.context.user.userId, org_id):
-            raise GraphQLError("You don't have permission to perform this action")
-
-        org = Organisation.objects.get(id=org_id)
-
-        if SecretTag.objects.filter(organisation=org, name=name).exists():
-            raise GraphQLError("This tag already exists!")
-
-        tag = SecretTag.objects.create(organisation=org, name=name, color=color)
-
-        return CreateSecretTagMutation(tag=tag)
-
-
 class BulkCreateSecretMutation(graphene.Mutation):
     class Arguments:
         secrets_data = graphene.List(SecretInput, required=True)
@@ -1334,7 +1309,11 @@ class BulkCreateSecretMutation(graphene.Mutation):
                 if not user_can_access_environment(info.context.user.userId, env.id):
                     raise GraphQLError("You don't have access to this environment")
 
-                tags = SecretTag.objects.filter(id__in=secret_data.tags)
+                tags = SecretTag.objects.filter(
+                    id__in=secret_data.tags or [],
+                    organisation=org,
+                    deleted_at__isnull=True,
+                )
 
                 path = (
                     normalize_path_string(secret_data.path)
@@ -1454,7 +1433,11 @@ class BulkEditSecretMutation(graphene.Mutation):
                 if secret.type == "sealed" and secret_data.type is not None and secret_data.type != "sealed":
                     raise GraphQLError("Sealed secrets cannot be unsealed. Delete and recreate the secret instead.")
 
-                tags = SecretTag.objects.filter(id__in=secret_data.tags)
+                tags = SecretTag.objects.filter(
+                    id__in=secret_data.tags or [],
+                    organisation=org,
+                    deleted_at__isnull=True,
+                )
 
                 path = (
                     normalize_path_string(secret_data.path)

@@ -13,16 +13,24 @@ jest.mock(
   () => ({ CreateNewSecretTag: 'CreateNewSecretTag' }),
   { virtual: true }
 )
+// Answers as the server does: the tag as it was made
+const mockCreateTag = jest.fn(async ({ variables }: { variables: Record<string, string> }) => ({
+  data: {
+    createSecretTag: { tag: { id: 'new', name: variables.name, color: variables.color } },
+  },
+}))
 jest.mock('@apollo/client', () => {
   const secretTags = ['pii', 'ops', 'payments'].map((id) => ({ id, name: id, color: '#888' }))
   return {
     useLazyQuery: () => [jest.fn(), { data: { secretTags } }],
-    useMutation: () => [jest.fn(), { loading: false }],
+    useMutation: () => [mockCreateTag, { loading: false }],
   }
 })
 jest.mock('@/contexts/organisationContext', () => {
   const { createContext } = jest.requireActual('react')
-  return { organisationContext: createContext({ activeOrganisation: { id: 'org-1' } }) }
+  return {
+    organisationContext: createContext({ activeOrganisation: { id: 'org-1', name: 'acme' } }),
+  }
 })
 
 import { EnvTags, TagsDialog } from '@/components/environments/secrets/TagsDialog'
@@ -70,8 +78,24 @@ describe('TagsDialog', () => {
   // Each tag listed, with the envs that have it
   const listed = () => Array.from(dialog().querySelectorAll('tr')).map((row) => row.textContent)
 
+  const searchBox = () =>
+    dialog().querySelector<HTMLInputElement>('input[aria-label="Search or create a tag"]')!
+  const search = (value: string) =>
+    act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setValue.call(searchBox(), value)
+      searchBox().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const pressEnter = () =>
+    act(async () => {
+      searchBox().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+  const createButton = () =>
+    Array.from(dialog().querySelectorAll('button')).find((b) => b.textContent === 'Create tag')
+
   beforeEach(() => {
     onChange.mockClear()
+    mockCreateTag.mockClear()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -170,6 +194,84 @@ describe('TagsDialog', () => {
     await pick('payments')
     await close()
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('lists the tags picked when it opened first, then the rest', async () => {
+    await render([{ env: dev, tags: [payments] }])
+    await open()
+    expect(options().map((o) => o.textContent)).toEqual(['payments', 'pii', 'ops'])
+
+    // Ticking another leaves the order as it is
+    await pick('ops')
+    expect(options().map((o) => o.textContent)).toEqual(['payments', 'pii', 'ops'])
+  })
+
+  it('narrows the list to a search, and Enter picks the only tag left', async () => {
+    await render([{ env: dev, tags: [] }])
+    await open()
+    await search('P')
+    expect(options().map((o) => o.textContent)).toEqual(['pii', 'ops', 'payments'])
+    await pressEnter()
+    expect(options().every((o) => o.getAttribute('aria-checked') === 'false')).toBe(true)
+
+    await search('pay')
+    expect(options().map((o) => o.textContent)).toEqual(['payments'])
+    await pressEnter()
+    expect(ticked('payments')).toBe('true')
+    expect(mockCreateTag).not.toHaveBeenCalled()
+  })
+
+  it('makes a tag of a name no tag has, and picks it', async () => {
+    await render([{ env: dev, tags: [pii] }])
+    await open()
+    expect(createButton()).toBeUndefined()
+
+    await search('  needs   review ')
+    expect(options()).toEqual([])
+    expect(dialog().textContent).toContain('New tagneeds review')
+    await press('Create tag')
+
+    expect(mockCreateTag).toHaveBeenCalledWith({
+      variables: { orgId: 'org-1', name: 'needs review', color: expect.stringMatching(/^#/) },
+      refetchQueries: [{ query: 'GetSecretTags', variables: { orgId: 'org-1' } }],
+      awaitRefetchQueries: true,
+    })
+    expect(searchBox().value).toBe('')
+
+    await close()
+    const created = { id: 'new', name: 'needs review', color: expect.stringMatching(/^#/) }
+    expect(onChange).toHaveBeenCalledWith({ dev: [pii, created] })
+  })
+
+  it('makes the tag on Enter when no tag matches the search', async () => {
+    await render([{ env: dev, tags: [] }])
+    await open()
+    await search('billing')
+    await pressEnter()
+    expect(mockCreateTag).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers no new tag for a name that is taken in another letter case, or cannot be used', async () => {
+    await render([{ env: dev, tags: [] }])
+    await open()
+    await search('PII')
+    expect(options().map((o) => o.textContent)).toEqual(['pii'])
+    expect(createButton()).toBeUndefined()
+
+    await search('a,b')
+    expect(dialog().textContent).toContain("Tag names can't contain a comma.")
+    expect(createButton()!.disabled).toBe(true)
+    await pressEnter()
+    expect(mockCreateTag).not.toHaveBeenCalled()
+  })
+
+  it("links to the organisation's tag settings, in a new tab", async () => {
+    await render([{ env: dev, tags: [] }])
+    await open()
+    const link = dialog().querySelector('a')!
+    expect(link.textContent).toBe('Manage tags')
+    expect(link.getAttribute('href')).toBe('/acme/settings?tab=apps#tags')
+    expect(link.getAttribute('target')).toBe('_blank')
   })
 
   it('opens on the tags as they are now, not as they were when it first rendered', async () => {

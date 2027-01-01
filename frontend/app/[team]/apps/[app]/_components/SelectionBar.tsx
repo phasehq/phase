@@ -25,6 +25,7 @@ import { LogoComponent } from '@/components/common/logos/types'
 import { MENU_LIT, MENU_SURFACE } from '@/components/common/menuStyles'
 import { SECRET_TYPES } from '@/components/environments/secrets/TypeSelector'
 import { GetSecretTags } from '@/graphql/queries/secrets/getSecretTags.gql'
+import { tagColor } from '@/utils/tags'
 import { envColor } from '@/utils/environment'
 
 const ITEM = 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left'
@@ -127,7 +128,7 @@ const TagItems = ({
             ) : (
               <FaRegSquare className="shrink-0 text-neutral-500" />
             )}
-            <FaCircle className="shrink-0 text-[7px]" style={{ color: tag.color }} />
+            <FaCircle className="shrink-0 text-[7px]" style={{ color: tagColor(tag) }} />
             <span className="truncate">{tag.name}</span>
           </button>
         )

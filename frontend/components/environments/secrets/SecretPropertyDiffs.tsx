@@ -151,25 +151,18 @@ export const SecretPropertyDiffs = ({
       )}
 
       {!areTagsAreSame(historyItem!.tags, previousItem.tags) && (
-        <div className="pl-3 font-mono text-xs break-all">
-          <span className="text-neutral-500 mr-2">TAGS:</span>
-          <div className="inline-flex gap-2">
-            {getRemovedTags().map((tag) => (
-              <div key={tag.id} className="bg-red-200 dark:bg-red-950 text-red-500 rounded-full">
-                <Tag tag={tag} />
-              </div>
-            ))}
-          </div>
-          <div className="inline-flex gap-2">
-            {getAddedTags().map((tag) => (
-              <div
-                key={tag.id}
-                className="bg-emerald-100 dark:bg-emerald-950 text-emerald-500 rounded-full"
-              >
-                <Tag tag={tag} />
-              </div>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5 pl-3 font-mono text-xs">
+          <span className="text-neutral-500 mr-0.5">TAGS:</span>
+          {getRemovedTags().map((tag) => (
+            <span key={tag.id} className="font-sans">
+              <Tag tag={tag} buttonVariant="deleted" />
+            </span>
+          ))}
+          {getAddedTags().map((tag) => (
+            <span key={tag.id} className="font-sans">
+              <Tag tag={tag} buttonVariant="added" />
+            </span>
+          ))}
         </div>
       )}
     </>

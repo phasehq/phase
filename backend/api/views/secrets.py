@@ -6,7 +6,6 @@ from api.models import (
     PersonalSecret,
     Secret,
     SecretEvent,
-    SecretTag,
 )
 from api.serializers import (
     SecretSerializer,
@@ -23,6 +22,7 @@ from api.utils.access.permissions import (
     user_has_permission,
 )
 from api.utils.audit_logging import log_secret_event, log_secret_events_bulk
+from api.utils.tags import TAG_NAME_MAX_LEN, get_or_create_tag, tags_named
 from api.utils.agent_app_access import AgentSecretsReader
 from api.views.agents.app_secrets import (
     AgentSecretsMixin,
@@ -122,9 +122,6 @@ def _validate_override(override):
     return None
 
 
-_SECRET_TAG_NAME_MAX_LEN = 64
-
-
 def _resolve_secret_tags(tag_names, org):
     """Resolve tag names to SecretTag rows for the org, auto-creating any
     that don't yet exist. Returns (tags, error_response_or_None). Without
@@ -138,23 +135,26 @@ def _resolve_secret_tags(tag_names, org):
         name = raw.strip()
         if not name:
             continue
-        if len(name) > _SECRET_TAG_NAME_MAX_LEN:
+        if len(name) > TAG_NAME_MAX_LEN:
             return None, JsonResponse(
                 {
                     "error": (
-                        f"Tag name exceeds {_SECRET_TAG_NAME_MAX_LEN} "
+                        f"Tag name exceeds {TAG_NAME_MAX_LEN} "
                         f"characters: {name[:32]!r}…"
                     )
                 },
                 status=400,
             )
-        tag, _ = SecretTag.objects.get_or_create(
-            organisation=org,
-            name=name,
-            defaults={"color": ""},
-        )
-        resolved.append(tag)
+        resolved.append(get_or_create_tag(org, name))
     return resolved, None
+
+
+def _secrets_tagged(org, tag_names):
+    """Ids of the secrets carrying any of the org's tags with these names. A
+    subquery, so a secret carrying two of them is matched once."""
+    return Secret.tags.through.objects.filter(
+        secrettag__in=tags_named(org, tag_names)
+    ).values("secret_id")
 
 
 def _create_batch_folders(secrets, environment_id):
@@ -280,13 +280,9 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
         try:
             tag_names = request.headers["tags"]
             if tag_names:
-                tag_list = tag_names.split(",")
-                # Fetch all matching tags for the given organization
-                tags = SecretTag.objects.filter(
-                    organisation=env.app.organisation, name__in=tag_list
+                secrets_filter["id__in"] = _secrets_tagged(
+                    env.app.organisation, tag_names.split(",")
                 )
-                # Filter secrets based on these tags
-                secrets_filter["tags__in"] = tags
         except:
             pass
 
@@ -856,13 +852,9 @@ class PublicSecretsView(_SecretLogMixin, APIView):
         # Filter by tags
         tag_names = request.GET.get("tags")
         if tag_names:
-            tag_list = tag_names.split(",")
-            # Fetch all matching tags for the given organization
-            tags = SecretTag.objects.filter(
-                organisation=env.app.organisation, name__in=tag_list
+            secrets_filter["id__in"] = _secrets_tagged(
+                env.app.organisation, tag_names.split(",")
             )
-            # Filter secrets based on these tags
-            secrets_filter["tags__in"] = tags
 
         secrets = list(
             Secret.objects.filter(**secrets_filter).prefetch_related('tags')

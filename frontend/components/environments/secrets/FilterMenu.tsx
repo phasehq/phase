@@ -2,6 +2,7 @@ import { FaCog, FaKey, FaLock, FaUserEdit } from 'react-icons/fa'
 import { FaArrowsRotate, FaBolt } from 'react-icons/fa6'
 import { ApiSecretTypeChoices, SecretTagType } from '@/apollo/graphql'
 import { FilterHeading, FilterPopover, FilterRow } from '@/components/common/FilterPopover'
+import { TagDot } from '@/components/environments/Tag'
 import { SecretFilter, EMPTY_SECRET_FILTER, activeFilterCount } from '@/utils/secrets'
 
 const FilterMenu = ({
@@ -90,12 +91,7 @@ const FilterMenu = ({
               key={tag.id}
               active={filter.tagIds.includes(tag.id)}
               onToggle={() => toggleTag(tag.id)}
-              icon={
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: tag.color }}
-                />
-              }
+              icon={<TagDot tag={tag} className="size-2.5" />}
               label={tag.name}
             />
           ))}

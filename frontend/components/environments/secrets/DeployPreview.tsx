@@ -362,14 +362,10 @@ const ChangeDetails = ({
       <FieldRow key="tags" label="Tags">
         <div className="flex flex-wrap gap-1 font-sans">
           {removedTags.map((tag) => (
-            <span key={tag.id} className="rounded-full line-through opacity-60">
-              <Tag tag={tag} buttonVariant="deleted" />
-            </span>
+            <Tag key={tag.id} tag={tag} buttonVariant="deleted" />
           ))}
           {addedTags.map((tag) => (
-            <span key={tag.id} className="rounded-full">
-              <Tag tag={tag} buttonVariant="added" />
-            </span>
+            <Tag key={tag.id} tag={tag} buttonVariant="added" />
           ))}
         </div>
       </FieldRow>

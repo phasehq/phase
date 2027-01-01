@@ -18,6 +18,7 @@ import {
   FaBuilding,
   FaChevronUp,
   FaQuestionCircle,
+  FaInfoCircle,
   FaSlack,
   FaGithub,
   FaSearch,
@@ -29,6 +30,7 @@ import { useQuery } from '@apollo/client'
 import { organisationContext } from '@/contexts/organisationContext'
 import { SidebarContext } from '@/contexts/sidebarContext'
 import { useSession } from '@/contexts/userContext'
+import { useConsoleVersion } from '@/hooks/useConsoleVersion'
 import { handleSignout } from '@/apollo/client'
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiOrganisationPlanChoices, AppType } from '@/apollo/graphql'
@@ -451,6 +453,44 @@ const SidebarFooterMenu = ({
 
 type FooterMenuProps = { collapsed: boolean; animating: boolean }
 
+// The version this Console runs, looked up when the Help menu opens. Self-hosted, a newer release
+// is offered under it
+const ConsoleVersionRows = ({ onNavigate }: { onNavigate: () => void }) => {
+  const info = useConsoleVersion()
+
+  if (info === null) return null
+
+  return (
+    <div className="space-y-0.5 p-1">
+      <div className={clsx(MENU_ROW_STYLE, 'text-zinc-600 dark:text-zinc-400')}>
+        <FaInfoCircle className={MENU_ROW_ICON} />
+        <span className="flex-1">Console version</span>
+        {info ? (
+          <span className="font-mono text-2xs text-neutral-500">{info.version}</span>
+        ) : (
+          <span aria-hidden className="h-3 w-12 animate-pulse rounded bg-neutral-500/20" />
+        )}
+      </div>
+      {info?.update && (
+        <Link
+          href={info.update.url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={onNavigate}
+          className={clsx(MENU_ROW_STYLE, HOVER_BG, 'text-amber-600 dark:text-amber-400')}
+        >
+          <span className="flex size-3.5 shrink-0 items-center justify-center">
+            <span className="size-2 rounded-full bg-amber-500" />
+          </span>
+          <span className="min-w-0 flex-1 truncate">Update available</span>
+          <span className="font-mono text-2xs">{info.update.version}</span>
+          <FaExternalLinkAlt className="size-2 shrink-0" />
+        </Link>
+      )}
+    </div>
+  )
+}
+
 const HelpMenu = (props: FooterMenuProps) => {
   // The hosted service's status. Self-hosted instances have none
   const { status, isLoading, enabled } = useSystemStatus()
@@ -506,6 +546,7 @@ const HelpMenu = (props: FooterMenuProps) => {
               </Link>
             </div>
           )}
+          <ConsoleVersionRows onNavigate={close} />
         </>
       )}
     </SidebarFooterMenu>
