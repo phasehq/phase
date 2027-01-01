@@ -27,6 +27,19 @@ def start_session_lifetime(sender, request, user, **kwargs):
     )
 
 
+@receiver(user_logged_in)
+def clear_previous_sign_in(sender, request, user, **kwargs):
+    """A session says how it was signed in, and with which organisation's SSO.
+    One account can belong to a work organisation that requires its own SSO
+    and to a personal one, so only the latest sign-in counts. login() keeps the
+    session's data when the same user signs in again: this clears it, and each
+    way to sign in sets its own after login()."""
+    if getattr(request, "session", None) is None:
+        return
+    for key in ("auth_method", "auth_sso_org_id", "auth_sso_provider_id"):
+        request.session.pop(key, None)
+
+
 @receiver(user_signed_up)
 def notify_new_user_signup(request, user, **kwargs):
     """Notify Slack when a new user signs up. Uses allauth's user_signed_up signal

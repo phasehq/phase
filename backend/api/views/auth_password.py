@@ -550,11 +550,6 @@ def password_login(request):
                 logger.exception("Failed to queue a verification link")
         return invalid_login()
 
-    # Clear any prior SSO org binding so a password login (or its
-    # MFA-deferred path) can't inherit it.
-    request.session.pop("auth_sso_org_id", None)
-    request.session.pop("auth_sso_provider_id", None)
-
     # 2FA-enrolled users get no session until a second factor verifies.
     # Return no PII: the password alone must not confirm account details.
     if user_has_mfa(user):
