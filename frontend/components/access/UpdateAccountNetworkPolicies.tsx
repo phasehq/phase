@@ -7,7 +7,7 @@ import {
 } from '@/apollo/graphql'
 import GenericDialog from '@/components/common/GenericDialog'
 import { GetServiceAccountDetail } from '@/graphql/queries/service-accounts/getServiceAccountDetail.gql'
-import GetOrganisationMembers from '@/graphql/queries/organisation/getOrganisationMembers.gql'
+import { GetOrganisationMemberDetail } from '@/graphql/queries/users/getOrganisationMemberDetail.gql'
 import { FaBan, FaGlobe, FaNetworkWired } from 'react-icons/fa'
 import { GetNetworkPolicies } from '@/graphql/queries/access/getNetworkPolicies.gql'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -35,9 +35,9 @@ export const UpdateAccountNetworkPolicies = ({
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
-  const [selectedPolicies, setSelectedPolicies] = useState<NetworkAccessPolicyType[]>(
-    account.networkPolicies?.filter((p) => !p.isGlobal) || []
-  )
+  const currentPolicies = () => account.networkPolicies?.filter((p) => !p.isGlobal) || []
+  const [selectedPolicies, setSelectedPolicies] =
+    useState<NetworkAccessPolicyType[]>(currentPolicies)
 
   // Permissions
   const userCanReadNetworkPolicies = organisation
@@ -100,8 +100,8 @@ export const UpdateAccountNetworkPolicies = ({
               variables: { orgId: organisation?.id, id: account.id },
             }
           : {
-              query: GetOrganisationMembers,
-              variables: { organisationId: organisation?.id, role: null },
+              query: GetOrganisationMemberDetail,
+              variables: { organisationId: organisation?.id, id: account.id },
             },
       ],
     })
@@ -138,6 +138,8 @@ export const UpdateAccountNetworkPolicies = ({
       ref={dialogRef}
       title="Manage Network Access Policies for this account"
       size="lg"
+      // Not what was left selected last time: that may have been cancelled, or changed elsewhere
+      onOpen={() => setSelectedPolicies(currentPolicies())}
       buttonContent={
         <>
           <FaNetworkWired /> Manage policy

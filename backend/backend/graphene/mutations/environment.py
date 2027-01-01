@@ -1037,15 +1037,27 @@ class DeleteUserTokenMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, token_id):
         user = info.context.user
-        token = UserToken.objects.get(id=token_id)
+        try:
+            token = UserToken.objects.get(id=token_id, deleted_at=None)
+        except UserToken.DoesNotExist as exc:
+            raise GraphQLError("Token not found") from exc
         org = token.user.organisation
 
-        if user_is_org_member(user.userId, org.id):
+        # Members can delete their own tokens. Anyone else's needs the same
+        # permission as the delete button on the member page.
+        if user_is_org_member(user.userId, org.id) and (
+            token.user.user_id == user.userId
+            or user_has_permission(user, "delete", "MemberPersonalAccessTokens", org)
+        ):
             token_name = token.name
             token_id = token.id
 
-            token.deleted_at = timezone.now()
-            token.save()
+            # Of two deletes at the same moment, only one finds it not deleted yet
+            now = timezone.now()
+            if not UserToken.objects.filter(id=token_id, deleted_at=None).update(
+                deleted_at=now, updated_at=now
+            ):
+                raise GraphQLError("Token not found")
 
             actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org)
             ip_address, user_agent = get_resolver_request_meta(info.context)

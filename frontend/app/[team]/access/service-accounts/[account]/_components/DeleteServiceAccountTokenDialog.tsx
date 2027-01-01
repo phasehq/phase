@@ -27,21 +27,23 @@ export const DeleteServiceAccountTokenDialog = ({
 
   const dialogRef = useRef<{ closeModal: () => void }>(null)
 
-  const [deleteToken, { loading }] = useMutation(DeleteServiceAccountTokenOp)
+  const [deleteToken, { loading, client }] = useMutation(DeleteServiceAccountTokenOp, {
+    context: { suppressGlobalErrorToast: true },
+  })
 
   const handleDelete = async () => {
-    const deleted = await deleteToken({
-      variables: { id: token.id },
-      refetchQueries: [
-        {
-          query: GetServiceAccountTokens,
-          variables: { orgId: organisation!.id, id: serviceAccountId },
-        },
-      ],
-    })
-    if (deleted.data.deleteServiceAccountToken.ok) {
+    const tokensQuery = {
+      query: GetServiceAccountTokens,
+      variables: { orgId: organisation!.id, id: serviceAccountId },
+    }
+    try {
+      await deleteToken({ variables: { id: token.id }, refetchQueries: [tokensQuery] })
       toast.success('Deleted token!')
-      if (dialogRef.current) dialogRef.current.closeModal()
+      dialogRef.current?.closeModal()
+    } catch (error: any) {
+      toast.error(`Failed to delete token: ${error.message}`)
+      // The token may have been deleted elsewhere, so read the list again
+      client.query({ ...tokensQuery, fetchPolicy: 'network-only' }).catch(() => undefined)
     }
   }
 
@@ -59,7 +61,9 @@ export const DeleteServiceAccountTokenDialog = ({
       ref={dialogRef}
     >
       <div className="space-y-4">
-        <div className="text-neutral-500 text-sm pt-4">Are you sure you want to delete this token?</div>
+        <div className="text-neutral-500 text-sm pt-4">
+          Are you sure you want to delete this token?
+        </div>
         <div className="flex justify-end">
           <Button variant="danger" onClick={handleDelete} icon={FaTrashAlt} isLoading={loading}>
             Delete
