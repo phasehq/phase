@@ -148,6 +148,7 @@ def test_init_env_sync_rejects_app_with_no_environments(monkeypatch):
     app.save.assert_not_called()
 
 
+@pytest.mark.usefixtures("no_reference_checks")
 def test_init_env_sync_upserts_validated_envs(monkeypatch):
     env_one = MagicMock(id="env-1")
     env_two = MagicMock(id="env-2")

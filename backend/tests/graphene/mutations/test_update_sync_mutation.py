@@ -13,6 +13,8 @@ from api.utils.syncing.render.main import RenderResourceType
 from backend.graphene.mutations import syncing as mutations
 from backend.schema import schema
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 USER_ID = "actor-1"
 
 

@@ -31,6 +31,7 @@ from api.tasks.resource_deletion import (
     enqueue_environment_purge,
     enqueue_environment_restored,
 )
+from api.utils.reference_access import ReferenceGuard, UnreadableReference, Write
 from api.utils.secrets import create_environment_folder_structure, normalize_path_string
 from backend.quotas import can_add_environment, can_use_custom_envs
 import graphene
@@ -1213,6 +1214,11 @@ class UpdateSecretFolderMutation(graphene.Mutation):
             if _path_under(new_parent, old_full, old_full) is not None:
                 raise GraphQLError("A folder can't be moved into itself")
 
+            try:
+                ReferenceGuard(user).check_move(env, old_full)
+            except UnreadableReference as refusal:
+                raise GraphQLError(str(refusal)) from refusal
+
             if (
                 SecretFolder.objects.filter(environment=env, path=new_parent, name=new_name)
                 .exclude(id=folder.id)
@@ -1318,6 +1324,20 @@ class CreateSecretTagMutation(graphene.Mutation):
         return CreateSecretTagMutation(tag=tag)
 
 
+def _check_written_references(user, writes):
+    """Refuse the whole request if one of `writes`, (environment, Write), takes
+    a secret out of an environment the user can't read."""
+    by_environment = {}
+    for env, write in writes:
+        by_environment.setdefault(env.id, (env, []))[1].append(write)
+    guard = ReferenceGuard(user)
+    try:
+        for env, env_writes in by_environment.values():
+            guard.check_writes(env, env_writes)
+    except UnreadableReference as refusal:
+        raise GraphQLError(str(refusal)) from refusal
+
+
 class BulkCreateSecretMutation(graphene.Mutation):
     class Arguments:
         secrets_data = graphene.List(SecretInput, required=True)
@@ -1329,24 +1349,41 @@ class BulkCreateSecretMutation(graphene.Mutation):
         created_secrets = []
         affected_envs = {}
 
+        # All of them before the first is written
+        environments = []
+        for secret_data in secrets_data:
+            env = Environment.objects.get(id=secret_data.env_id)
+
+            if not user_has_permission(
+                info.context.user,
+                "create",
+                "Secrets",
+                env.app.organisation,
+                True,
+                app=env.app,
+            ):
+                raise GraphQLError(
+                    "You don't have permission to create secrets in this organisation"
+                )
+
+            if not user_can_access_environment(info.context.user.userId, env.id):
+                raise GraphQLError("You don't have access to this environment")
+
+            environments.append(env)
+
+        _check_written_references(
+            info.context.user,
+            [
+                (env, Write(secret_data.value))
+                for env, secret_data in zip(environments, secrets_data)
+            ],
+        )
+
         # Defer per-secret sync triggering (trigger_sync=False) and trigger once
         # per affected environment afterwards, so a bulk write fires each env's
         # sync jobs + reference scan a single time instead of once per secret.
         try:
-            for secret_data in secrets_data:
-                env = Environment.objects.get(id=secret_data.env_id)
-                org = env.app.organisation
-
-                if not user_has_permission(
-                    info.context.user, "create", "Secrets", org, True, app=env.app
-                ):
-                    raise GraphQLError(
-                        "You don't have permission to create secrets in this organisation"
-                    )
-
-                if not user_can_access_environment(info.context.user.userId, env.id):
-                    raise GraphQLError("You don't have access to this environment")
-
+            for env, secret_data in zip(environments, secrets_data):
                 tags = SecretTag.objects.filter(id__in=secret_data.tags)
 
                 path = (
@@ -1380,7 +1417,8 @@ class BulkCreateSecretMutation(graphene.Mutation):
                 affected_envs[env.id] = env
         finally:
             for env in affected_envs.values():
-                env.save()
+                # Not the name: it was read before the writes
+                env.save(update_fields=["updated_at"])
 
         if created_secrets:
             ip_address, user_agent = get_resolver_request_meta(info.context)
@@ -1446,15 +1484,35 @@ class BulkEditSecretMutation(graphene.Mutation):
         updated_secrets = []
         affected_envs = {}
 
-        # Defer per-secret sync triggering; trigger once per env afterwards.
-        try:
+        with transaction.atomic():
+            # What is checked is what is replaced. Always in this order, as a rotation takes
+            # its own lock before those of its secrets, so that two can't block each other
+            ids = [secret_data.id for secret_data in secrets_data]
+            for rows in (
+                RotatingSecret.objects.filter(secrets__id__in=ids),
+                Secret.objects.filter(id__in=ids),
+            ):
+                list(
+                    rows.select_for_update(no_key=True, of=("self",))
+                    .order_by("id")
+                    .only("id")
+                )
+
+            # All of them before the first is written
+            rows, secrets, writes = {}, [], []
             for secret_data in secrets_data:
                 secret = Secret.objects.get(id=secret_data.id)
+                # A second entry for the same secret builds on the first
+                secret = rows.setdefault(secret.id, secret)
                 env = secret.environment
-                org = env.app.organisation
 
                 if not user_has_permission(
-                    info.context.user, "update", "Secrets", org, True, app=env.app
+                    info.context.user,
+                    "update",
+                    "Secrets",
+                    env.app.organisation,
+                    True,
+                    app=env.app,
                 ):
                     raise GraphQLError(
                         "You don't have permission to update secrets in this organisation"
@@ -1463,6 +1521,31 @@ class BulkEditSecretMutation(graphene.Mutation):
                 if not user_can_access_environment(info.context.user.userId, env.id):
                     raise GraphQLError("You don't have access to this environment")
 
+                secrets.append(secret)
+                # The rotation engine writes the values of its secrets
+                if secret.rotating_secret_id is None:
+                    path = normalize_path_string(secret_data.path or "/")
+                    keeps_value = secret.type == "sealed" and is_blank_ciphertext(
+                        secret_data.value
+                    )
+                    writes.append(
+                        (
+                            env,
+                            Write(
+                                secret.value if keeps_value else secret_data.value,
+                                secret.value,
+                                path != secret.path
+                                or secret_data.key_digest != secret.key_digest,
+                                secret.key,
+                            ),
+                        )
+                    )
+
+            _check_written_references(info.context.user, writes)
+
+            # Defer per-secret sync triggering; trigger once per env afterwards.
+            for secret, secret_data in zip(secrets, secrets_data):
+                env = secret.environment
                 # Enforce seal permanence
                 if secret.type == "sealed" and secret_data.type is not None and secret_data.type != "sealed":
                     raise GraphQLError("Sealed secrets cannot be unsealed. Delete and recreate the secret instead.")
@@ -1512,9 +1595,10 @@ class BulkEditSecretMutation(graphene.Mutation):
                 secret.save(trigger_sync=False)
                 updated_secrets.append(secret)
                 affected_envs[env.id] = env
-        finally:
-            for env in affected_envs.values():
-                env.save()
+
+        for env in affected_envs.values():
+            # Not the name: it was read before the writes
+            env.save(update_fields=["updated_at"])
 
         if updated_secrets:
             ip_address, user_agent = get_resolver_request_meta(info.context)

@@ -10,6 +10,8 @@ from graphql import GraphQLError
 from api.utils.syncing.gitlab import main as gitlab_main
 from backend.graphene.mutations import syncing as mutations
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 GITLAB_HOST = "https://gitlab.example.com"
 OTHER_GITLAB_HOST = "https://gitlab.other.example.com"
 
@@ -128,6 +130,7 @@ def sync_mocks(monkeypatch):
     def add_sync(sync_id, credential_id="cred-1", app_id="app-1", **options):
         sync = SimpleNamespace(
             id=sync_id,
+            path="/",
             service="gitlab_ci",
             deleted_at=None,
             authentication=credentials[credential_id] if credential_id else None,

@@ -13,6 +13,7 @@ from django.utils import timezone
 from django_rq import job
 from api.utils.crypto import encrypt_asymmetric
 from api.utils.organisation_deletion import organisation_is_locked
+from api.utils.reference_access import references_in
 from api.utils.resource_deletion import environment_is_locked
 from api.utils.secrets import get_environment_keys
 from api.utils.syncing.auth import get_credentials
@@ -124,6 +125,9 @@ def _materialise_secret_rows(rotating_secret, credential) -> None:
 
 
 def encrypt_values_for_env(values: dict, environment) -> dict:
+    if any(references_in(str(value)) for value in values.values()):
+        # A sync would put the secret it names in its place
+        raise ValueError("The provider returned a value that holds a reference")
     env_pubkey, _ = get_environment_keys(environment.id)
     return {k: encrypt_asymmetric(str(v), env_pubkey) for k, v in values.items()}
 

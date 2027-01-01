@@ -11,6 +11,8 @@ from unittest.mock import DEFAULT, MagicMock, patch
 import pytest
 from graphql import GraphQLError
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 _M = "backend.graphene.mutations.environment"
 _MODELS = ("SecretFolder", "Secret", "DynamicSecret", "RotatingSecret", "EnvironmentSync")
 

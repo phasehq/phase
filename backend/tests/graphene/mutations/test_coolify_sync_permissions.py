@@ -8,6 +8,8 @@ from graphql import GraphQLError
 
 from backend.graphene.mutations import syncing as mutations
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 
 SYNC_KWARGS = {
     "env_id": "env-1",

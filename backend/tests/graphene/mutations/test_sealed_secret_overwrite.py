@@ -12,6 +12,8 @@ from graphql import GraphQLError
 
 from api.utils.crypto import encrypt_asymmetric, is_blank_ciphertext, random_key_pair
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 _M = "backend.graphene.mutations.environment"
 
 _ENV_KEY = random_key_pair()[0].hex()
@@ -24,6 +26,8 @@ def _sealed_secret(rotating_secret_id=None):
         id="secret-1",
         environment=MagicMock(id="env-1"),
         path="/",
+        key="key",
+        key_digest="digest",
         type="sealed",
         rotating_secret_id=rotating_secret_id,
         version=1,
