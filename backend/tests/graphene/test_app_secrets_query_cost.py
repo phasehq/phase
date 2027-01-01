@@ -31,7 +31,7 @@ QUERY = """
 {
   appEnvironments(appId: "app-1", environmentId: null) {
     folders { id folderCount secretCount }
-    secrets { id tags { id } override { value isActive } }
+    secrets { id value tags { id } override { value isActive } }
   }
 }
 """
