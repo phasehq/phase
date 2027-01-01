@@ -1492,8 +1492,16 @@ class PublicServiceAccountTokenDetailView(APIView):
         token_name = token.name
         token_id_str = str(token.id)
         token_expires_at = token.expires_at
-        token.deleted_at = timezone.now()
-        token.save()
+
+        # Of two deletes at the same moment, only one finds it not deleted yet
+        now = timezone.now()
+        if not ServiceAccountToken.objects.filter(id=token.id, deleted_at=None).update(
+            deleted_at=now, updated_at=now
+        ):
+            return Response(
+                {"error": "Token not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         actor_type, actor_id, actor_meta = get_actor_info(request)
         ip_address, user_agent = get_resolver_request_meta(request)

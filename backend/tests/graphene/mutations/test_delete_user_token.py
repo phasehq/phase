@@ -5,6 +5,7 @@ and Admins have by default. A token can be deleted once: after that it is not
 found, also when the page that asks still lists it."""
 
 import json
+from unittest.mock import patch
 
 import pytest
 from django.core.cache import cache
@@ -203,6 +204,24 @@ def test_a_deleted_token_cannot_be_deleted_again(owner, admin):
     token.refresh_from_db()
     assert token.deleted_at == deleted_at
     assert _deletions(token) == 1
+
+
+def test_of_two_deletes_at_the_same_moment_one_finds_it_gone(owner, admin):
+    token, first = _token(admin), timezone.now()
+    lookup = UserToken.objects.get
+
+    def other_delete_finishes_now(**kwargs):
+        found = lookup(**kwargs)
+        UserToken.objects.filter(id=found.id).update(deleted_at=first)
+        return found
+
+    with patch.object(UserToken.objects, "get", side_effect=other_delete_finishes_now):
+        _assert_refused(_delete(owner, token.id), NOT_FOUND)
+
+    # The other delete's time stays, and this one writes no audit event
+    token.refresh_from_db()
+    assert token.deleted_at == first
+    assert _deletions(token) == 0
 
 
 def test_a_token_that_never_existed_is_not_found(owner):

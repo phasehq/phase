@@ -1,5 +1,6 @@
 import graphene
 from django.db import transaction
+from django.utils import timezone
 from graphql import GraphQLError
 from api.models import (
     App,
@@ -675,7 +676,12 @@ class DeleteServiceAccountTokenMutation(graphene.Mutation):
         sa_name = token.service_account.name
         sa_id = str(token.service_account.id)
 
-        token.delete()
+        # Of two deletes at the same moment, only one finds it not deleted yet
+        now = timezone.now()
+        if not ServiceAccountToken.objects.filter(id=token_id, deleted_at=None).update(
+            deleted_at=now, updated_at=now
+        ):
+            raise GraphQLError("Token not found")
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=token_org)
         ip_address, user_agent = get_resolver_request_meta(info.context)

@@ -832,7 +832,9 @@ class TestServiceAccountTokensCallerCeiling:
             )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
-        token.save.assert_called_once()
+        deleted = mock_token_model.objects.filter
+        deleted.assert_called_once_with(id=token.id, deleted_at=None)
+        deleted.return_value.update.assert_called_once()
         ceiling.assert_not_called()
 
 
