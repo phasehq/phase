@@ -411,6 +411,39 @@ describe('UpdateProviderCredentials', () => {
     expect(container.textContent).not.toContain('Save')
   })
 
+  test.each([
+    ['no values', { credentials: null, sealedCredentials: null }],
+    [
+      'only the visible values',
+      { credentials: '{"gitlab_host":"https://x"}', sealedCredentials: null },
+    ],
+    ['only the sealed values', { credentials: null, sealedCredentials: ['gitlab_token'] }],
+  ])('leaves only deleting if Phase can read %s', async (_, stored) => {
+    await renderEditable(
+      {
+        id: 'credential-1',
+        revision: 'revision-1',
+        name: 'GitLab',
+        ...stored,
+        provider: {
+          id: 'gitlab',
+          name: 'GitLab',
+          expectedCredentials: ['gitlab_host', 'gitlab_token'],
+          optionalCredentials: [],
+          nonSensitiveCredentials: ['gitlab_host'],
+          endpointCredentials: ['gitlab_host'],
+        },
+      },
+      { IntegrationCredentials: ['read', 'update', 'delete'] }
+    )
+
+    expect(container.textContent).toContain("Phase can't read the stored values")
+    expect(field('Name').disabled).toBe(true)
+    expect(field('GITLAB TOKEN').disabled).toBe(true)
+    expect(button('Save')).toBeUndefined()
+    expect(button('Delete')).toBeDefined()
+  })
+
   test('a Connection credential also needs the Agent Connections permission', async () => {
     const credential = {
       id: 'credential-1',
