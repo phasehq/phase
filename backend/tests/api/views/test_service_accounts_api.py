@@ -909,7 +909,7 @@ class TestServiceAccountTokensExpiresInValidation:
         (not converted via now+TTL like `expires_in` is)."""
         sa = self._wire_target_sa(mock_sa_model)
         request = self._post(
-            sa.id, {"name": "t", "expires_at": "2027-01-01T00:00:00Z"},
+            sa.id, {"name": "t", "expires_at": "2099-01-01T00:00:00Z"},
         )
 
         import datetime as _dt
@@ -917,7 +917,7 @@ class TestServiceAccountTokensExpiresInValidation:
         minted.id = uuid.uuid4()
         minted.name = "t"
         minted.created_at = "2026-01-01T00:00:00Z"
-        minted.expires_at = _dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
+        minted.expires_at = _dt.datetime(2099, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
 
         with patch(
             "api.views.service_accounts._mint_sa_token",
@@ -927,7 +927,7 @@ class TestServiceAccountTokensExpiresInValidation:
 
         assert response.status_code == status.HTTP_201_CREATED
         passed = mint.call_args.kwargs["expires_at"]
-        assert passed == _dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
+        assert passed == _dt.datetime(2099, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
 
     @patch("api.views.service_accounts._caller_can_manage_sa_tokens", return_value=True)
     @patch("api.views.service_accounts.ServiceAccount")
@@ -944,7 +944,7 @@ class TestServiceAccountTokensExpiresInValidation:
             sa.id,
             {
                 "name": "t",
-                "expires_at": "2027-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
                 "expires_in": 3600,  # would yield ~now+1h; must be ignored
             },
         )
@@ -954,7 +954,7 @@ class TestServiceAccountTokensExpiresInValidation:
         minted.id = uuid.uuid4()
         minted.name = "t"
         minted.created_at = "2026-01-01T00:00:00Z"
-        minted.expires_at = _dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
+        minted.expires_at = _dt.datetime(2099, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
 
         with patch(
             "api.views.service_accounts._mint_sa_token",
@@ -964,7 +964,7 @@ class TestServiceAccountTokensExpiresInValidation:
 
         assert response.status_code == status.HTTP_201_CREATED
         passed = mint.call_args.kwargs["expires_at"]
-        assert passed == _dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
+        assert passed == _dt.datetime(2099, 1, 1, 0, 0, 0, tzinfo=_dt.timezone.utc)
 
     @patch("api.views.service_accounts._caller_can_manage_sa_tokens", return_value=True)
     @patch("api.views.service_accounts.ServiceAccount")
