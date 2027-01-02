@@ -9,6 +9,10 @@ step; these guard the GraphQL edit mutation.
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 _M = "backend.graphene.mutations.environment"
 
 OLD_FOLDER = object()
@@ -27,6 +31,8 @@ def _secret(path="/", rotating_secret_id=None):
         id="secret-1",
         environment=env,
         path=path,
+        key="key",
+        key_digest="digest",
         folder=OLD_FOLDER,
         type="secret",
         rotating_secret_id=rotating_secret_id,

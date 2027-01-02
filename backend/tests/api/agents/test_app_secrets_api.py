@@ -376,6 +376,10 @@ PLAIN_TEXT = [
     "$Production.SHARED",
     "{Production.SHARED}",
     "${Production{.SHARED}",
+    "${Production.}",
+    "${.SHARED}",
+    "${::Production.SHARED}",
+    "${billing::Production.}",
 ]
 
 
@@ -550,7 +554,7 @@ def test_an_update_without_a_value_is_not_checked_for_references(writer):
 
 
 @pytest.mark.django_db
-def test_members_still_write_any_reference(lab):
+def test_members_write_references_to_what_they_can_read(lab):
     from rest_framework.test import APIClient
 
     client = APIClient()

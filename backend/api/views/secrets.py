@@ -29,6 +29,7 @@ from api.views.agents.app_secrets import (
     authorize_agent_secrets_call,
     refuse_agent_config_of_a_secret,
 )
+from api.utils.reference_access import ReferenceGuard, UnreadableReference, Write
 from api.utils.secret_read_log import log_secret_read
 
 from api.utils.crypto import encrypt_asymmetric, validate_encrypted_string
@@ -108,6 +109,54 @@ def _encrypted_write(secret, required=()):
             and "value" in secret["override"]
         )
     )
+
+
+def _refuse_unreadable_references(request, environment, writes):
+    """A 403 if one of `writes` takes a secret out of an environment the caller
+    can't read, else None."""
+
+    if request.auth.get("auth_type") == "Agent":
+        # authorize_agent_secrets_call has checked them, by what a Workflow can read
+        return None
+    account, is_sa = get_request_principal(request)
+    try:
+        ReferenceGuard(account, is_sa).check_writes(environment, writes)
+    except UnreadableReference as refusal:
+        return JsonResponse(
+            {"error": refusal.message}, status=status.HTTP_403_FORBIDDEN
+        )
+    return None
+
+
+def _refuse_unreadable_updates(request, environment, secrets, secret_objects):
+    """The same for an update of rows that are locked by now. What is left out of
+    an entry is written back as it was read, so it counts as sent."""
+
+    stored = Secret.objects.filter(deleted_at=None).in_bulk(
+        [secret_obj.id for secret_obj in secret_objects]
+    )
+    writes = []
+    for secret, read in zip(secrets, secret_objects):
+        value, now = secret.get("value", read.value), stored.get(read.id)
+        if now is None:
+            # Deleted since it was read, and written back as a new one
+            writes.append(Write(value))
+            continue
+        moves = _moves({"path": read.path, **secret}, now)
+        writes.append(Write(value, now.value, moves, now.key))
+    return _refuse_unreadable_references(request, environment, writes)
+
+
+def _moves(secret, stored):
+    """Whether an entry of an update gives the stored secret another path or key."""
+
+    if "key" in secret and secret["keyDigest"] != stored.key_digest:
+        return True
+    try:
+        return normalize_path_string(secret["path"]) != stored.path
+    except Exception:
+        # No usable path: the stored one stays
+        return False
 
 
 def _validate_override(override):
@@ -461,6 +510,12 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
         ):
             return JsonResponse({"error": "Duplicate secret found"}, status=409)
 
+        err = _refuse_unreadable_references(
+            request, env, [Write(secret["value"]) for secret in request_body["secrets"]]
+        )
+        if err is not None:
+            return err
+
         created_secrets = []
 
         # One transaction for every write, so a call that answers an error
@@ -596,6 +651,11 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                 .order_by("id")
                 .values_list("id", "type")
             )
+            err = _refuse_unreadable_updates(
+                request, env, request_body["secrets"], secret_objects
+            )
+            if err is not None:
+                return err
             refuse_agent_config_of_a_secret(
                 request,
                 request_body["secrets"],
@@ -1093,6 +1153,12 @@ class PublicSecretsView(_SecretLogMixin, APIView):
         if check_for_duplicates_blind(secrets, env):
             return JsonResponse({"error": "Duplicate secret found"}, status=409)
 
+        err = _refuse_unreadable_references(
+            request, env, [Write(secret["value"]) for secret in secrets]
+        )
+        if err is not None:
+            return err
+
         created_secrets = []
 
         # One transaction for every write, so a call that answers an error
@@ -1216,6 +1282,8 @@ class PublicSecretsView(_SecretLogMixin, APIView):
 
                 if check_for_duplicates_blind(secrets, env):
                     return JsonResponse({"error": "Duplicate secret found"}, status=409)
+            if "value" in secret:
+                secret["value"] = encrypt_asymmetric(secret["value"], env_pubkey)
             if "override" in secret:
                 secret["override"]["value"] = encrypt_asymmetric(
                     (secret["override"]["value"]), env_pubkey
@@ -1277,6 +1345,9 @@ class PublicSecretsView(_SecretLogMixin, APIView):
                 .order_by("id")
                 .values_list("id", flat=True)
             )
+            err = _refuse_unreadable_updates(request, env, secrets, secret_objects)
+            if err is not None:
+                return err
             _create_batch_folders(secrets, env.id)
             for secret, secret_obj in zip(secrets, secret_objects):
 
@@ -1284,9 +1355,7 @@ class PublicSecretsView(_SecretLogMixin, APIView):
                     secret["key"] = secret_obj.key
                     secret["keyDigest"] = secret_obj.key_digest
 
-                if "value" in secret:
-                    secret["value"] = encrypt_asymmetric(secret["value"], env_pubkey)
-                else:
+                if "value" not in secret:
                     secret["value"] = secret_obj.value
 
                 if "comment" in secret:

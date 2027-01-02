@@ -159,6 +159,7 @@ import {
   rotationSourceByEnv,
   RowListItem,
   snapshotHasDeploy,
+  withoutSaved,
   staleAppSecretEntries,
 } from '@/utils/appSecrets'
 import { appFolderRoute } from '@/utils/appLinks'
@@ -1914,6 +1915,7 @@ export const AppSecrets = ({
     const serverSecretsById = new Map(flattenAppSecrets(serverAppSecrets).map((s) => [s.id, s]))
     const secretsToCreate: SecretInput[] = []
     const secretsToUpdate: SecretInput[] = []
+    const stagedCreateIds = new Set<string>()
 
     await Promise.all(
       flattenAppSecrets(clientAppSecrets).map(async (clientSecret) => {
@@ -1953,8 +1955,10 @@ export const AppSecrets = ({
           type: clientSecret.type?.toLowerCase() || 'secret',
         }
 
-        if (isNewSecret) secretsToCreate.push(secretInput)
-        else secretsToUpdate.push({ ...secretInput, id })
+        if (isNewSecret) {
+          secretsToCreate.push(secretInput)
+          stagedCreateIds.add(id)
+        } else secretsToUpdate.push({ ...secretInput, id })
       })
     )
 
@@ -1962,6 +1966,8 @@ export const AppSecrets = ({
       const { data, errors } = await bulkProcessSecrets({
         variables: { secretsToCreate, secretsToUpdate, secretsToDelete },
         refetchQueries: [{ query: GetAppSyncStatus, variables: { appId: app } }],
+        // Creates, edits and deletes stand alone: one can be refused and the others saved
+        errorPolicy: 'all',
       })
 
       // Its new values come back with real ids, which a rebase would read as fresh edits
@@ -1978,8 +1984,14 @@ export const AppSecrets = ({
         }
         landed = new Promise((resolve) => (deployLandedRef.current = resolve))
       }
-      if (!landed) await refetch()
-      else {
+      if (!landed) {
+        const created = data?.createSecrets ? stagedCreateIds : new Set<string>()
+        const deleted = new Set<string>(data?.deleteSecrets ? secretsToDelete : [])
+        setClientAppSecrets((prev) => withoutSaved(prev, { created, deleted }))
+        await refetch()
+        // What was refused stays staged, and the reason is already on screen
+        throw new Error(errors?.[0]?.message ?? 'The deploy was refused')
+      } else {
         // Saved, but the rows on the page are from before it until they are read again. The editor
         // stays off for as long as that takes: an edit made on them would deploy their old values
         // back, and deploying again would send the creates twice

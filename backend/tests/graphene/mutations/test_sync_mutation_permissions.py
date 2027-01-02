@@ -9,6 +9,8 @@ from graphql import GraphQLError
 
 from backend.graphene.mutations import syncing as mutations
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 
 def _make_info(user_id="actor-1"):
     info = MagicMock()

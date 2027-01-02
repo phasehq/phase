@@ -67,6 +67,7 @@ from graphene.types.argument import to_arguments
 from graphene.types.generic import GenericScalar
 from graphene.utils.str_converters import to_camel_case
 from graphql import GraphQLError, GraphQLList, GraphQLNonNull, coerce_input_value
+from api.utils.reference_access import ReferenceGuard, UnreadableReference
 from api.utils.agent_credentials import (
     CredentialResolutionError,
     credential_sets_endpoint,
@@ -185,6 +186,12 @@ class InitEnvSync(graphene.Mutation):
                 server_key.identity_key = key.identity_key
                 server_key.deleted_at = None
                 server_key.save()
+
+            # From now on the server can read what the secrets refer to
+            try:
+                ReferenceGuard(user).check_app(app)
+            except UnreadableReference as refusal:
+                raise GraphQLError(refusal.message) from refusal
 
         # Only audit the actual transition, not idempotent re-enables.
         if not was_enabled:
@@ -958,6 +965,13 @@ def _input_type(schema, graphene_type):
     return schema.get_type(graphene_type._meta.name)
 
 
+def _check_synced_references(user, environment, path):
+    try:
+        ReferenceGuard(user).check_sync(environment, path)
+    except UnreadableReference as refusal:
+        raise GraphQLError(refusal.message) from refusal
+
+
 class SyncMutation(graphene.Mutation):
     """
     Creates a sync to one service. A subclass takes the service's options as
@@ -1076,6 +1090,9 @@ class SyncMutation(graphene.Mutation):
         ):
             raise GraphQLError("You don't have permission to create Integrations")
 
+        path = normalize_path_string(path)
+        _check_synced_references(info.context.user, env, path)
+
         options = cls.look_up_options(info.context.user, authentication, options)
 
         conflict = cls.find_conflict(env, authentication, options)
@@ -1084,7 +1101,7 @@ class SyncMutation(graphene.Mutation):
 
         sync = EnvironmentSync.objects.create(
             environment=env,
-            path=normalize_path_string(path),
+            path=path,
             service=cls.service,
             options=options,
             authentication_id=credential_id,
@@ -1832,8 +1849,14 @@ class UpdateSyncAuthentication(graphene.Mutation):
                 env_sync.options = forget_gitlab_resource_id(env_sync.options)
                 update_fields.append("options")
 
-        env_sync.authentication_id = credential_id
-        env_sync.save(update_fields=update_fields)
+        with transaction.atomic():
+            # By the locked row: an edit may have moved the sync since
+            locked = EnvironmentSync.objects.select_for_update().get(id=env_sync.id)
+            _check_synced_references(
+                info.context.user, locked.environment, locked.path
+            )
+            env_sync.authentication_id = credential_id
+            env_sync.save(update_fields=update_fields)
 
         return UpdateSyncAuthentication(sync=env_sync)
 
@@ -1968,6 +1991,8 @@ class UpdateSync(graphene.Mutation):
                 env_sync.options = forget_gitlab_resource_id(env_sync.options)
                 changed.append("options")
             if changed:
+                # By the locked row: another edit may have changed the rest of it
+                _check_synced_references(user, env_sync.environment, env_sync.path)
                 env_sync.save(update_fields=[*changed, "updated_at"])
 
         if changed and env_sync.is_active:

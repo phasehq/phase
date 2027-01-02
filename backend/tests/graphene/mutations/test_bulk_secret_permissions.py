@@ -16,6 +16,8 @@ from backend.graphene.mutations.environment import (
     BulkEditSecretMutation,
 )
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 ENV_MUTATIONS = "backend.graphene.mutations.environment"
 
 

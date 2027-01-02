@@ -600,6 +600,23 @@ export const snapshotHasDeploy = (snapshot: AppSecret[], deployed: DeployedChang
   return true
 }
 
+/**
+ * The staged rows without what a partly refused deploy did save: its creates, its deletes and its
+ * edits are each saved together or not at all. Deployed again, a saved create would be there twice.
+ */
+export const withoutSaved = (
+  rows: AppSecret[],
+  saved: { created: ReadonlySet<string>; deleted: ReadonlySet<string> }
+): AppSecret[] => {
+  const isSaved = (secret: SecretType | null) =>
+    secret !== null && (saved.created.has(secret.id) || saved.deleted.has(secret.id))
+  return rows.flatMap((row) => {
+    if (!row.envs.some((entry) => isSaved(entry.secret))) return [row]
+    const envs = row.envs.map((entry) => (isSaved(entry.secret) ? { ...entry, secret: null } : entry))
+    return envs.some((entry) => entry.secret) ? [{ ...row, envs }] : []
+  })
+}
+
 export type DeployWait = {
   /** How long one read may take before another is sent */
   answersWithin: number

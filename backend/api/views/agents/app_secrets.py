@@ -8,7 +8,6 @@ names the Agent, its token and its Workflow.
 
 import json
 import logging
-import re
 from uuid import uuid4
 
 from django.utils import timezone
@@ -38,15 +37,12 @@ from api.utils.agent_app_access import (
 from api.utils.agent_config import APP_SERVICE_TYPE
 from api.utils.crypto import decrypt_asymmetric, validate_encrypted_string
 from api.utils.device_proof import DeviceProofRejected
+from api.utils.reference_access import ReferenceWalk, references_in
 from api.utils.rest import get_token_type
 from api.utils.secrets import (
     compute_key_digest,
-    decompose_path_and_key,
     get_environment_keys,
-    get_or_compute_crypto_context,
     normalize_path_string,
-    reference_target_environments,
-    resolve_secret_value,
 )
 
 
@@ -59,9 +55,6 @@ INVALID_TOKEN_MESSAGE = (
 DYNAMIC_UNSUPPORTED_MESSAGE = "Dynamic secrets are not available to Agents yet."
 # Query parameters of the secrets API that ask for dynamic secrets or leases.
 _DYNAMIC_PARAMETERS = ("dynamic", "include_dynamic", "lease", "lease_ttl")
-# One ${...} with no brace inside, as the resolver's own scan reads a value. It
-# cannot backtrack, so it is safe on a value an Agent supplies.
-_REFERENCE_BODY = re.compile(r"\$\{([^{}]+)\}")
 # Every later read of the environment looks each reference up.
 MAX_REFERENCES_PER_VALUE = 100
 _SECRET_TYPES = tuple(name for name, _ in Secret.SECRET_TYPE_CHOICES)
@@ -154,52 +147,6 @@ def _body_has_override(request):
     return any("override" in secret for secret in _body_secrets(request))
 
 
-class _ReferenceReader(AgentSecretsReader):
-    """Notes when resolving a reference reaches an environment the Workflow
-    cannot read."""
-
-    refused = False
-
-    def can_read_environment(self, environment_id):
-        readable = super().can_read_environment(environment_id)
-        if not readable:
-            self.refused = True
-        return readable
-
-
-def _referenced_key(body):
-    """The path and key a reference names, from the text between its braces."""
-
-    if "." not in body:
-        return body
-    separator = body.find("::", 1)
-    return body[body.find(".", separator + 3 if separator != -1 else 0) + 1 :]
-
-
-def _leads_outside_readable(reader, environment, composed_key, contexts):
-    """Whether the secret a reference names resolves, at any step, through an
-    environment the Workflow cannot read. The resolver ends a cycle or a chain
-    that is too deep, so this always finishes."""
-
-    try:
-        path, key_name = decompose_path_and_key(composed_key)
-        resolve_secret_value(
-            environment,
-            path,
-            key_name,
-            crypto_context=get_or_compute_crypto_context(environment, contexts),
-            account=reader,
-            context_cache=contexts,
-        )
-    except Secret.DoesNotExist:
-        # Nothing is there to follow.
-        return False
-    except Exception:
-        # A target that cannot be followed to its end is not written.
-        return True
-    return reader.refused
-
-
 def _moves_path(secret, stored):
     try:
         return stored.path != normalize_path_string(secret["path"])
@@ -274,7 +221,7 @@ def _has_unknown_type(request):
 
 def _holds_too_many_references(secrets):
     return any(
-        len(set(_REFERENCE_BODY.findall(secret["value"]))) > MAX_REFERENCES_PER_VALUE
+        len(references_in(secret["value"])) > MAX_REFERENCES_PER_VALUE
         for secret in secrets
         if isinstance(secret.get("value"), str)
     )
@@ -350,23 +297,16 @@ def _refers_outside_readable(secrets, method, workflow, environment):
     A reference keeps resolving after the access that wrote it ends, as it does
     for members."""
 
-    reader = _ReferenceReader(workflow)
+    reader = AgentSecretsReader(workflow)
+    walk = ReferenceWalk(
+        lambda target: reader.can_read_environment(target.id), strict=True
+    )
     values = [
         secret["value"] for secret in secrets if isinstance(secret.get("value"), str)
     ]
     if method == "PUT":
         values += _moved_values(secrets, environment)
-    contexts = {}
-    for value in values:
-        for body in dict.fromkeys(_REFERENCE_BODY.findall(value)):
-            for target in reference_target_environments(f"${{{body}}}", environment):
-                if target is None or not reader.can_read_environment(target.id):
-                    return True
-                if _leads_outside_readable(
-                    reader, target, _referenced_key(body), contexts
-                ):
-                    return True
-    return False
+    return walk.first_unreadable([(value, environment, ()) for value in values]) is not None
 
 
 def _require_environment_key(workflow, environment, call):

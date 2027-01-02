@@ -23,6 +23,8 @@ from api.utils.syncing.gcp.auth import (
 from backend.graphene import types
 from backend.graphene.mutations import syncing as mutations
 
+pytestmark = pytest.mark.usefixtures("no_reference_checks")
+
 PROVIDER = "projects/123456789012/locations/global/workloadIdentityPools/phase/providers/phase-console"
 GLOBAL_KEY = "projects/kms-proj/locations/global/keyRings/ring/cryptoKeys/key"
 
