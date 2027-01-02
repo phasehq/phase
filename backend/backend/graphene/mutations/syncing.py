@@ -191,7 +191,7 @@ class InitEnvSync(graphene.Mutation):
             try:
                 ReferenceGuard(user).check_app(app)
             except UnreadableReference as refusal:
-                raise GraphQLError(str(refusal)) from refusal
+                raise GraphQLError(refusal.message) from refusal
 
         # Only audit the actual transition, not idempotent re-enables.
         if not was_enabled:
@@ -969,7 +969,7 @@ def _check_synced_references(user, environment, path):
     try:
         ReferenceGuard(user).check_sync(environment, path)
     except UnreadableReference as refusal:
-        raise GraphQLError(str(refusal)) from refusal
+        raise GraphQLError(refusal.message) from refusal
 
 
 class SyncMutation(graphene.Mutation):

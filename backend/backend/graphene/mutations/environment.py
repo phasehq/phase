@@ -1217,7 +1217,7 @@ class UpdateSecretFolderMutation(graphene.Mutation):
             try:
                 ReferenceGuard(user).check_move(env, old_full)
             except UnreadableReference as refusal:
-                raise GraphQLError(str(refusal)) from refusal
+                raise GraphQLError(refusal.message) from refusal
 
             if (
                 SecretFolder.objects.filter(environment=env, path=new_parent, name=new_name)
@@ -1335,7 +1335,7 @@ def _check_written_references(user, writes):
         for env, env_writes in by_environment.values():
             guard.check_writes(env, env_writes)
     except UnreadableReference as refusal:
-        raise GraphQLError(str(refusal)) from refusal
+        raise GraphQLError(refusal.message) from refusal
 
 
 class BulkCreateSecretMutation(graphene.Mutation):

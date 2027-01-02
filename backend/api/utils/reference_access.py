@@ -29,8 +29,12 @@ BATCH = 500
 
 
 class UnreadableReference(Exception):
-    """A reference leads to an environment the caller can't read. The message is
-    for them."""
+    """A reference leads to an environment the caller can't read. `message` is
+    written for them."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
 
 
 def references_in(value):

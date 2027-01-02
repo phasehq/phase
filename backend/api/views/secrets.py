@@ -123,7 +123,7 @@ def _refuse_unreadable_references(request, environment, writes):
         ReferenceGuard(account, is_sa).check_writes(environment, writes)
     except UnreadableReference as refusal:
         return JsonResponse(
-            {"error": str(refusal)}, status=status.HTTP_403_FORBIDDEN
+            {"error": refusal.message}, status=status.HTTP_403_FORBIDDEN
         )
     return None
 
