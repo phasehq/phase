@@ -59,7 +59,7 @@ import {
   FaSearch,
   FaTimesCircle,
 } from 'react-icons/fa'
-import { FaArrowsRotate, FaBolt, FaCircle, FaXmark } from 'react-icons/fa6'
+import { FaArrowsRotate, FaBolt, FaCircle, FaWandMagicSparkles, FaXmark } from 'react-icons/fa6'
 import { TbColumnInsertRight, TbDownload } from 'react-icons/tb'
 import clsx from 'clsx'
 import { toast } from 'react-toastify'
@@ -73,6 +73,8 @@ import MultiEnvImportDialog, {
   ImportDialogHandle,
 } from '@/components/environments/secrets/import/MultiEnvImportDialog'
 import { EnvFileDropHint } from '@/components/environments/secrets/import/EnvFileDropHint'
+import { GenerateSecretDialog } from '@/components/environments/secrets/GenerateValueDialog'
+import { SecretFormat, generateSecretValue } from '@/utils/secretGenerator'
 import SortMenu from '@/components/environments/secrets/SortMenu'
 import FilterMenu from '@/components/environments/secrets/FilterMenu'
 import { PathBreadcrumbs } from '@/components/environments/secrets/PathBreadcrumbs'
@@ -451,6 +453,7 @@ export const AppSecrets = ({
   const importDialogRef = useRef<ImportDialogHandle>(null)
   const refWarningDialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   const newFolderDialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
+  const generateSecretRef = useRef<{ openModal: () => void }>(null)
   const envPickerRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
   const [newGroupKind, setNewGroupKind] = useState<GroupKind>('rotation')
   const upsellDialogRef = useRef<{ openModal: () => void; closeModal: () => void }>(null)
@@ -967,7 +970,8 @@ export const AppSecrets = ({
     (
       initialKey: string = '',
       type: ApiSecretTypeChoices = ApiSecretTypeChoices.Secret,
-      value = '',
+      // One value for every env, or each env's own
+      value: string | ((env: EnvironmentType, index: number) => string) = '',
       path: string = secretPath
     ) => {
       const editable = editableEnvIdsRef.current
@@ -978,15 +982,34 @@ export const AppSecrets = ({
           key: initialKey,
           path,
           // Created in the checked envs only — what you see is what you deploy
-          envs: environmentsRef.current.map((env) => ({
+          envs: environmentsRef.current.map((env, index) => ({
             env,
-            secret: editable.has(env.id) ? newEnvSecret(env, initialKey, path, { type, value }) : null,
+            secret: editable.has(env.id)
+              ? newEnvSecret(env, initialKey, path, {
+                  type,
+                  value: typeof value === 'function' ? value(env, index) : value,
+                })
+              : null,
           })),
         },
         ...prev,
       ])
     },
     [secretPath]
+  )
+
+  // A new secret with a generated value: the one previewed in the first env shown, and each other
+  // env's own in the same format
+  const handleAddGeneratedSecret = useCallback(
+    (value: string, format: SecretFormat) => {
+      const values = new Map(
+        environmentsRef.current
+          .filter((env) => editableEnvIdsRef.current.has(env.id))
+          .map((env, index) => [env.id, index === 0 ? value : generateSecretValue(format)])
+      )
+      handleAddNewClientSecret('', ApiSecretTypeChoices.Secret, (env) => values.get(env.id) ?? '')
+    },
+    [handleAddNewClientSecret]
   )
 
   // "+" on a folder row: a new secret inside it, with the folder opened to show it
@@ -2385,6 +2408,12 @@ export const AppSecrets = ({
               Reference a secret
             </NewMenuItem>
             <NewMenuItem
+              icon={FaWandMagicSparkles}
+              onClick={() => generateSecretRef.current?.openModal()}
+            >
+              Generate a secret
+            </NewMenuItem>
+            <NewMenuItem
               icon={FaFolderPlus}
               onClick={() => newFolderDialogRef.current?.openModal()}
             >
@@ -3003,6 +3032,12 @@ export const AppSecrets = ({
             ref={importDialogRef}
           />
         )}
+
+        <GenerateSecretDialog
+          ref={generateSecretRef}
+          envCount={checkedEnvironments.length}
+          onUse={handleAddGeneratedSecret}
+        />
 
         <GenericDialog
           ref={newFolderDialogRef}
