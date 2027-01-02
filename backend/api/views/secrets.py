@@ -264,7 +264,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
             key_digest = request.headers["keydigest"]
             if key_digest:
                 secrets_filter["key_digest"] = key_digest
-        except:
+        except Exception:
             pass
 
         # Filter by path
@@ -273,7 +273,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
             if path:
                 path = normalize_path_string(path)
                 secrets_filter["path"] = path
-        except:
+        except Exception:
             pass
 
         # Filter by tags
@@ -287,7 +287,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                 )
                 # Filter secrets based on these tags
                 secrets_filter["tags__in"] = tags
-        except:
+        except Exception:
             pass
 
         secrets = list(
@@ -450,7 +450,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
             secret.pop("id", None)
             try:
                 path = normalize_path_string(secret["path"])
-            except:
+            except Exception:
                 path = "/"
             if (path, secret["keyDigest"]) in named:
                 return JsonResponse({"error": "Duplicate secret found"}, status=409)
@@ -489,7 +489,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
                 try:
                     path = normalize_path_string(secret["path"])
-                except:
+                except Exception:
                     path = "/"
 
                 folder = None
@@ -614,7 +614,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
                     secret["key"] = secret_obj.key
                     try:
                         secret["keyDigest"] = secret_obj.key_digest
-                    except:
+                    except Exception:
                         transaction.set_rollback(True)
                         return JsonResponse(
                             {"error": "A key was supplied without a digest"}, status=400
@@ -667,7 +667,7 @@ class E2EESecretsView(_SecretLogMixin, AgentSecretsMixin, APIView):
 
                     secret_data["path"] = path
                     secret_data["folder"] = folder
-                except:
+                except Exception:
                     pass
 
                 for key, value in secret_data.items():
@@ -1104,7 +1104,7 @@ class PublicSecretsView(_SecretLogMixin, APIView):
 
                 try:
                     path = normalize_path_string(secret["path"])
-                except:
+                except Exception:
                     path = "/"
 
                 folder = None
@@ -1316,7 +1316,7 @@ class PublicSecretsView(_SecretLogMixin, APIView):
 
                     secret_data["path"] = path
                     secret_data["folder"] = folder
-                except:
+                except Exception:
                     pass
 
                 for key, value in secret_data.items():
