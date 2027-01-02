@@ -129,6 +129,7 @@ def handle_organisation_restored(organisation_id):
     _resume_syncs(organisation)
 
     if _is_cloud():
+        from ee.billing.seats import schedule_seat_sync
         from ee.billing.stripe import resume_subscriptions_cancelled_for_deletion
 
         with _billing_lock(organisation_id):
@@ -151,6 +152,9 @@ def handle_organisation_restored(organisation_id):
                     f"subscription ended while it was pending deletion "
                     f"({', '.join(ended)}). The owner needs to subscribe again."
                 )
+
+        # Seat changes from just before the deletion were not billed.
+        schedule_seat_sync(organisation)
 
 
 def _resume_rotations(organisation):

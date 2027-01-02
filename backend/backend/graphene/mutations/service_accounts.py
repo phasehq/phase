@@ -35,7 +35,7 @@ from api.utils.rest import get_resolver_request_meta
 from backend.graphene.mutations.webauth import create_token, session_for_pin
 from backend.graphene.types import ServiceAccountTokenType, ServiceAccountType
 from datetime import datetime, timezone as dt_timezone
-from django.conf import settings
+from ee.billing.seats import schedule_seat_sync
 
 
 class ServiceAccountHandlerInput(graphene.InputObjectType):
@@ -211,10 +211,7 @@ class CreateServiceAccountMutation(graphene.Mutation):
                 for app in App.objects.filter(id__in=app_ids, sse_enabled=True):
                     provision_team_environment_keys(team, app, members=[membership])
 
-        if settings.APP_HOST == "cloud":
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(org)
+        schedule_seat_sync(org)
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org)
         ip_address, user_agent = get_resolver_request_meta(info.context)
@@ -510,10 +507,7 @@ class DeleteServiceAccountMutation(graphene.Mutation):
 
         service_account.delete()
 
-        if settings.APP_HOST == "cloud":
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(sa_org)
+        schedule_seat_sync(sa_org)
 
         actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=sa_org)
         ip_address, user_agent = get_resolver_request_meta(info.context)

@@ -64,6 +64,7 @@ from api.utils.service_accounts import (
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from backend.quotas import can_use_teams
+from ee.billing.seats import schedule_seat_sync
 
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
@@ -71,12 +72,9 @@ from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
 from rest_framework.response import Response
 from rest_framework import status
 from djangorestframework_camel_case.render import CamelCaseJSONRenderer
-from django.conf import settings
 from django.db import transaction
 
 logger = logging.getLogger(__name__)
-
-CLOUD_HOSTED = settings.APP_HOST == "cloud"
 
 
 def _serialize_sa(sa):
@@ -552,10 +550,7 @@ class PublicServiceAccountsView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if CLOUD_HOSTED:
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(org)
+        schedule_seat_sync(org)
 
         # --- Mint an initial token (token_name already validated above) ---
         created_by = None
@@ -776,10 +771,7 @@ class PublicServiceAccountDetailView(APIView):
         org = sa.organisation
         sa.delete()
 
-        if CLOUD_HOSTED:
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(org)
+        schedule_seat_sync(org)
 
         # Audit log
         actor_type, actor_id, actor_meta = get_actor_info(request)

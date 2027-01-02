@@ -153,9 +153,9 @@ def test_update_sa_keeping_current_role_skips_ceiling(
 @patch("backend.graphene.mutations.service_accounts.ServiceAccountHandler")
 @patch("backend.graphene.mutations.service_accounts.ServiceAccount")
 @patch("backend.graphene.mutations.service_accounts.transaction")
-@patch("backend.graphene.mutations.service_accounts.settings")
+@patch("backend.graphene.mutations.service_accounts.schedule_seat_sync")
 def test_create_sa_within_ceiling_succeeds(
-    mock_settings,
+    _mock_seats,
     _mock_tx,
     mock_sa_model,
     _mock_handler_model,
@@ -172,7 +172,6 @@ def test_create_sa_within_ceiling_succeeds(
         CreateServiceAccountMutation,
     )
 
-    mock_settings.APP_HOST = "selfhosted"
     mock_org_model.objects.get.return_value = MagicMock()
     mock_member_model.objects.get.return_value = _actor_member("manager")
 
@@ -277,9 +276,9 @@ def test_team_create_rejects_role_above_union_ceiling(
 @patch("backend.graphene.mutations.service_accounts.ServiceAccountHandler")
 @patch("backend.graphene.mutations.service_accounts.ServiceAccount")
 @patch("backend.graphene.mutations.service_accounts.transaction")
-@patch("backend.graphene.mutations.service_accounts.settings")
+@patch("backend.graphene.mutations.service_accounts.schedule_seat_sync")
 def test_team_create_union_ceiling_covers_role_neither_role_covers_alone(
-    mock_settings,
+    _mock_seats,
     _mock_tx,
     mock_sa_model,
     _mock_handler_model,
@@ -299,7 +298,6 @@ def test_team_create_union_ceiling_covers_role_neither_role_covers_alone(
         CreateServiceAccountMutation,
     )
 
-    mock_settings.APP_HOST = "selfhosted"
     mock_org_model.objects.get.return_value = MagicMock()
     actor = _actor_member("developer")
     mock_member_model.objects.get.return_value = actor
@@ -398,9 +396,9 @@ ORG_DELETE_ROLE = {"permissions": {"Organisation": ["delete"]}, "app_permissions
 @patch("backend.graphene.mutations.service_accounts.ServiceAccountHandler")
 @patch("backend.graphene.mutations.service_accounts.ServiceAccount")
 @patch("backend.graphene.mutations.service_accounts.transaction")
-@patch("backend.graphene.mutations.service_accounts.settings")
+@patch("backend.graphene.mutations.service_accounts.schedule_seat_sync")
 def test_create_sa_global_access_actor_exempt_from_ceiling(
-    mock_settings,
+    _mock_seats,
     _mock_tx,
     mock_sa_model,
     _mock_handler_model,
@@ -417,7 +415,6 @@ def test_create_sa_global_access_actor_exempt_from_ceiling(
         CreateServiceAccountMutation,
     )
 
-    mock_settings.APP_HOST = "selfhosted"
     mock_org_model.objects.get.return_value = MagicMock()
     # Admin lacks Organisation:delete in its own template but has
     # global_access — the delegation escape hatch

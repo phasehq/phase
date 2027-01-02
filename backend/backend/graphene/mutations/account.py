@@ -33,6 +33,7 @@ from api.utils.reauth import (
 from api.utils.rest import get_resolver_request_meta
 from backend.graphene.queries.account import compute_account_deletion_blockers
 from backend.graphene.types import OrgKeyringInput
+from ee.billing.seats import schedule_seat_sync
 
 logger = logging.getLogger(__name__)
 
@@ -242,22 +243,8 @@ class DeleteAccountMutation(graphene.Mutation):
                 )
 
             def _post_commit():
-                if settings.APP_HOST == "cloud":
-                    from ee.billing.stripe import update_stripe_subscription_seats
-
-                    for organisation in organisations:
-                        # Guard each org so one failure can't skip the rest
-                        # or the account-deleted email below. (The callee
-                        # raises ValueError for orgs with no Stripe
-                        # subscription.)
-                        try:
-                            update_stripe_subscription_seats(organisation)
-                        except Exception:
-                            logger.exception(
-                                "Failed to update Stripe seats for org %s "
-                                "after account deletion",
-                                organisation.id,
-                            )
+                for organisation in organisations:
+                    schedule_seat_sync(organisation)
 
                 from api.emails import send_account_deleted_email
 

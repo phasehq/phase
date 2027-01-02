@@ -1496,12 +1496,11 @@ _PATCH_RENAME = make_patch_op([{"op": "replace", "path": "displayName", "value":
 
 
 class TestSeatSync:
-    """On cloud, a SCIM request that adds or removes an org member updates
-    the seat count once, as invite acceptance and member removal do."""
+    """A SCIM request that adds or removes an org member schedules one seat
+    sync, as invite acceptance and member removal do."""
 
     @pytest.fixture(autouse=True)
-    def views(self, settings):
-        settings.APP_HOST = "cloud"
+    def views(self):
         with patch(f"{_P}.log_scim_event"), patch(
             f"{_P}.serialize_scim_user", return_value={}
         ), patch(f"{_P}.can_add_account", return_value=True), patch(
@@ -1518,7 +1517,7 @@ class TestSeatSync:
 
     @pytest.fixture
     def update_seats(self):
-        with patch("ee.billing.stripe.update_stripe_subscription_seats") as m:
+        with patch(f"{_P}.schedule_seat_sync") as m:
             yield m
 
     def _create(self, client, active=True):
@@ -1619,22 +1618,3 @@ class TestSeatSync:
         alice, resp = self._send(scim_client, views, "patch", body)
         assert resp.status_code == 400
         update_seats.assert_called_once_with(alice.organisation)
-
-    def test_seat_update_error_does_not_fail_the_request(
-        self, views, update_seats, scim_client, mock_organisation
-    ):
-        views.provision.return_value = make_mock_scim_user(organisation=mock_organisation)
-        update_seats.side_effect = ValueError("Organisation must have a Stripe subscription ID.")
-
-        with patch(f"{_P}.logger") as logger:
-            assert self._create(scim_client).status_code == 201
-        logger.exception.assert_called_once()
-
-    def test_self_hosted_skips_seats(
-        self, settings, views, update_seats, scim_client, mock_organisation
-    ):
-        settings.APP_HOST = "self"
-        views.provision.return_value = make_mock_scim_user(organisation=mock_organisation)
-
-        assert self._create(scim_client).status_code == 201
-        update_seats.assert_not_called()

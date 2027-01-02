@@ -124,8 +124,16 @@ def resume_work():
         yield MagicMock(rotations=rotations, syncs=syncs)
 
 
+@pytest.fixture
+def seat_sync():
+    with patch("ee.billing.seats.schedule_seat_sync") as schedule:
+        yield schedule
+
+
 class TestOrganisationRestored:
-    def test_resumes_subscriptions_on_cloud(self, notify, resume_work, billing_lock):
+    def test_resumes_subscriptions_on_cloud(
+        self, notify, resume_work, billing_lock, seat_sync
+    ):
         org = _org()
         with patch.object(jobs, "_get_organisation", return_value=org), patch.object(
             jobs, "_is_cloud", return_value=True
@@ -137,11 +145,13 @@ class TestOrganisationRestored:
 
         billing_lock.assert_called_once_with("org-1")
         resume.assert_called_once_with(org)
+        # Seats changed just before the deletion were not billed.
+        seat_sync.assert_called_once_with(org)
         notify.assert_called_once()
         assert "restored" in notify.call_args[0][0]
 
     def test_alerts_when_a_subscription_ended_while_pending_deletion(
-        self, notify, resume_work, billing_lock
+        self, notify, resume_work, billing_lock, seat_sync
     ):
         with patch.object(jobs, "_get_organisation", return_value=_org()), patch.object(
             jobs, "_is_cloud", return_value=True

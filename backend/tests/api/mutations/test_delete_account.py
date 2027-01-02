@@ -4,6 +4,7 @@ lease revocation, and the DeleteAccountMutation execution order."""
 import pytest
 from unittest.mock import MagicMock, patch, ANY
 from django.db.models import Q
+from django.test import override_settings
 from graphql import GraphQLError
 
 
@@ -307,7 +308,7 @@ class TestDeleteAccountMutation:
     @patch("backend.graphene.mutations.account.AgentMembership")
     @patch("backend.graphene.mutations.account.AgentToken")
     @patch("api.emails.send_account_deleted_email")
-    @patch("ee.billing.stripe.update_stripe_subscription_seats")
+    @patch("backend.graphene.mutations.account.schedule_seat_sync")
     @patch("backend.graphene.mutations.account.settings")
     def test_happy_path_executes_in_order(
         self,
@@ -394,18 +395,19 @@ class TestDeleteAccountMutation:
         mock_email.assert_called_once_with("alice@example.com", "Alice Test")
         mock_logout.assert_called_once()
 
+    @patch("backend.graphene.mutations.account.Agent")
     @patch("backend.graphene.mutations.account.AgentMembership")
     @patch("backend.graphene.mutations.account.AgentToken")
     @patch("api.emails.send_account_deleted_email")
-    @patch("ee.billing.stripe.update_stripe_subscription_seats")
-    @patch("backend.graphene.mutations.account.settings")
+    @patch("ee.billing.seats._enqueue_seat_sync")
+    @override_settings(APP_HOST="self")
     def test_self_hosted_skips_stripe(
         self,
-        mock_settings,
         mock_seats,
         mock_email,
         mock_agent_token,
         mock_agent_membership,
+        mock_agent,
         mock_blockers,
         mock_fresh,
         mock_transaction,
@@ -419,9 +421,10 @@ class TestDeleteAccountMutation:
         mock_meta,
         mock_logout,
     ):
-        mock_settings.APP_HOST = "self"
         mock_transaction.on_commit.side_effect = lambda cb: cb()
-        self._setup(mock_blockers, mock_lease_model, mock_om)
+        self._setup(
+            mock_blockers, mock_lease_model, mock_om, memberships=[MagicMock(id="m1")]
+        )
         user = _make_user()
 
         result = self._mutate(_make_info(user))

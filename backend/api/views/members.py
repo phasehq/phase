@@ -1,7 +1,6 @@
 import logging
 from datetime import timedelta
 
-from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.utils import timezone
@@ -53,10 +52,10 @@ from api.utils.rest import (
 from api.throttling import PlanBasedRateThrottle
 from api.utils.access.middleware import IsIPAllowed
 from backend.quotas import can_add_account
+from ee.billing.seats import schedule_seat_sync
 
 logger = logging.getLogger(__name__)
 
-CLOUD_HOSTED = settings.APP_HOST == "cloud"
 INVITE_EXPIRY_DAYS = 14
 
 
@@ -431,10 +430,7 @@ class PublicMemberDetailView(APIView):
         else:
             member.delete()
 
-        if CLOUD_HOSTED:
-            from ee.billing.stripe import update_stripe_subscription_seats
-
-            update_stripe_subscription_seats(org)
+        schedule_seat_sync(org)
 
         actor_type, actor_id, actor_meta = get_actor_info(request)
         ip_address, user_agent = get_resolver_request_meta(request)
