@@ -181,7 +181,7 @@ def check_for_duplicates_blind(secrets, environment):
         if "keyDigest" in secret:
             try:
                 path = normalize_path_string(secret["path"])
-            except:
+            except Exception:
                 path = "/"
             processed_secrets.add((path, secret["keyDigest"]))
 
@@ -190,7 +190,7 @@ def check_for_duplicates_blind(secrets, environment):
         if "keyDigest" in secret:
             try:
                 path = normalize_path_string(secret["path"])
-            except:
+            except Exception:
                 path = "/"
             query_duplicates = Secret.objects.filter(
                 environment=environment,
@@ -207,7 +207,7 @@ def check_for_duplicates_blind(secrets, environment):
     for secret in secrets:
         try:
             path = normalize_path_string(secret.get("path", "/"))
-        except:
+        except Exception:
             path = "/"
         dynamic_secrets_qs = DynamicSecret.objects.filter(
             environment=environment,
@@ -595,7 +595,7 @@ def decrypt_secret_value(
                     _visited=_visited,
                 )
                 continue
-            except:
+            except Exception:
                 problems[body] = (
                     f"The referenced key {ref_key} does not exist in the {secret.environment.name} environment."
                 )

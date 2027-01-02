@@ -272,7 +272,7 @@ def handle_sync_event(environment_sync, sync_function, *args, include_type=False
 
         try:
             sync_event.meta = sync_data
-        except:
+        except Exception:
             pass
 
         sync_event.status = EnvironmentSync.TIMED_OUT
@@ -285,7 +285,7 @@ def handle_sync_event(environment_sync, sync_function, *args, include_type=False
 
         try:
             sync_event.meta = sync_data
-        except:
+        except Exception:
             pass
 
         sync_event.status = EnvironmentSync.FAILED
