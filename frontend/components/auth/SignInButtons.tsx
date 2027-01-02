@@ -1,7 +1,7 @@
 'use client'
 
 import clsx from 'clsx'
-import { useSession } from '@/contexts/userContext'
+import { useSession, useUser } from '@/contexts/userContext'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@apollo/client'
@@ -65,6 +65,7 @@ export default function SignInButtons({
   const [checking, setChecking] = useState<boolean>(false)
   const [derivingKey, setDerivingKey] = useState<boolean>(false)
   const { data: sessionData, status } = useSession()
+  const { user } = useUser()
   const router = useRouter()
   const searchParams = useSearchParams()
 
@@ -412,6 +413,8 @@ export default function SignInButtons({
                   </div>
                   <div className="text-xs text-black/70 dark:text-neutral-400">
                     You&apos;re making a sensitive account change. Please sign in again to continue.
+                    {user?.authSsoOrgId &&
+                      " You're signed in with an organisation's SSO. If you use another method now, that organisation may ask for its SSO again."}
                   </div>
                 </div>
               </div>

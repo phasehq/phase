@@ -388,7 +388,9 @@ def test_token_delete_needs_only_the_delete_permission(mutation):
     result = DeleteServiceAccountTokenMutation.mutate(None, info, token_id="tok-1")
 
     assert result.ok is True
-    token.delete.assert_called_once()
+    deleted = mutation.token_model.objects.filter
+    deleted.assert_called_once_with(id=token.id, deleted_at=None)
+    deleted.return_value.update.assert_called_once()
     mutation.sa_permission.assert_called_once_with(
         info.context.user, token.service_account, "delete", "ServiceAccountTokens"
     )

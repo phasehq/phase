@@ -8,6 +8,7 @@ import UpdateProviderCreds from '@/graphql/mutations/syncing/updateProviderCreds
 import ValidateRotationCredentials from '@/graphql/mutations/syncing/validateRotationCredentials.gql'
 import { useMutation, useQuery } from '@apollo/client'
 import { toast } from 'react-toastify'
+import { Alert } from '@/components/common/Alert'
 import { Input } from '@/components/common/Input'
 import { encryptProviderCredentials, isCredentialSecret } from '@/utils/syncing/general'
 import { organisationContext } from '@/contexts/organisationContext'
@@ -190,7 +191,10 @@ export const UpdateProviderCredentials = (props: {
   }
 
   const permissions = organisation?.role?.permissions
-  const allowEdit = userCanOnCredential(permissions, 'update', credential)
+  // Null if Phase can't read what is stored. Saving reads it too, so deleting is
+  // all that can be done here.
+  const isUnreadable = !credential.credentials || !credential.sealedCredentials
+  const allowEdit = !isUnreadable && userCanOnCredential(permissions, 'update', credential)
   const allowDelete = userCanOnCredential(permissions, 'delete', credential)
 
   return (
@@ -211,6 +215,12 @@ export const UpdateProviderCredentials = (props: {
         readOnly={!allowEdit}
         disabled={!allowEdit}
       />
+
+      {isUnreadable && (
+        <Alert variant="warning" icon size="sm">
+          Phase can&apos;t read the stored values. Delete this credential and add it again.
+        </Alert>
+      )}
 
       {/* Render all expected and optional credential fields (except region and
           the Datadog site, which get dedicated pickers) */}

@@ -319,7 +319,8 @@ describe('Change request cards', () => {
     await mount()
 
     expect(footer.textContent).toBe('No more requests to show')
-  })
+    // 200 cards, all drawn again for each page: on a busy machine, more than the usual 5 seconds
+  }, 20_000)
 
   test('shows pending and resolved requests in one list, as the server orders them', async () => {
     await renderPage([

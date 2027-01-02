@@ -66,6 +66,7 @@ from backend.graphene.types import (
     SecretTagType,
     SecretType,
     UserTokenType,
+    can_read_secrets,
 )
 from backend.graphene.mutations.webauth import create_token, session_for_pin
 from datetime import datetime, timezone as dt_timezone
@@ -1037,15 +1038,27 @@ class DeleteUserTokenMutation(graphene.Mutation):
     @classmethod
     def mutate(cls, root, info, token_id):
         user = info.context.user
-        token = UserToken.objects.get(id=token_id)
+        try:
+            token = UserToken.objects.get(id=token_id, deleted_at=None)
+        except UserToken.DoesNotExist as exc:
+            raise GraphQLError("Token not found") from exc
         org = token.user.organisation
 
-        if user_is_org_member(user.userId, org.id):
+        # Members can delete their own tokens. Anyone else's needs the same
+        # permission as the delete button on the member page.
+        if user_is_org_member(user.userId, org.id) and (
+            token.user.user_id == user.userId
+            or user_has_permission(user, "delete", "MemberPersonalAccessTokens", org)
+        ):
             token_name = token.name
             token_id = token.id
 
-            token.deleted_at = timezone.now()
-            token.save()
+            # Of two deletes at the same moment, only one finds it not deleted yet
+            now = timezone.now()
+            if not UserToken.objects.filter(id=token_id, deleted_at=None).update(
+                deleted_at=now, updated_at=now
+            ):
+                raise GraphQLError("Token not found")
 
             actor_type, actor_id, actor_metadata = get_actor_info_from_graphql(info, organisation=org)
             ip_address, user_agent = get_resolver_request_meta(info.context)
@@ -1638,6 +1651,9 @@ class CreatePersonalSecretMutation(graphene.Mutation):
 
         if not user_can_access_environment(info.context.user.userId, secret.environment.id):
             raise GraphQLError("You don't have access to this secret")
+
+        if not can_read_secrets(info, secret.environment_id, secret.environment):
+            raise GraphQLError("You don't have access to read secrets")
 
         override, _ = PersonalSecret.objects.get_or_create(
             secret_id=override_data.secret_id, user=org_member

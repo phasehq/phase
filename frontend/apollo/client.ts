@@ -148,7 +148,10 @@ const errorLink = onError(({ graphQLErrors, networkError, operation }) => {
   if (graphQLErrors) {
     // Operations whose components own their error toasts (account page
     // mutations) opt out of the global toast to avoid double-toasting.
-    const { suppressGlobalErrorToast } = operation.getContext()
+    // Background ones, which nobody asked for, also must not move the user to
+    // another page: every page sends them, so that would never end.
+    const { suppressGlobalErrorToast, background } = operation.getContext()
+    if (background) return
 
     for (let err of graphQLErrors) {
       const code = err.extensions?.code

@@ -55,7 +55,6 @@ def _arrange(
     mock_org_model,
     mock_member_model,
     mock_role_model,
-    mock_app_model,
     mock_invite_model,
     actor,
     role,
@@ -67,7 +66,6 @@ def _arrange(
     # safelist, so only the ceiling can reject them
     mock_role_model.objects.filter.return_value = [role]
     mock_role_model.objects.get.return_value = role
-    mock_app_model.objects.filter.return_value = []
     mock_invite_model.objects.filter.return_value.exists.return_value = False
 
 
@@ -95,7 +93,6 @@ def _mutate(invites=None):
 @patch("backend.graphene.mutations.organisation.user_is_org_member", return_value=True)
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 @patch("backend.graphene.mutations.organisation.OrganisationMemberInvite")
-@patch("backend.graphene.mutations.organisation.App")
 @patch("backend.graphene.mutations.organisation.Role")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.Organisation")
@@ -103,7 +100,6 @@ def test_bulk_invite_rejects_role_above_actor_ceiling(
     mock_org_model,
     mock_member_model,
     mock_role_model,
-    mock_app_model,
     mock_invite_model,
     _permission,
     _is_member,
@@ -117,7 +113,6 @@ def test_bulk_invite_rejects_role_above_actor_ceiling(
         mock_org_model,
         mock_member_model,
         mock_role_model,
-        mock_app_model,
         mock_invite_model,
         actor=_actor_member("manager"),
         role=_custom_role("SSO Admin", STRONG_ROLE_PERMISSIONS),
@@ -146,7 +141,6 @@ def test_bulk_invite_rejects_role_above_actor_ceiling(
 @patch("backend.graphene.mutations.organisation.user_is_org_member", return_value=True)
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 @patch("backend.graphene.mutations.organisation.OrganisationMemberInvite")
-@patch("backend.graphene.mutations.organisation.App")
 @patch("backend.graphene.mutations.organisation.Role")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.Organisation")
@@ -154,7 +148,6 @@ def test_bulk_invite_accepts_role_within_actor_ceiling(
     mock_org_model,
     mock_member_model,
     mock_role_model,
-    mock_app_model,
     mock_invite_model,
     _permission,
     _is_member,
@@ -168,7 +161,6 @@ def test_bulk_invite_accepts_role_within_actor_ceiling(
         mock_org_model,
         mock_member_model,
         mock_role_model,
-        mock_app_model,
         mock_invite_model,
         actor=_actor_member("manager"),
         role=_custom_role("Auditor", WEAK_ROLE_PERMISSIONS),
@@ -194,7 +186,6 @@ def test_bulk_invite_accepts_role_within_actor_ceiling(
 @patch("backend.graphene.mutations.organisation.user_is_org_member", return_value=True)
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 @patch("backend.graphene.mutations.organisation.OrganisationMemberInvite")
-@patch("backend.graphene.mutations.organisation.App")
 @patch("backend.graphene.mutations.organisation.Role")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.Organisation")
@@ -202,7 +193,6 @@ def test_bulk_invite_global_access_actor_exempt_from_ceiling(
     mock_org_model,
     mock_member_model,
     mock_role_model,
-    mock_app_model,
     mock_invite_model,
     _permission,
     _is_member,
@@ -218,7 +208,6 @@ def test_bulk_invite_global_access_actor_exempt_from_ceiling(
         mock_org_model,
         mock_member_model,
         mock_role_model,
-        mock_app_model,
         mock_invite_model,
         actor=_actor_member("admin"),
         role=_custom_role("Org Deleter", BEYOND_ADMIN_ROLE_PERMISSIONS),
@@ -243,7 +232,6 @@ def test_bulk_invite_global_access_actor_exempt_from_ceiling(
 @patch("backend.graphene.mutations.organisation.user_is_org_member", return_value=True)
 @patch("backend.graphene.mutations.organisation.user_has_permission", return_value=True)
 @patch("backend.graphene.mutations.organisation.OrganisationMemberInvite")
-@patch("backend.graphene.mutations.organisation.App")
 @patch("backend.graphene.mutations.organisation.Role")
 @patch("backend.graphene.mutations.organisation.OrganisationMember")
 @patch("backend.graphene.mutations.organisation.Organisation")
@@ -251,7 +239,6 @@ def test_bulk_invite_mixed_batch_creates_nothing(
     mock_org_model,
     mock_member_model,
     mock_role_model,
-    mock_app_model,
     mock_invite_model,
     _permission,
     _is_member,
@@ -269,7 +256,6 @@ def test_bulk_invite_mixed_batch_creates_nothing(
         mock_org_model,
         mock_member_model,
         mock_role_model,
-        mock_app_model,
         mock_invite_model,
         actor=_actor_member("manager"),
         role=weak_role,

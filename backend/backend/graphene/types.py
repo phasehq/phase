@@ -139,8 +139,8 @@ class OrganisationSSOProviderType(DjangoObjectType):
             "updated_at",
         )
 
-    created_by = graphene.Field(lambda: OrganisationMemberType)
-    updated_by = graphene.Field(lambda: OrganisationMemberType)
+    created_by = graphene.Field(lambda: MemberSummaryType)
+    updated_by = graphene.Field(lambda: MemberSummaryType)
 
     def resolve_public_config(self, info):
         """Return only fields that are explicitly marked public in the
@@ -369,7 +369,33 @@ class OrganisationMemberType(DjangoObjectType):
         return list(chain(account_policies, global_policies))
 
 
+class MemberSummaryType(ObjectType):
+    """Who a member is, without their apps, tokens or policies. For queries
+    that don't name an organisation, and for invites."""
+
+    id = graphene.ID(required=True)
+    email = graphene.String()
+    full_name = graphene.String()
+    avatar_url = graphene.String()
+    self = graphene.Boolean()
+
+    resolve_email = OrganisationMemberType.resolve_email
+    resolve_full_name = OrganisationMemberType.resolve_full_name
+    resolve_avatar_url = OrganisationMemberType.resolve_avatar_url
+    resolve_self = OrganisationMemberType.resolve_self
+
+
+class ServiceAccountSummaryType(ObjectType):
+    """`MemberSummaryType` for a service account."""
+
+    id = graphene.ID(required=True)
+    name = graphene.String(required=True)
+
+
 class OrganisationMemberInviteType(DjangoObjectType):
+    invited_by = graphene.Field(MemberSummaryType)
+    invited_by_service_account = graphene.Field(ServiceAccountSummaryType)
+
     class Meta:
         model = OrganisationMemberInvite
         fields = (
@@ -657,6 +683,33 @@ def attach_keys_when_read(events):
         )
 
 
+def can_read_secrets(info, environment_id, environment=None):
+    """
+    Whether the caller's role lets them read the secrets in an environment.
+    Each value asks: other permissions lead to it too, as the logs list a
+    secret's events and a write returns the secret. So the answer is looked up
+    once per app in a request.
+    """
+    # By app, whose role decides, and by environment, which a row knows without
+    # loading anything
+    readable = vars(info.context).setdefault("readable_secrets", {})
+    if environment_id not in readable:
+        if environment is None:
+            environment = Environment.all_objects.select_related(
+                "app__organisation"
+            ).get(id=environment_id)
+        app = environment.app
+        if app.id not in readable:
+            readable[app.id] = all(
+                user_has_permission(
+                    info.context.user, "read", resource, app.organisation, True, app=app
+                )
+                for resource in ("Secrets", "Environments")
+            )
+        readable[environment_id] = readable[app.id]
+    return readable[environment_id]
+
+
 class SecretEventType(DjangoObjectType):
     actor_deleted = graphene.Boolean()
     # Set when an Agent token made the call; ``user`` and the service
@@ -696,9 +749,12 @@ class SecretEventType(DjangoObjectType):
 
     def resolve_value(self, info):
         # Use event's own `type` — `secret` is null for rotating-secret reads.
-        if self.type == "sealed":
+        if self.type == "sealed" or not can_read_secrets(info, self.environment_id):
             return ""
         return self.value
+
+    def resolve_comment(self, info):
+        return self.comment if can_read_secrets(info, self.environment_id) else ""
 
     def resolve_user(self, info):
         # use the precomputed permission flag; return None if not allowed
@@ -890,6 +946,11 @@ class SecretLogEntryType(ObjectType):
         if isinstance(self, ReadLogEntry):
             return ""
         return SecretEventType.resolve_value(self, info)
+
+    def resolve_comment(self, info):
+        if isinstance(self, ReadLogEntry):
+            return ""
+        return SecretEventType.resolve_comment(self, info)
 
     def resolve_path(self, info):
         # A fetch keeps no copy of the path: where the version read was
@@ -1088,9 +1149,12 @@ class SecretType(DjangoObjectType):
         # interfaces = (relay.Node, )
 
     def resolve_value(self, info):
-        if self.type == "sealed":
+        if self.type == "sealed" or not can_read_secrets(info, self.environment_id):
             return ""
         return self.value
+
+    def resolve_comment(self, info):
+        return self.comment if can_read_secrets(info, self.environment_id) else ""
 
     def resolve_rotating_secret_id(self, info):
         return self.rotating_secret_id
@@ -1200,11 +1264,7 @@ class EnvironmentType(DjangoObjectType):
     def resolve_secrets(self, info, path=None):
 
         org = self.app.organisation
-        if not user_has_permission(
-            info.context.user, "read", "Secrets", org, True, app=self.app
-        ) or not user_has_permission(
-            info.context.user, "read", "Environments", org, True, app=self.app
-        ):
+        if not can_read_secrets(info, self.id, self):
             raise GraphQLError("You don't have access to read secrets")
 
         if not user_can_access_environment(info.context.user.userId, self.id):
@@ -1766,7 +1826,19 @@ class ProviderCredentialsType(DjangoObjectType):
         return usage.get(self.id, {"items": [], "hidden_count": 0})
 
     def resolve_provider(self, info):
-        return Providers.get_provider_config(self.provider)
+        try:
+            return Providers.get_provider_config(self.provider)
+        except ValueError:
+            # Saved before unknown names were refused, or by a newer version.
+            # Still listed, so that it can be found and deleted.
+            return {
+                "id": self.provider,
+                "name": f'Unknown provider "{self.provider}"',
+                "expected_credentials": [],
+                "optional_credentials": [],
+                "non_sensitive_credentials": [],
+                "endpoint_credentials": [],
+            }
 
     def resolve_agent_connection_count(self, info):
         return self.agent_connections.filter(deleted_at=None).count()
@@ -1813,18 +1885,28 @@ class ProviderCredentialsType(DjangoObjectType):
         return {"agents": shown, "hidden_count": len(agents) - len(shown)}
 
     def resolve_credentials(self, info):
-        """Only non-sensitive values. Sealed values are write-only."""
+        """Only non-sensitive values. Sealed values are write-only. Null if
+        they can't be read: the credential can still be opened and deleted."""
         if not user_has_credential_permission(info.context.user, "read", self):
             return None
-        provider = Providers.get_provider_config(self.provider)
-        return decrypt_credential_values(
-            self.credentials, provider["non_sensitive_credentials"]
-        )
+        try:
+            provider = Providers.get_provider_config(self.provider)
+            return decrypt_credential_values(
+                self.credentials, provider["non_sensitive_credentials"]
+            )
+        except Exception:
+            # An unknown provider, or values not sealed with this server's key.
+            # Anything can be stored, so reading it can fail in any way.
+            return None
 
     def resolve_sealed_credentials(self, info):
+        """Null if the stored values can't be read, as for `credentials`."""
         if not user_has_credential_permission(info.context.user, "read", self):
             return None
-        return get_sealed_credential_keys(self)
+        try:
+            return get_sealed_credential_keys(self)
+        except Exception:
+            return None
 
 
 class UserTokenType(DjangoObjectType):
@@ -1833,11 +1915,11 @@ class UserTokenType(DjangoObjectType):
 
     class Meta:
         model = UserToken
+        # Not `token`: a list says which tokens exist, not what their values are
         fields = (
             "id",
             "name",
             "identity_key",
-            "token",
             "wrapped_key_share",
             "created_at",
             "updated_at",
@@ -1845,6 +1927,12 @@ class UserTokenType(DjangoObjectType):
             "created_by",
             "device",
         )
+
+    def resolve_wrapped_key_share(self, info):
+        # Encrypted for whoever holds the token, so of no use to others
+        if self.user.user_id != info.context.user.userId:
+            return ""
+        return self.wrapped_key_share
 
     def resolve_created_by(self, info):
         # Check using the new permission name
@@ -1952,7 +2040,7 @@ class PhaseLicenseType(graphene.ObjectType):
     signature_date = graphene.String()
     issuing_authority = graphene.String()
     is_activated = graphene.Boolean()
-    organisation_owner = graphene.Field(OrganisationMemberType)
+    organisation_owner = graphene.Field(MemberSummaryType)
 
     def resolve_is_activated(self, info):
         return ActivatedPhaseLicense.objects.filter(id=self.id).exists()
